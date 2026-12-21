@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
+import { callWindow, callAccess, calendarChanged, currentEvent, connected } from './calendar.ts'
 import { z } from 'zod'
 import {
   booking,
@@ -148,6 +149,7 @@ export async function appointmentRoutes(
     month: '2-digit',
     day: '2-digit',
   })
+  const window = callWindow()
   function list(week: boolean) {
     return async (req: FastifyRequest, reply: FastifyReply) => {
       const owner = await authorize(req, reply)
@@ -155,18 +157,25 @@ export async function appointmentRoutes(
       const now = clock()
       const { rows } = await db.query<Appointment>(
         `WITH agenda AS (
-      SELECT a.id,p.name AS patient,a.mode,a.status,a.revision,a.request_status,a.request_note,
-       to_char(a.requested_at AT TIME ZONE $2,'YYYY-MM-DD') AS requested_date,
-       to_char(a.requested_at AT TIME ZONE $2,'HH24:MI') AS requested_time,
-       to_char(a.starts_at AT TIME ZONE $2,'YYYY-MM-DD') AS date,
-       to_char(a.starts_at AT TIME ZONE $2,'HH24:MI') AS time,
-       (extract(epoch FROM a.ends_at-a.starts_at)/60)::int AS duration,
-       a.ends_at<=$3::timestamptz AS ended,
-       date_trunc('week',a.starts_at AT TIME ZONE $2)=date_trunc('week',$3::timestamptz AT TIME ZONE $2) AS this_week
-      FROM appointments a JOIN patients p ON p.psychologist_id=a.psychologist_id AND p.id=a.patient_id
-      WHERE a.psychologist_id=$1)
-     SELECT * FROM agenda WHERE NOT $4::boolean OR this_week ORDER BY date,time,id`,
-        [owner, zone, now, week],
+      SELECT ap.id,p.name AS patient,ap.mode,ap.status,ap.revision,ap.request_status,ap.request_note,
+       ${callAccess} AS call_access,
+       CASE WHEN ap.manual_meet_url IS NOT NULL THEN 'manual'
+        WHEN e.state='ready' THEN 'ready'
+        WHEN g.psychologist_id IS NOT NULL AND NOT (${connected}) THEN 'expired'
+        ELSE COALESCE(e.state,'none') END AS conference,
+       to_char(ap.requested_at AT TIME ZONE $2,'YYYY-MM-DD') AS requested_date,
+       to_char(ap.requested_at AT TIME ZONE $2,'HH24:MI') AS requested_time,
+       to_char(ap.starts_at AT TIME ZONE $2,'YYYY-MM-DD') AS date,
+       to_char(ap.starts_at AT TIME ZONE $2,'HH24:MI') AS time,
+       (extract(epoch FROM ap.ends_at-ap.starts_at)/60)::int AS duration,
+       ap.ends_at<=$3::timestamptz AS ended,
+       date_trunc('week',ap.starts_at AT TIME ZONE $2)=date_trunc('week',$3::timestamptz AT TIME ZONE $2) AS this_week
+      FROM appointments ap JOIN patients p ON p.psychologist_id=ap.psychologist_id AND p.id=ap.patient_id
+      LEFT JOIN calendar_events e ON e.psychologist_id=ap.psychologist_id AND e.appointment_id=ap.id AND ${currentEvent}
+      LEFT JOIN google_connections g ON g.psychologist_id=ap.psychologist_id
+      WHERE ap.psychologist_id=$1)
+     SELECT * FROM agenda WHERE NOT $6::boolean OR this_week ORDER BY date,time,id`,
+        [owner, zone, now, ...window, week],
       )
       return { today: day.format(now), zone, items: rows }
     }
@@ -190,6 +199,8 @@ export async function appointmentRoutes(
         req.method === 'PATCH'
           ? await changeStatus(client, owner, clock, req)
           : await reserve(client, owner, zone, clock, req)
+      if (req.method !== 'PATCH' || result.status === 'cancelled')
+        await calendarChanged(client, owner, result.id, clock())
       await client.query('COMMIT')
       return reply.code(req.method === 'POST' ? 201 : 200).send(result)
     } catch (error) {

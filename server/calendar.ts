@@ -1,0 +1,140 @@
+import { z } from 'zod'
+import type { Pool, PoolClient } from 'pg'
+import { ExpiredGrant, meetLink, reveal, type GoogleConfig } from './google.ts'
+
+export function callWindow() {
+  const minutes = z.coerce.number().int().min(0).max(1440)
+  const before = minutes.parse(process.env.MEET_BEFORE_MINUTES ?? 10)
+  const after = minutes.parse(process.env.MEET_AFTER_MINUTES ?? 10)
+  return [before, after] as const
+}
+
+export const currentEvent = `e.state NOT IN ('remove','remove_failed')`
+export const connected = `g.refresh_cipher IS NOT NULL AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp())`
+export const callJoin = `LEFT JOIN calendar_events e ON e.psychologist_id=ap.psychologist_id AND e.appointment_id=ap.id AND ${currentEvent}`
+export const callUrl = 'COALESCE(ap.manual_meet_url,e.meet_url)'
+export const callAccess = `CASE WHEN ap.status<>'scheduled' OR ap.mode<>'Online' OR ${callUrl} IS NULL THEN 'unavailable'
+ WHEN $3::timestamptz < ap.starts_at-$4*interval '1 minute' THEN 'early'
+ WHEN $3::timestamptz >= ap.ends_at+$5*interval '1 minute' THEN 'closed' ELSE 'open' END`
+
+export async function enqueue(db: PoolClient, owner: string, now: Date, id: string | null = null) {
+  await db.query(
+    `INSERT INTO calendar_events(psychologist_id,appointment_id,state)
+    SELECT ap.psychologist_id,ap.id,'queued' FROM appointments ap
+    JOIN google_connections g ON ap.psychologist_id=g.psychologist_id
+    WHERE ap.psychologist_id=$1 AND ($2::uuid IS NULL OR ap.id=$2) AND ap.mode='Online'
+    AND ap.status='scheduled' AND ap.ends_at>$3 AND ap.manual_meet_url IS NULL AND ${connected}
+    ON CONFLICT DO NOTHING`,
+    [owner, id, now],
+  )
+}
+
+// Invalida a conferência na mesma transação que altera a agenda. Uma gravação
+// tardia do provedor nunca torna visível um evento retirado.
+export async function retire(db: PoolClient, owner: string, id: string | null, now: Date) {
+  await db.query(
+    `UPDATE calendar_events e SET state='remove',meet_url=NULL,next_try=now(),attempts=0
+    WHERE e.psychologist_id=$1 AND ${currentEvent}
+      AND (e.appointment_id=$2 OR ($2::uuid IS NULL AND EXISTS (
+        SELECT 1 FROM appointments ap WHERE ap.psychologist_id=e.psychologist_id
+          AND ap.id=e.appointment_id AND ap.status='scheduled' AND ap.ends_at+$4*interval '1 minute'>$3)))`,
+    [owner, id, now, callWindow()[1]],
+  )
+}
+
+export async function calendarChanged(db: PoolClient, owner: string, id: string, now: Date) {
+  await db.query(
+    'UPDATE appointments SET manual_meet_url=NULL WHERE psychologist_id=$1 AND id=$2',
+    [owner, id],
+  )
+  await retire(db, owner, id, now)
+  await enqueue(db, owner, now, id)
+}
+
+// O bloqueio da conexão serializa o trabalho remoto por consultório. As consultas
+// continuam editáveis durante a chamada e a gravação final compara o estado original.
+export async function runCalendarJob(db: Pool, google: GoogleConfig, now: Date) {
+  const client = await db.connect()
+  try {
+    await client.query('BEGIN')
+    const {
+      rows: [job],
+    } = await client.query(
+      `SELECT e.*,g.refresh_cipher,ap.starts_at,ap.ends_at
+   FROM calendar_events e
+   JOIN google_connections g USING(psychologist_id)
+   JOIN accounts a USING(psychologist_id)
+   JOIN appointments ap ON ap.psychologist_id=e.psychologist_id AND ap.id=e.appointment_id
+   WHERE a.active AND ${connected} AND e.next_try<=clock_timestamp()
+    AND (e.state='remove' OR (e.state IN ('queued','pending') AND ap.status='scheduled' AND ap.mode='Online'
+     AND ap.ends_at>$1 AND ap.manual_meet_url IS NULL AND NOT EXISTS(
+       SELECT 1 FROM calendar_events old WHERE old.psychologist_id=e.psychologist_id
+        AND old.appointment_id=e.appointment_id AND old.state IN ('remove','remove_failed'))))
+   ORDER BY e.next_try,e.event_id LIMIT 1 FOR UPDATE OF g SKIP LOCKED`,
+      [now],
+    )
+    if (job) {
+      const keys = [job.psychologist_id, job.event_id, job.state]
+      const guard = 'psychologist_id=$1 AND event_id=$2 AND state=$3'
+      const remove = job.state === 'remove'
+      const event = { id: job.event_id, start: job.starts_at, end: job.ends_at }
+      try {
+        const refresh = reveal(google.key, 'refresh:' + job.psychologist_id, job.refresh_cipher)
+        const access = await google.provider.access(refresh)
+        if (remove) {
+          await google.provider.remove(access, event.id)
+          await client.query('DELETE FROM calendar_events WHERE ' + guard, keys)
+        } else {
+          const result =
+            job.state === 'pending'
+              ? await google.provider.check(access, event)
+              : await google.provider.create(access, event)
+          const url = result.state === 'ready' ? meetLink.parse(result.url) : null
+          await client.query(
+            `UPDATE calendar_events SET state=$4,meet_url=$5,attempts=0,next_try=clock_timestamp()+interval '15 seconds' WHERE ${guard}`,
+            [...keys, result.state, url],
+          )
+        }
+      } catch (error) {
+        if (error instanceof ExpiredGrant) {
+          await client.query(
+            'UPDATE google_connections SET refresh_cipher=NULL,expires_at=NULL WHERE psychologist_id=$1',
+            [job.psychologist_id],
+          )
+        } else {
+          // Uma resposta perdida é repetida com o mesmo ID. Falha definitiva exige ação na agenda.
+          await client.query(
+            `UPDATE calendar_events SET attempts=attempts+1,
+      state=CASE WHEN attempts>=2 THEN $4 ELSE state END,
+      next_try=clock_timestamp()+interval '30 seconds' WHERE ${guard}`,
+            [...keys, remove ? 'remove_failed' : 'failed'],
+          )
+        }
+      }
+    }
+    await client.query('COMMIT')
+    return !!job
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+export function startCalendar(db: Pool, google: GoogleConfig, clock: () => Date) {
+  let running = false
+  const timer = setInterval(async () => {
+    if (running) return
+    running = true
+    try {
+      for (let i = 0; i < 5; i++) if (!(await runCalendarJob(db, google, clock()))) break
+    } catch {
+      console.error('Sincronização do Calendar interrompida.')
+    } finally {
+      running = false
+    }
+  }, 5000)
+  timer.unref()
+  return () => clearInterval(timer)
+}

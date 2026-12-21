@@ -1,0 +1,307 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { fixture } from './fixture.ts'
+import { fakeCalendar, manual, automated } from './google-fake.ts'
+import { googleProvider, scope, ExpiredGrant, protect, reveal } from '../server/google.ts'
+import { runCalendarJob } from '../server/calendar.ts'
+import { tokenHash } from '../server/auth.ts'
+
+test('Adaptador Calendar com transporte local, sem chamadas externas', async () => {
+  const event = {
+    id: 'abcde12345',
+    start: new Date('2032-03-01T12:00Z'),
+    end: new Date('2032-03-01T12:50Z'),
+  }
+  const key = randomBytes(32)
+  const cipher = protect(key, 'refresh:a', 'test')
+  assert.equal(reveal(key, 'refresh:a', cipher), 'test')
+  assert.throws(() => reveal(key, 'refresh:b', cipher))
+  const requests: { url: string; init: RequestInit }[] = []
+  const responses: Response[] = []
+  const provider = googleProvider(
+    'test',
+    'secret',
+    'https://example.test/painel/google/retorno',
+    async (url, init) => {
+      requests.push({ url: String(url), init: init! })
+      return responses.shift()!
+    },
+  )
+  const auth = new URL(provider.authorize('abc', 'proof'))
+  assert.equal(auth.searchParams.get('scope'), scope)
+  assert.equal(auth.searchParams.get('code_challenge_method'), 'S256')
+  assert.equal(auth.searchParams.get('access_type'), 'offline')
+  assert.ok(!auth.searchParams.has('client_secret'))
+  responses.push(Response.json({ access_token: 'access', refresh_token: 'refresh', scope }))
+  assert.equal((await provider.exchange('code', 'verifier')).refresh, 'refresh')
+  assert.equal((requests.at(-1)!.init.body as URLSearchParams).get('code_verifier'), 'verifier')
+  responses.push(Response.json({ error: 'invalid_grant' }, { status: 400 }))
+  await assert.rejects(provider.access('refresh'), ExpiredGrant)
+  const body = (statusCode: string) =>
+    Response.json({
+      id: event.id,
+      start: { dateTime: event.start },
+      end: { dateTime: event.end },
+      conferenceData: {
+        createRequest: { requestId: event.id, status: { statusCode } },
+        entryPoints: [{ entryPointType: 'video', uri: automated }],
+      },
+    })
+  responses.push(
+    body('pending'),
+    Response.json({}, { status: 409 }),
+    body('success'),
+    body('failure'),
+  )
+  assert.deepEqual(await provider.create('a', event), { state: 'pending' })
+  const first = requests.at(-1)!
+  assert.match(first.url, /conferenceDataVersion=1/)
+  const payload = JSON.parse(String(first.init.body))
+  assert.equal(payload.id, payload.conferenceData.createRequest.requestId)
+  assert.equal(payload.conferenceData.createRequest.conferenceSolutionKey.type, 'hangoutsMeet')
+  assert.equal(payload.attendees, undefined)
+  assert.deepEqual(await provider.create('a', event), { state: 'ready', url: automated })
+  assert.equal(first.init.body, requests.at(-2)!.init.body)
+  assert.deepEqual(await provider.check('a', event), { state: 'failed' })
+  responses.push(new Response(null, { status: 204 }), new Response(null, { status: 200 }))
+  await provider.remove('a', event.id)
+  await provider.revoke('refresh')
+  assert.equal(requests.at(-2)!.init.method, 'DELETE')
+  assert.ok(requests.every((r) => r.init.redirect === 'error'))
+})
+
+test('Meet por consultório, janela, suspensão, falha, renovação e concorrência', async (t) => {
+  const { config, control, created, removed } = fakeCalendar()
+  let now = new Date('2032-03-01T11:00Z')
+  const { db, app } = await fixture(t, false, () => now, config)
+  const run = () => runCalendarJob(db, config, now)
+  const call = (
+    url: string,
+    token: string,
+    payload?: object,
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' = payload ? 'POST' : 'GET',
+  ) =>
+    app.inject({
+      url: '/api/' + url,
+      method,
+      headers: { 'x-psique': '1' },
+      cookies: url.startsWith('portal/') ? { psique_patient: token } : { psique: token },
+      payload,
+    })
+  async function clinic(n: number) {
+    const {
+      rows: [a],
+    } = await db.query(
+      `INSERT INTO accounts(role,email,name,crp,plan,active,password_hash,psychologist_id)
+    VALUES('psychologist',$1,'Profissional',$2,'Teste',true,'test',gen_random_uuid()) RETURNING *`,
+      ['prof' + n + '@example.test', '12/' + n],
+    )
+    const staff = 'staff' + n,
+      other = 'other' + n
+    for (const token of [staff, other])
+      await db.query("INSERT INTO sessions VALUES($1,$2,0,now()+interval '1 hour')", [
+        tokenHash(token),
+        a.id,
+      ])
+    await call(
+      'availability',
+      staff,
+      { days: [1], starts_at: '09:00', ends_at: '18:00', duration: '50', fee: '120' },
+      'PUT',
+    )
+    const patients = []
+    for (const i of [1, 2]) {
+      const {
+        rows: [p],
+      } = await db.query(
+        `INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
+     VALUES($1,'Paciente',$2,'Semanal','test') RETURNING id`,
+        [a.psychologist_id, 'person' + i + '@example.test'],
+      )
+      const token = 'patient' + n + i
+      await db.query("INSERT INTO patient_sessions VALUES($1,$2,$3,0,0,now()+interval '1 hour')", [
+        tokenHash(token),
+        a.psychologist_id,
+        p.id,
+      ])
+      patients.push({ id: p.id, token })
+    }
+    return { id: a.psychologist_id, staff, other, patients }
+  }
+  const a = await clinic(1),
+    b = await clinic(2)
+  const [p, q] = a.patients
+  const start = async () =>
+    Object.fromEntries(
+      new URL((await call('google/start', a.staff, {})).json().url, 'https://example.test')
+        .searchParams,
+    )
+  const callback = (data: object, who = a.staff) => call('google/callback', who, data)
+  const expired = await start()
+  await db.query("UPDATE google_oauth SET expires_at=now()-interval '1 minute'")
+  assert.equal((await callback(expired)).statusCode, 400)
+  const denied = await start()
+  assert.equal((await callback({ state: denied.state })).statusCode, 400)
+  assert.equal((await callback(denied)).statusCode, 400)
+  const state = await start()
+  assert.equal((await callback(state, b.staff)).statusCode, 400)
+  assert.equal((await callback(state, a.other)).statusCode, 400)
+  const results = await Promise.all([callback(state), callback(state)])
+  assert.deepEqual(results.map((r) => r.statusCode).sort(), [200, 400])
+  assert.equal(control.exchanges, 1)
+  assert.doesNotMatch(
+    (await db.query('SELECT refresh_cipher FROM google_connections')).rows[0].refresh_cipher,
+    /fictitious/,
+  )
+  assert.equal((await call('google', b.staff)).json().status, 'disconnected')
+  const slot = { date: '2032-03-01', time: '09:00', mode: 'Online' }
+  const booking = await call('appointments', a.staff, { ...slot, patient_id: p.id })
+  assert.equal(booking.statusCode, 201, booking.body)
+  const id = booking.json().id
+  const base = 'appointments/' + id
+  const path = base + '/call'
+  const set = (url: string, revision = 1, user = a.staff) =>
+    call(path, user, { revision, action: 'manual', url }, 'PUT')
+  const join = (who = p.token) => call('portal/' + path, who)
+  const read = async () => (await call('appointments', a.staff)).json().items[0]
+  const access = async () => {
+    const me = await call('portal/me', p.token)
+    assert.doesNotMatch(me.body, /meet.google|meet_url|google_event|conference|refresh_cipher/i)
+    return me.json().items[0].call_access
+  }
+  assert.equal((await read()).conference, 'queued')
+  const workers = await Promise.all([run(), run()])
+  assert.equal(workers.filter(Boolean).length, 1)
+  assert.equal(created.length, 1)
+  assert.equal((await read()).conference, 'pending')
+  await db.query('UPDATE calendar_events SET next_try=now()')
+  await run()
+  assert.equal((await read()).conference, 'ready')
+  assert.equal(await access(), 'early')
+  assert.equal((await join()).statusCode, 404)
+  assert.equal((await call(path, a.staff)).statusCode, 404)
+  assert.equal((await call(path, b.staff)).statusCode, 404)
+  now = new Date('2032-03-01T11:50Z')
+  assert.equal(await access(), 'open')
+  assert.equal((await call(path, a.staff)).headers.location, automated)
+  assert.equal((await call(path, b.staff)).statusCode, 404)
+  assert.equal((await join()).headers.location, automated)
+  for (const who of ['', q.token, b.patients[0].token])
+    assert.equal((await join(who)).statusCode, 404)
+  assert.equal((await call('portal/' + path + '?patient_id=' + p.id, q.token)).statusCode, 400)
+  await db.query('UPDATE accounts SET active=false WHERE psychologist_id=$1', [a.id])
+  assert.equal((await join()).statusCode, 404)
+  await db.query('UPDATE accounts SET active=true WHERE psychologist_id=$1', [a.id])
+  now = new Date('2032-03-01T12:59:59Z')
+  assert.equal((await join()).headers.location, automated)
+  now = new Date('2032-03-01T13:00Z')
+  assert.equal(await access(), 'closed')
+  assert.equal((await call(path, a.staff)).statusCode, 404)
+  assert.equal((await join()).statusCode, 404)
+  const move = (time: string, revision: number, mode = 'Online') =>
+    call(base, a.staff, { ...slot, time, mode, revision }, 'PUT')
+  assert.equal((await move('11:00', 1)).statusCode, 200)
+  assert.equal(await access(), 'unavailable')
+  await run()
+  assert.deepEqual(removed, [created[0].id])
+  control.create = async () => ({ state: 'failed' })
+  await run()
+  assert.equal((await read()).conference, 'failed')
+  assert.notEqual(created[1].id, created[0].id)
+  for (const url of [
+    manual.replace('https', 'http'),
+    manual + '?next=evil',
+    manual + '#x',
+    manual + '\n',
+    manual.replace('.com', '.com.evil'),
+    manual.replace('meet.', 'user@meet.'),
+    manual.replace('.com', '.com:443'),
+    manual + '/',
+  ]) {
+    assert.equal((await set(url, 2)).statusCode, 400)
+  }
+  assert.equal((await set(manual, 2, b.staff)).statusCode, 409)
+  assert.equal((await set(manual, 2)).statusCode, 200)
+  assert.equal((await set(manual, 2)).statusCode, 409)
+  now = new Date('2032-03-01T13:50Z')
+  assert.equal((await join()).headers.location, manual)
+  assert.equal((await move('12:00', 3, 'Presencial')).statusCode, 200)
+  assert.equal((await join()).statusCode, 404)
+  assert.equal((await set(manual, 4)).statusCode, 409)
+  await run()
+  assert.equal((await move('13:00', 4)).statusCode, 200)
+  control.expired = true
+  await run()
+  assert.equal((await read()).conference, 'expired')
+  assert.equal((await call('google', a.staff)).json().status, 'expired')
+  control.expired = false
+  assert.equal((await callback(await start())).statusCode, 200)
+  function gate() {
+    let resolve!: () => void
+    const promise = new Promise<void>((done) => {
+      resolve = done
+    })
+    return { promise, resolve }
+  }
+  const entered = gate(),
+    release = gate()
+  control.create = async () => {
+    entered.resolve()
+    await release.promise
+    return { state: 'ready', url: automated }
+  }
+  const inFlight = run()
+  await entered.promise
+  try {
+    assert.equal((await move('14:00', 5)).statusCode, 200)
+  } finally {
+    release.resolve()
+  }
+  await inFlight
+  assert.equal(await access(), 'unavailable')
+  await run()
+  await run()
+  assert.equal((await read()).conference, 'ready')
+  now = new Date('2032-03-01T17:00Z')
+  assert.equal((await join()).headers.location, automated)
+  assert.equal(
+    (await call(base, a.staff, { status: 'cancelled', revision: 6 }, 'PATCH')).statusCode,
+    200,
+  )
+  assert.equal((await join()).statusCode, 404)
+  const remove = config.provider.remove
+  config.provider.remove = async () => {
+    throw new Error('offline')
+  }
+  for (let i = 0; i < 3; i++) {
+    await db.query("UPDATE calendar_events SET next_try=now() WHERE state='remove'")
+    await run()
+  }
+  assert.equal((await call('google', a.staff)).json().cleanup, 1)
+  assert.equal((await call('google', b.staff)).json().cleanup, 0)
+  config.provider.remove = remove
+  assert.equal((await call('google/cleanup', a.staff, {})).statusCode, 200)
+  await run()
+  assert.equal(removed.at(-1), created.at(-1)?.id)
+  assert.equal((await call('google/disconnect', a.staff, {})).json().revoked, true)
+  assert.equal(control.revoked, true)
+  assert.equal((await callback(await start())).statusCode, 200)
+  const last = await call('appointments', a.staff, { ...slot, time: '15:00', patient_id: p.id })
+  assert.equal(last.statusCode, 201, last.body)
+  await run()
+  now = new Date('2032-03-01T18:00Z')
+  const entry = 'portal/appointments/' + last.json().id + '/call'
+  assert.equal((await call(entry, p.token)).headers.location, automated)
+  config.provider.revoke = async () => {
+    throw new Error('offline')
+  }
+  assert.deepEqual((await call('google/disconnect', a.staff, {})).json(), {
+    disconnected: true,
+    revoked: false,
+  })
+  assert.equal((await call(entry, p.token)).statusCode, 404)
+  assert.equal((await db.query('SELECT * FROM google_connections')).rowCount, 0)
+  assert.equal(await run(), false)
+  assert.equal((await call('google', a.staff)).json().status, 'disconnected')
+})

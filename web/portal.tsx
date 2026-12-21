@@ -58,6 +58,30 @@ const status = (s: Session) =>
         : s.started
           ? 'Em andamento'
           : 'Agendada'
+function Call({ item }: { item: Session }) {
+  if (item.mode !== 'Online') return null
+  if (item.call_access === 'open')
+    return (
+      <a
+        className="button primary joinMeeting"
+        target="_blank"
+        rel="noreferrer"
+        href={'/api/portal/appointments/' + item.id + '/call'}
+      >
+        <Video />
+        Entrar na Chamada
+      </a>
+    )
+  return (
+    <span className="callNotice">
+      {item.call_access === 'early'
+        ? 'A chamada será liberada perto do horário.'
+        : item.call_access === 'closed'
+          ? 'Acesso encerrado.'
+          : 'Chamada ainda indisponível.'}
+    </span>
+  )
+}
 function Response({ item }: { item: Session }) {
   if (item.request_status === 'pending' && item.requested_date)
     return (
@@ -108,7 +132,11 @@ function Overview({
         <div>
           <span>
             <CircleCheck size={14} />
-            {next?.started ? 'Sessão em andamento' : 'Próxima Sessão'}
+            {next?.ended
+              ? 'Acesso à sessão'
+              : next?.started
+                ? 'Sessão em andamento'
+                : 'Próxima Sessão'}
           </span>
           <h2>{next ? dateText(next.date) + ' · ' + next.time : 'Nenhuma sessão agendada'}</h2>
           {next ? (
@@ -131,12 +159,7 @@ function Overview({
         </div>
         {next && (
           <div className="nextActions">
-            {next.mode === 'Online' && (
-              <button disabled>
-                <Video />
-                Meet indisponível
-              </button>
-            )}
+            <Call item={next} />
             {canRequest && <button onClick={() => open(next)}>Reagendar</button>}
           </div>
         )}
@@ -248,9 +271,9 @@ function Sessions({ data, open }: { data: PortalData; open: Open }) {
                 <Response item={s} />
               </div>
             </div>
-            {s.status === 'scheduled' && !s.ended && (
+            {s.status === 'scheduled' && (!s.ended || s.call_access === 'open') && (
               <div className="sessionActions">
-                {s.mode === 'Online' && <button disabled>Meet indisponível</button>}
+                <Call item={s} />
                 {!s.started && s.request_status !== 'pending' && (
                   <button className="secondary" onClick={() => open(s)}>
                     Reagendar
@@ -471,7 +494,12 @@ export function Portal() {
           ) : location.pathname === '/portal/sessoes' ? (
             <Sessions data={data} open={open} />
           ) : (
-            <Overview data={data} next={pending[0]} done={done} open={open} />
+            <Overview
+              data={data}
+              next={pending[0] ?? data.items.find((s) => s.call_access === 'open')}
+              done={done}
+              open={open}
+            />
           )}
           {request && (
             <RequestDialog

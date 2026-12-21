@@ -99,3 +99,34 @@ ALTER TABLE appointments
   ADD COLUMN IF NOT EXISTS request_status text CHECK (request_status IN ('pending','declined','rescheduled')),
   ADD COLUMN IF NOT EXISTS requested_at timestamptz,
   ADD COLUMN IF NOT EXISTS request_note text CHECK (length(request_note)<=300);
+
+CREATE TABLE IF NOT EXISTS google_oauth (
+  psychologist_id uuid PRIMARY KEY REFERENCES accounts(psychologist_id),
+  state_hash text NOT NULL UNIQUE,
+  session_hash text NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+  verifier text NOT NULL,
+  expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS google_connections (
+  psychologist_id uuid PRIMARY KEY REFERENCES accounts(psychologist_id),
+  refresh_cipher text,
+  expires_at timestamptz
+);
+
+ALTER TABLE appointments ADD COLUMN IF NOT EXISTS manual_meet_url text;
+CREATE UNIQUE INDEX IF NOT EXISTS appointment_in_clinic ON appointments(psychologist_id,id);
+CREATE TABLE IF NOT EXISTS calendar_events (
+  event_id text PRIMARY KEY DEFAULT replace(gen_random_uuid()::text,'-',''),
+  psychologist_id uuid NOT NULL,
+  appointment_id uuid NOT NULL,
+  state text NOT NULL CHECK(state IN ('queued','pending','failed','ready','remove','remove_failed')),
+  meet_url text,
+  next_try timestamptz NOT NULL DEFAULT now(),
+  attempts integer NOT NULL DEFAULT 0,
+  FOREIGN KEY(psychologist_id,appointment_id) REFERENCES appointments(psychologist_id,id),
+  CHECK ((state='ready')=(meet_url IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS current_calendar_event ON calendar_events(psychologist_id,appointment_id)
+  WHERE state NOT IN ('remove','remove_failed');
+CREATE INDEX IF NOT EXISTS calendar_tasks ON calendar_events(next_try)
+  WHERE state IN ('queued','pending','remove');

@@ -1065,3 +1065,27 @@ nav .button[aria-current] {
     padding-inline: 6px;
   }
 }
+.integrationBody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 24px;
+  gap: 16px;
+}
+.integrationBody > p {
+  font-size: 14px;
+  line-height: 1.6;
+}
+.integration .row {
+  flex-wrap: wrap;
+}
+.integration .actions {
+  justify-content: flex-start;
+}
+@media (max-width: 639px) {
+  .integrationBody {
+    padding: 16px;
+  }
+  .integration .sectionTitle {
+    padding: 16px;
+  }
+}

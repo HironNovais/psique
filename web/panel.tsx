@@ -19,6 +19,7 @@ import {
 import { api, Brand, Feedback, Load, message, useData, useForm, initials } from './common.tsx'
 import type { Profile, Contact, Account } from '../contracts.ts'
 
+import { Integrations, MeetingDialog } from './google.tsx'
 import { Overview, PatientDialog, Patients, Settings } from './clinic.tsx'
 import { Agenda, BookingDialog, type ScheduleAction, type Filter } from './agenda.tsx'
 import type { Patient, Summary, CalendarData } from '../contracts.ts'
@@ -29,6 +30,7 @@ const navigation = [
   { title: 'Agenda Clínica', path: '/painel/agenda', icon: CalendarDays },
   { title: 'Disponibilidade', path: '/painel/disponibilidade', icon: CalendarClock },
   { title: 'Contatos', path: '/painel/contatos', icon: Inbox },
+  { title: 'Integrações', path: '/painel/integracoes', icon: Plug },
 ]
 const section = navigation.find((n) => n.path === location.pathname) ?? navigation[0]
 
@@ -105,10 +107,6 @@ function Sidebar({
               <span>
                 <CreditCard />
                 Minha Assinatura
-              </span>
-              <span>
-                <Plug />
-                Integrações
               </span>
             </div>
           </>
@@ -386,6 +384,7 @@ export function Panel() {
     'Agenda Clínica': 'Sessões de hoje, próximas consultas e histórico realizado',
     Pacientes: 'Cadastro interno do consultório',
     Contatos: 'Solicitações enviadas pelo formulário público.',
+    Integrações: 'Gerencie as conexões do consultório.',
     Disponibilidade: 'Horários e valores padrão para o atendimento.',
   }[title]
   function changed(person: Patient, action: 'create' | 'update' | 'delete') {
@@ -506,7 +505,9 @@ export function Panel() {
               {schedule.data && schedule.error && (
                 <Feedback error={'Não foi possível atualizar a agenda. ' + schedule.error} />
               )}
-              {title === 'Contatos' ? (
+              {title === 'Integrações' ? (
+                <Integrations />
+              ) : title === 'Contatos' ? (
                 <Contacts />
               ) : !summary.data ? (
                 <Load error={summary.error} />
@@ -554,20 +555,34 @@ export function Panel() {
               ) : (
                 <Overview data={summary.data} calendar={schedule.data} open={open} />
               )}
-              {action && summary.data && schedule.data && (
-                <BookingDialog
-                  action={action}
-                  calendar={schedule.data}
-                  summary={summary.data}
+              {action?.type === 'call' ? (
+                <MeetingDialog
+                  item={action.item}
                   close={() => open(undefined)}
-                  saved={(message, target) => {
+                  saved={(text) => {
                     open(undefined)
-                    setFilter(target)
-                    setQuery('')
-                    setNotice(message)
+                    setNotice(text)
                     refresh((n) => n + 1)
                   }}
                 />
+              ) : (
+                action &&
+                summary.data &&
+                schedule.data && (
+                  <BookingDialog
+                    action={action}
+                    calendar={schedule.data}
+                    summary={summary.data}
+                    close={() => open(undefined)}
+                    saved={(message, target) => {
+                      open(undefined)
+                      setFilter(target)
+                      setQuery('')
+                      setNotice(message)
+                      refresh((n) => n + 1)
+                    }}
+                  />
+                )
               )}
               {(creating || editing) && (
                 <PatientDialog

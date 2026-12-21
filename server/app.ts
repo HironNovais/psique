@@ -8,6 +8,8 @@ import { z } from 'zod'
 import { credentials, psychologist, lead, status, type Profile } from '../contracts.ts'
 import { current, hashPassword, login, tokenHash } from './auth.ts'
 
+import { googleRoutes } from './google-routes.ts'
+import { googleFromEnv, type GoogleConfig } from './google.ts'
 import { recoveryRoutes } from './recovery.ts'
 import { portalRoutes } from './portal.ts'
 import { clinicRoutes } from './clinic.ts'
@@ -21,6 +23,7 @@ export async function createApp(
   outbox = resolve('private/outbox'),
   clock = () => new Date(),
   zone = process.env.CLINIC_TIMEZONE ?? 'America/Sao_Paulo',
+  google: GoogleConfig | null = googleFromEnv(),
 ) {
   const app = Fastify({ bodyLimit: 8192 })
   await app.register(cookie)
@@ -141,6 +144,13 @@ export async function createApp(
     }
     return user
   }
+  await googleRoutes(
+    app,
+    db,
+    async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
+    google,
+    clock,
+  )
   await portalRoutes(
     app,
     db,
@@ -243,6 +253,8 @@ export async function createApp(
       '/portal/recuperar',
       '/portal/redefinir',
       '/painel',
+      '/painel/integracoes',
+      '/painel/google/retorno',
       '/painel/pacientes',
       '/painel/agenda',
       '/painel/contatos',

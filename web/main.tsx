@@ -14,6 +14,7 @@ import {
 import type { Professional } from '../contracts.ts'
 import { Brand, Feedback, Load, useData, useForm } from './common.tsx'
 import { PortalLogin, PortalLink } from './portal-access.tsx'
+import { GoogleReturn } from './google.tsx'
 import { Portal } from './portal.tsx'
 import { Panel } from './panel.tsx'
 import '@fontsource/plus-jakarta-sans/latin-400.css'
@@ -229,6 +230,8 @@ const pages: Record<string, React.ReactNode> = {
   '/portal/sessoes': <Portal />,
   '/portal/financeiro': <Portal />,
   '/painel': <Panel />,
+  '/painel/integracoes': <Panel />,
+  '/painel/google/retorno': <GoogleReturn />,
   '/painel/contatos': <Panel />,
   '/painel/agenda': <Panel />,
   '/painel/pacientes': <Panel />,

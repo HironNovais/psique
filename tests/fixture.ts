@@ -4,14 +4,27 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type { TestContext } from 'node:test'
 import { database, initialize, bootstrap } from '../server/db.ts'
+import type { GoogleConfig } from '../server/google.ts'
 import { createApp } from '../server/app.ts'
 
-export async function fixture(t: TestContext, serveWeb = false, clock?: () => Date) {
+export async function fixture(
+  t: TestContext,
+  serveWeb = false,
+  clock?: () => Date,
+  google: GoogleConfig | null = null,
+) {
   const schema = 'test_' + randomBytes(10).toString('hex')
   const db = database('-c search_path=' + schema)
   const outbox = await mkdtemp(join(tmpdir(), 'psique-test-'))
   t.after(() => rm(outbox, { recursive: true, force: true }))
-  const app = await createApp(db, serveWeb, outbox, clock, clock ? 'America/Sao_Paulo' : undefined)
+  const app = await createApp(
+    db,
+    serveWeb,
+    outbox,
+    clock,
+    clock ? 'America/Sao_Paulo' : undefined,
+    google,
+  )
   await db.query('CREATE SCHEMA ' + schema)
   t.after(async () => {
     await app.close()

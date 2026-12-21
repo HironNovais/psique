@@ -1,4 +1,6 @@
 import { database, initialize, bootstrap } from './db.ts'
+import { startCalendar } from './calendar.ts'
+import { googleFromEnv } from './google.ts'
 import { createApp } from './app.ts'
 
 const db = database()
@@ -16,8 +18,11 @@ if (process.argv.includes('--bootstrap')) {
     host: process.env.HOST ?? '127.0.0.1',
     port: Number(process.env.PORT ?? 3000),
   })
+  const google = googleFromEnv()
+  const stop = google ? startCalendar(db, google, () => new Date()) : undefined
   console.log('Psique em', url)
   async function close() {
+    stop?.()
     await app.close()
     await db.end()
   }

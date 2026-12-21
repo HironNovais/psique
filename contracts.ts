@@ -117,6 +117,8 @@ export type Appointment = {
   requested_date: string | null
   requested_time: string | null
   request_note: string | null
+  call_access: CallAccess
+  conference: CalendarState
   this_week: boolean
 }
 export type CalendarData = { today: string; zone: string; items: Appointment[] }
@@ -135,7 +137,10 @@ export const sessionRequest = slot.pick({ date: true, time: true }).extend({
   note: z.string().trim().max(300, 'Use até 300 caracteres.').optional(),
 })
 export const declineRequest = z.strictObject({ revision, status: z.literal('declined') })
-export type PortalSession = Omit<Appointment, 'patient' | 'this_week' | 'request_note'> & {
+export type PortalSession = Omit<
+  Appointment,
+  'patient' | 'this_week' | 'request_note' | 'conference'
+> & {
   started: boolean
   end_time: string
 }
@@ -150,3 +155,12 @@ export type PortalData = {
   items: PortalSession[]
 }
 export type LinkDetails = Pick<PortalData, 'email' | 'professional'> & { psychologist_id: string }
+
+export type Connection = {
+  stored: boolean
+  status: 'disabled' | 'connected' | 'expired' | 'disconnected'
+  cleanup: number
+}
+export type CallAccess = 'open' | 'early' | 'closed' | 'unavailable'
+export type CalendarState =
+  'none' | 'manual' | 'queued' | 'pending' | 'failed' | 'expired' | 'ready'

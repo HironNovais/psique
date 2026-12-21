@@ -1,11 +1,14 @@
 import { CalendarClock, Plus, Info } from 'lucide-react'
 import type { Appointment, CalendarData, Patient, Summary } from '../contracts.ts'
+import { meetingLabels } from './google.tsx'
 import { Feedback, Load, Modal, useData, useForm } from './common.tsx'
 
 export type Filter =
   'Hoje' | 'Próximas' | 'Realizadas' | 'Canceladas' | 'Anteriores' | 'Solicitações'
 export type ScheduleAction =
-  { type: 'new' } | { type: 'move' | 'declined' | 'completed' | 'cancelled'; item: Appointment }
+  | { type: 'call'; item: Appointment }
+  | { type: 'new' }
+  | { type: 'move' | 'declined' | 'completed' | 'cancelled'; item: Appointment }
 type Open = (action: ScheduleAction) => void
 
 const dateLabel = (date: string) => date.split('-').reverse().join('/')
@@ -46,6 +49,9 @@ export function SessionCard({
           <p>
             {item.mode} · {item.duration} min
           </p>
+          {scheduled && item.mode === 'Online' && !item.ended && (
+            <p>{meetingLabels[item.conference]}</p>
+          )}
           {item.request_status === 'pending' && item.requested_date && (
             <div className="requested">
               <strong>Reagendamento solicitado</strong>
@@ -59,6 +65,21 @@ export function SessionCard({
       </div>
       {scheduled && (
         <div className="sessionActions">
+          {item.mode === 'Online' && !item.ended && (
+            <button className="secondary" onClick={() => open({ type: 'call', item })}>
+              Google Meet
+            </button>
+          )}
+          {item.call_access === 'open' && (
+            <a
+              className="button primary"
+              href={'/api/appointments/' + item.id + '/call'}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Entrar na Chamada
+            </a>
+          )}
           {!compact && (
             <button className="error" onClick={() => open({ type: 'cancelled', item })}>
               Cancelar
@@ -147,7 +168,7 @@ export function Agenda({
 }
 
 type DialogProps = {
-  action: ScheduleAction
+  action: Exclude<ScheduleAction, { type: 'call' }>
   calendar: CalendarData
   summary: Summary
   close: () => void
