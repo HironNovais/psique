@@ -1,15 +1,12 @@
 # Retomada do Psique
 
-1. Conferir [repositório](https://github.com/HironNovais/psique), `main`, últimos commits, arquivos e estado local. Ler [AGENTS.md](../../AGENTS.md) e [README](../../README.md).
-2. Abrir [documento mestre](../documento-mestre.html), localizar o ID e suas dependências. Conferir o estado no código. Abertura de sessão ou leitura não dispara trabalho.
-3. Ler [produto](../PRODUTO.md), [atendimento](../ATENDIMENTO.md), [experiência](../EXPERIENCIA.md), [privacidade](../PRIVACIDADE.md), [arquitetura](../ARQUITETURA.md) e [aceite](../ACEITE.md). Usar [clínica](../CLINICA.md), [financeiro](../FINANCEIRO_FISCAL.md) e [fontes](../FONTES.md) para os fluxos regulados.
-4. Conferir [decisões do proprietário](OWNER_SETUP.md) e [política de coordenação](DOT.md). Não transferir autorizações entre projetos.
-5. Responder em português com evidência, bloqueios, o que depende de decisão e o menor próximo passo. Em retomada simples, somente leitura.
+1. Confira `HironNovais/psique`, `main`, a revisão atual e o estado local. Leia [AGENTS.md](../../AGENTS.md).
+2. Abra o [checklist](../MVP.md). Consulte o [PDF](../MVP.pdf) para dirimir qualquer dúvida. A página 1 traz o modelo, o mapa dos quatro perfis e a primeira frente. A página 2 completa as frentes e traz três pontos de atenção.
+3. Identifique o perfil, a tela e a operação solicitada. Confira o que existe no código e nas evidências de [aceite](../ACEITE.md). Para telas, leia o [guia visual](../EXPERIENCIA.md).
+4. Consulte as [decisões pendentes](OWNER_SETUP.md) relevantes à tarefa. Não deduza permissões de histórico ou de conversas sobre outros projetos.
 
-## Marco inicial de 20/12/2026
+O [DOT](DOT.md) é o responsável pela implementação completa. Confira o registro de execução antes de retomar qualquer item.
 
-Projeto brasileiro de gestão de saúde mental. P001 registra a especificação inicial e P002 a escolha de público a validar. O primeiro ciclo sugerido é P003–P010, incluindo direção visual, cadastro e reserva persistida. A visão maior abrange clínicas, psicologia, psiquiatria e portal de pacientes. As referências vigentes são os dois HTMLs lilás do proprietário, com Plus Jakarta Sans e menus laterais em ambas as superfícies. São artes visuais, sem compromisso funcional. O repositório público contém o contrato visual descrito. Ainda não há aplicação, instalação, banco ou fornecedor ativo neste marco.
+## Base de 20/12/2026
 
-## Pedido de retomada sugerido
-
-> Leia docs/context/RETOMADA.md e siga o roteiro. Compare o documento mestre e os commits da main. Resuma o que existe, o que falta e a próxima decisão. Não altere nem delegue nada.
+O proprietário adotou o checklist do MVP como escopo integral. As duas artes lilás permanecem como referências visuais. Na adoção do PDF, os 21 itens estavam em aberto e o repositório continha apenas documentação e recursos de design. Acompanhe a situação atual no próprio checklist.
