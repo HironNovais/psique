@@ -1,0 +1,324 @@
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { link, mkdir, open, unlink, lstat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { join } from 'node:path'
+import type { Pool, PoolClient } from 'pg'
+import { z } from 'zod'
+import { tokenHash } from './auth.ts'
+
+type Kind =
+  'account_reset' | 'patient_invite' | 'patient_reset' | 'patient_charge' | 'session_reminder'
+type Job = {
+  id: string
+  kind: Kind
+  psychologist_id: string
+  patient_id: string
+  account_id: string
+  appointment_id: string
+  charge_id: string
+  session_start: Date
+  created_at: Date
+}
+type Letter = {
+  type: Kind
+  email: string
+  created_at: Date
+  path: string
+  professional?: string
+  expires_at?: Date
+  simulation?: boolean
+  starts_at?: Date
+  zone?: string
+  subject: string
+  text: string
+}
+// O destino precisa tratar id como chave de idempotência inclusive após uma interrupção.
+export type Delivery = { publish: (id: string, letter: Letter) => Promise<void> }
+export type MailSetup = { key: Buffer; delivery: Delivery; minutes?: number }
+
+async function directory(path: string) {
+  await mkdir(path, { recursive: true, mode: 0o700 })
+  const info = await lstat(path)
+  if (!info.isDirectory() || (info.mode & 0o077) !== 0)
+    throw new Error('Use um diretório privado para a caixa local.')
+}
+async function syncDir(path: string) {
+  const dir = await open(path, 'r')
+  try {
+    await dir.sync()
+  } finally {
+    await dir.close()
+  }
+}
+// Publicação sem sobrescrita. Se cair depois do link e antes do COMMIT,
+// o mesmo arquivo completo comprova a entrega na próxima tentativa.
+async function publishFile(dir: string, name: string, data: Buffer) {
+  await directory(dir)
+  const target = join(dir, name)
+  const temp = join(dir, '.' + randomUUID() + '.tmp')
+  const file = await open(temp, 'wx', 0o600)
+  try {
+    try {
+      await file.writeFile(data)
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    try {
+      await link(temp, target)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+      const existing = await lstat(target)
+      if (!existing.isFile() || (existing.mode & 0o777) !== 0o600 || !existing.size)
+        throw new Error('Arquivo de entrega inválido.')
+    }
+    await syncDir(dir)
+  } finally {
+    await unlink(temp)
+  }
+}
+export function localDelivery(dir: string): Delivery {
+  return {
+    publish: (id, letter) => publishFile(dir, id + '.json', Buffer.from(JSON.stringify(letter))),
+  }
+}
+export async function localSetup(dir: string): Promise<MailSetup> {
+  await publishFile(dir, '.mail-key', randomBytes(32))
+  const file = await open(join(dir, '.mail-key'), constants.O_RDONLY | constants.O_NOFOLLOW)
+  try {
+    const key = await file.readFile()
+    if (key.length !== 32) throw new Error('Chave da caixa local inválida.')
+    return { key, delivery: localDelivery(dir) }
+  } finally {
+    await file.close()
+  }
+}
+
+export async function queueCharge(
+  tx: PoolClient,
+  row: { id: string; psychologist_id: string; patient_id: string },
+  resend: boolean,
+) {
+  const result = await tx.query<{ id: string }>(
+    `INSERT INTO mail_outbox(kind,psychologist_id,patient_id,charge_id,resend)
+ VALUES('patient_charge',$1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id`,
+    [row.psychologist_id, row.patient_id, row.id, resend],
+  )
+  return result.rows[0]?.id
+}
+
+export type Mail = ReturnType<typeof createMail>
+export function createMail(
+  db: Pool,
+  setup: MailSetup,
+  clock: () => Date,
+  zone: string,
+  simulation: boolean,
+) {
+  const minutes = z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(10080)
+    .parse(setup.minutes ?? process.env.REMINDER_MINUTES ?? 1440)
+  const lead = minutes * 60000
+  const grace = Math.min(300000, lead / 2)
+  const token = (id: string) =>
+    createHmac('sha256', setup.key)
+      .update('psique/mail/' + id)
+      .digest('hex')
+  function issue() {
+    const id = randomUUID()
+    return { id, hash: tokenHash(token(id)) }
+  }
+
+  async function reminders() {
+    const now = clock().getTime()
+    // A chave é o horário efetivo. Alterar uma solicitação sem mudar o horário não gera novo aviso.
+    return (
+      await db.query(
+        `INSERT INTO mail_outbox(kind,psychologist_id,patient_id,appointment_id,session_start)
+   SELECT 'session_reminder',ap.psychologist_id,ap.patient_id,ap.id,ap.starts_at
+   FROM appointments ap JOIN accounts a USING(psychologist_id)
+   WHERE ap.status='scheduled' AND a.active AND NOT a.billing_blocked
+   AND ap.starts_at>$1 AND ap.starts_at<=$2
+   ON CONFLICT DO NOTHING`,
+        [new Date(now + lead - grace), new Date(now + lead)],
+      )
+    ).rowCount
+  }
+  async function render(tx: PoolClient, j: Job): Promise<Letter | undefined> {
+    const base = { type: j.kind, created_at: j.created_at }
+    const reset = {
+      subject: 'Redefinição de senha',
+      text: 'Abra o link privado para definir uma nova senha. Se você não solicitou a alteração, ignore esta mensagem.',
+    }
+    if (j.kind === 'account_reset') {
+      const {
+        rows: [a],
+      } = await tx.query(
+        `SELECT email,reset_expires_at AS expires_at FROM accounts
+     WHERE id=$1 AND active AND reset_hash=$2 AND reset_expires_at>clock_timestamp() FOR SHARE`,
+        [j.account_id, tokenHash(token(j.id))],
+      )
+      if (a) return { ...base, ...a, ...reset, path: '/redefinir#' + token(j.id) }
+      return
+    }
+    const keys = [j.psychologist_id, j.patient_id]
+    const recipient = ` FROM patients p JOIN accounts a USING(psychologist_id)
+    WHERE p.psychologist_id=$1 AND p.id=$2 AND a.active AND NOT a.billing_blocked`
+    if (j.kind === 'patient_invite' || j.kind === 'patient_reset') {
+      const invite = j.kind === 'patient_invite'
+      const {
+        rows: [p],
+      } = await tx.query(
+        `SELECT p.email,a.name AS professional,p.link_expires_at AS expires_at ` +
+          recipient +
+          `
+     AND p.link_hash=$3 AND p.link_expires_at>clock_timestamp() AND p.link_clinic_version=a.portal_version
+     AND (p.portal_password IS NULL)=$4 FOR SHARE OF p,a`,
+        [...keys, tokenHash(token(j.id)), invite],
+      )
+      if (!p) return
+      return {
+        ...base,
+        ...p,
+        ...(invite
+          ? {
+              subject: 'Convite para o Psique',
+              text: 'Use o link privado para ativar seu acesso ao portal e definir sua senha.',
+            }
+          : reset),
+        path: (invite ? '/portal/ativar#' : '/portal/redefinir#') + token(j.id),
+      }
+    }
+    if (j.kind === 'patient_charge') {
+      if (!simulation) return
+      const {
+        rows: [c],
+      } = await tx.query(
+        `SELECT c.id FROM patient_charges c JOIN appointments ap
+     ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id
+     WHERE c.psychologist_id=$1 AND c.patient_id=$2 AND c.id=$3 AND c.state IN ('open','late')
+     AND ap.status<>'cancelled' FOR UPDATE OF c FOR SHARE OF ap`,
+        [...keys, j.charge_id],
+      )
+      if (!c) return
+    } else {
+      const { rowCount } = await tx.query(
+        `SELECT id FROM appointments WHERE psychologist_id=$1 AND patient_id=$2
+    AND id=$3 AND starts_at=$4 AND status='scheduled' FOR SHARE`,
+        [...keys, j.appointment_id, j.session_start],
+      )
+      if (!rowCount) return
+    }
+    const {
+      rows: [p],
+    } = await tx.query(
+      'SELECT p.email,a.name AS professional ' + recipient + ' FOR SHARE OF p,a',
+      keys,
+    )
+    if (!p) return
+    if (j.kind === 'patient_charge')
+      return {
+        ...base,
+        ...p,
+        simulation: true,
+        subject: 'Cobrança simulada',
+        text: 'Confira a simulação no extrato do portal. Nenhum pagamento real é necessário.',
+        path: '/portal/financeiro#simulacao-' + j.charge_id,
+      }
+    const delay = clock().getTime() + lead - j.session_start.getTime()
+    if (delay < 0 || delay >= grace) return
+    const date = j.session_start.toLocaleString('pt-BR', {
+      timeZone: zone,
+      dateStyle: 'short',
+      timeStyle: 'short',
+    })
+    return {
+      ...base,
+      ...p,
+      starts_at: j.session_start,
+      zone,
+      path: '/portal/sessoes',
+      subject: 'Lembrete de horário',
+      text:
+        'Seu horário está marcado para ' + date + ' (' + zone + '). Confira os detalhes no portal.',
+    }
+  }
+
+  async function run(id?: string) {
+    const tx = await db.connect()
+    try {
+      await tx.query('BEGIN')
+      const {
+        rows: [job],
+      } = await tx.query<Job>(
+        `SELECT * FROM mail_outbox
+   WHERE state='pending' AND retry_at<=clock_timestamp() AND ($1::uuid IS NULL OR id=$1)
+   ORDER BY retry_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,
+        [id ?? null],
+      )
+      if (!job) {
+        await tx.query('COMMIT')
+        return false
+      }
+      const letter = await render(tx, job)
+      if (letter) {
+        try {
+          await setup.delivery.publish(job.id, letter)
+        } catch {
+          await tx.query(
+            `UPDATE mail_outbox SET attempts=attempts+1,retry_at=clock_timestamp()+interval '15 seconds' WHERE id=$1`,
+            [job.id],
+          )
+          await tx.query('COMMIT')
+          return true
+        }
+        if (job.kind === 'patient_charge')
+          await tx.query(
+            `UPDATE patient_charges SET sent=sent+1 WHERE psychologist_id=$1 AND patient_id=$2 AND id=$3`,
+            [job.psychologist_id, job.patient_id, job.charge_id],
+          )
+      }
+      await tx.query('UPDATE mail_outbox SET state=$2,attempts=attempts+1 WHERE id=$1', [
+        job.id,
+        letter ? 'sent' : 'discarded',
+      ])
+      await tx.query('COMMIT')
+      return true
+    } catch (e) {
+      await tx.query('ROLLBACK')
+      throw e
+    } finally {
+      tx.release()
+    }
+  }
+  async function flush(id?: string) {
+    if (id)
+      try {
+        await run(id)
+      } catch {
+        console.error('Mensagem pendente na fila local.')
+      }
+  }
+  function start() {
+    let stopped = false
+    let timer: NodeJS.Timeout
+    async function tick() {
+      try {
+        await reminders()
+        for (let n = 0; !stopped && n < 50; n++) if (!(await run())) break
+      } catch {
+        console.error('Falha ao processar a fila local.')
+      }
+      if (!stopped) timer = setTimeout(tick, 5000)
+    }
+    void tick()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }
+  return { issue, run, flush, start, reminders, simulation }
+}

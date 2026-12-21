@@ -30,6 +30,7 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
         },
       }
     },
+    { simulation: 'true' },
   )
   const call = (url: string, token: string, payload?: object) =>
     app.inject({

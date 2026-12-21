@@ -1,6 +1,5 @@
 import { timingSafeEqual, randomUUID } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { queueCharge, type Mail } from './mail.ts'
 import { z } from 'zod'
 import type { Pool, PoolClient } from 'pg'
 import type { FastifyInstance, FastifyReply } from 'fastify'
@@ -26,9 +25,7 @@ type Stored = ChargeRequest & {
   id: string
   payment_id: string | null
   state: Charge['state']
-  sent: number
-  email: string
-  professional: string
+  messageId?: string
 }
 const linked = `JOIN appointments ap ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id`
 const session = `to_char(ap.starts_at AT TIME ZONE $2,'YYYY-MM-DD HH24:MI')`
@@ -58,7 +55,7 @@ async function transaction<T>(db: Pool, work: (tx: PoolClient) => Promise<T>) {
 async function locked(tx: PoolClient, owner: string, key: string, byReference = false) {
   return (
     await tx.query<Stored>(
-      `SELECT c.*,c.due::text,p.email,a.name AS professional FROM patient_charges c
+      `SELECT c.*,c.due::text FROM patient_charges c
  ${linked} JOIN patients p ON p.psychologist_id=c.psychologist_id AND p.id=c.patient_id
  JOIN accounts a ON a.psychologist_id=c.psychologist_id
  WHERE c.psychologist_id=$1 AND c.${byReference ? 'reference' : 'id'}=$2 AND ap.status<>'cancelled'
@@ -109,28 +106,9 @@ async function reconcile(tx: PoolClient, provider: ChargeProvider, row: Stored, 
     'UPDATE patient_charges SET state=$3,payment_id=$4 WHERE psychologist_id=$1 AND id=$2',
     [row.psychologist_id, row.id, state, result.payment_id],
   )
+  if (row.state === 'confirming' && state !== 'paid')
+    row.messageId = await queueCharge(tx, row, false)
   row.state = state
-  return true
-}
-
-async function deliver(tx: PoolClient, row: Stored, outbox: string) {
-  if (row.state !== 'open' && row.state !== 'late') return false
-  const receipt = {
-    type: 'patient_charge',
-    simulation: true,
-    email: row.email,
-    professional: row.professional,
-    created_at: new Date(),
-    path: '/portal/financeiro#simulacao-' + row.id,
-  }
-  await writeFile(join(outbox, randomUUID() + '.json'), JSON.stringify(receipt), {
-    mode: 0o600,
-    flag: 'wx',
-  })
-  await tx.query('UPDATE patient_charges SET sent=sent+1 WHERE psychologist_id=$1 AND id=$2', [
-    row.psychologist_id,
-    row.id,
-  ])
   return true
 }
 
@@ -139,11 +117,28 @@ export function chargeRoutes(
   db: Pool,
   authorize: Owner,
   provider: ChargeProvider,
-  outbox: string,
+  mail: Mail,
   clock: () => Date,
   zone: string,
   secret?: string,
 ) {
+  if (!mail.simulation) {
+    const disabled = async (_req: unknown, reply: FastifyReply) =>
+      reply.code(503).send({ message: 'Cobranças de pacientes indisponíveis.' })
+    app.get('/api/charges', async (req, reply) => {
+      if (await authorize(req, reply)) return { simulation: false, items: [], choices: [] }
+    })
+    for (const path of [
+      '/api/charges',
+      '/api/charges/:id/resend',
+      '/api/charges/:id/reconcile',
+      chargeHook,
+      '/api/portal/charges/:id/simulate',
+    ])
+      app.post(path, disabled)
+    app.get('/api/portal/charges/:id', disabled)
+    return
+  }
   const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
   const missing = (reply: FastifyReply) =>
     reply.code(404).send({ message: 'Cobrança indisponível.' })
@@ -167,7 +162,7 @@ export function chargeRoutes(
  ORDER BY ap.starts_at DESC,ap.id) choice) AS choices`,
       [owner, zone, clock()],
     )
-    return { ...data.rows[0], today: today() }
+    return { ...data.rows[0], today: today(), simulation: true }
   })
 
   app.post('/api/charges', changes, async (req, reply) => {
@@ -209,10 +204,12 @@ export function chargeRoutes(
       const ok = await transaction(db, async (tx) => {
         const charge = await locked(tx, owner, id)
         if (!charge || !(await reconcile(tx, provider, charge))) return false
-        if (!charge.sent) await deliver(tx, charge, outbox)
-        return true
+        return { id: charge.messageId }
       })
-      if (ok) return reply.code(201).send({ pending: false })
+      if (ok) {
+        await mail.flush(ok.id)
+        return reply.code(201).send({ pending: false })
+      }
     } catch {
       /* A reserva persiste. Só permitimos conciliar a referência. */
     }
@@ -230,12 +227,15 @@ export function chargeRoutes(
         if (!row || row.state === 'paid' || (action === 'resend' && row.state === 'confirming'))
           return 'missing'
         if (!(await reconcile(tx, provider, row))) return 'pending'
-        if (action === 'resend' || !row.sent) await deliver(tx, row, outbox)
-        return row.state as string
+        const paid = (row.state as string) === 'paid'
+        const messageId =
+          action === 'resend' && !paid ? await queueCharge(tx, row, true) : row.messageId
+        return { paid, messageId }
       })
       if (result === 'missing') return missing(reply)
       if (result === 'pending') return pending(reply)
-      return { pending: false, paid: result === 'paid' }
+      await mail.flush(result.messageId)
+      return { pending: false, paid: result.paid }
     })
   }
 

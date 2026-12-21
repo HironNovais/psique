@@ -107,6 +107,10 @@ CREATE TABLE IF NOT EXISTS google_oauth (
   verifier text NOT NULL,
   expires_at timestamptz NOT NULL
 );
+CREATE TABLE IF NOT EXISTS google_identities (
+  psychologist_id uuid PRIMARY KEY REFERENCES accounts(psychologist_id),
+  subject_hash text NOT NULL
+);
 CREATE TABLE IF NOT EXISTS google_connections (
   psychologist_id uuid PRIMARY KEY REFERENCES accounts(psychologist_id),
   refresh_cipher text,
@@ -218,3 +222,34 @@ CREATE TABLE IF NOT EXISTS simulated_payments (
   due date NOT NULL,
   state text NOT NULL DEFAULT 'open' CHECK(state IN ('open','late','paid'))
 );
+
+-- A fila guarda apenas referências. Tokens são derivados fora do banco.
+CREATE TABLE IF NOT EXISTS mail_outbox (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ kind text NOT NULL CHECK (kind IN ('account_reset','patient_invite','patient_reset','patient_charge','session_reminder')),
+ psychologist_id uuid,
+ patient_id uuid,
+ account_id uuid REFERENCES accounts(id) ON DELETE CASCADE,
+ appointment_id uuid,
+ session_start timestamptz,
+ charge_id uuid,
+ resend boolean NOT NULL DEFAULT false,
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ retry_at timestamptz NOT NULL DEFAULT '-infinity',
+ attempts integer NOT NULL DEFAULT 0,
+ state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','sent','discarded')),
+ CHECK ((kind='account_reset')=(account_id IS NOT NULL)),
+ CHECK ((kind='account_reset')=(psychologist_id IS NULL)),
+ CHECK ((kind='account_reset')=(patient_id IS NULL)),
+ CHECK ((kind='session_reminder')=(appointment_id IS NOT NULL)),
+ CHECK ((kind='session_reminder')=(session_start IS NOT NULL)),
+ CHECK ((kind='patient_charge')=(charge_id IS NOT NULL)),
+ CHECK (NOT resend OR kind='patient_charge'),
+ FOREIGN KEY(psychologist_id,patient_id) REFERENCES patients(psychologist_id,id) ON DELETE CASCADE,
+ FOREIGN KEY(psychologist_id,patient_id,appointment_id) REFERENCES appointments(psychologist_id,patient_id,id),
+ FOREIGN KEY(psychologist_id,patient_id,charge_id) REFERENCES patient_charges(psychologist_id,patient_id,id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_first_charge ON mail_outbox(psychologist_id,charge_id) WHERE NOT resend;
+CREATE UNIQUE INDEX IF NOT EXISTS mail_session ON mail_outbox(psychologist_id,appointment_id,session_start);
+CREATE INDEX IF NOT EXISTS mail_pending ON mail_outbox(retry_at,created_at) WHERE state='pending';
+CREATE INDEX IF NOT EXISTS mail_appointments ON appointments(starts_at) WHERE status='scheduled';

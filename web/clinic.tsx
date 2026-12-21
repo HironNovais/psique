@@ -31,7 +31,7 @@ export function Overview({
   calendar: CalendarData
   open: (action: ScheduleAction) => void
 }) {
-  const due = charges.data?.items.filter(unpaid)
+  const due = charges.data?.simulation ? charges.data.items.filter(unpaid) : undefined
   const week = calendar.items.filter((item) => item.this_week && item.status !== 'cancelled')
   const today = week.filter((item) => item.date === calendar.today)
   const completed = week.filter((item) => item.status === 'completed').length
@@ -56,7 +56,7 @@ export function Overview({
       title: 'Receita a receber',
       icon: Wallet,
       value: due && total(due),
-      hint: due ? due.length + ' em aberto · Simulação' : 'Simulação local',
+      hint: due ? due.length + ' em aberto · Simulação' : charges.data ? 'Indisponível' : '—',
       path: 'cobrancas',
     },
     {
@@ -122,7 +122,8 @@ export function Overview({
             </div>
           ))}
           <a className="compact" href="/painel/cobrancas">
-            Ver cobranças simuladas <ArrowRight size={14} />
+            {charges.data?.simulation ? 'Ver cobranças simuladas' : 'Cobranças indisponíveis'}{' '}
+            <ArrowRight size={14} />
           </a>
         </section>
       </div>

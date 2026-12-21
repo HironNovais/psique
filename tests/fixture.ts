@@ -7,6 +7,7 @@ import { database, initialize, bootstrap } from '../server/db.ts'
 import type { Platform } from '../server/asaas.ts'
 import type { GoogleConfig } from '../server/google.ts'
 import type { ChargeProvider } from '../server/charge-provider.ts'
+import { localDelivery, type Mail, type Delivery } from '../server/mail.ts'
 import { createApp } from '../server/app.ts'
 
 export async function fixture(
@@ -16,6 +17,11 @@ export async function fixture(
   google: GoogleConfig | null = null,
   platform: Platform | null = null,
   chargeSetup?: (db: ReturnType<typeof database>) => ChargeProvider,
+  settings: {
+    simulation?: string
+    delivery?: (local: Delivery) => Delivery
+    minutes?: number
+  } = {},
 ) {
   const schema = 'test_' + randomBytes(10).toString('hex')
   const db = database('-c search_path=' + schema)
@@ -25,13 +31,18 @@ export async function fixture(
   const app = await createApp(
     db,
     serveWeb,
-    outbox,
+    {
+      key: randomBytes(32),
+      delivery: settings.delivery?.(localDelivery(outbox)) ?? localDelivery(outbox),
+      minutes: settings.minutes ?? 1440,
+    },
     clock,
     clock ? 'America/Sao_Paulo' : undefined,
     google,
     platform,
     chargeSetup?.(db),
     localSecret,
+    settings.simulation ?? 'false',
   )
   await db.query('CREATE SCHEMA ' + schema)
   t.after(async () => {
@@ -47,5 +58,5 @@ export async function fixture(
   await initialize(db)
   const admin = { email: 'admin@example.test', password: randomBytes(20).toString('hex') }
   await bootstrap(db, admin.email, admin.password)
-  return { app, db, admin, outbox, localSecret }
+  return { app, db, admin, outbox, localSecret, mail: app.getDecorator<Mail>('mail') }
 }

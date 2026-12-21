@@ -22,6 +22,7 @@ const idParam = z.strictObject({ id: z.uuid() })
 const revision = z.number().int().positive()
 const invalid = 'Autorização inválida, expirada ou cancelada. Inicie uma nova conexão.'
 const limits = { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }
+const oidcNonce = (verifier: string) => challenge('psique:oidc:' + verifier)
 const secret = () => randomBytes(32).toString('base64url')
 
 async function locked<T>(db: Pool, owner: string, work: (client: PoolClient) => Promise<T>) {
@@ -87,7 +88,7 @@ export async function googleRoutes(
         protect(config.key, 'pkce:' + owner, verifier),
       ],
     )
-    return { url: config.provider.authorize(state, challenge(verifier)) }
+    return { url: config.provider.authorize(state, challenge(verifier), oidcNonce(verifier)) }
   })
   app.post(path + '/callback', limits, async (req, reply) => {
     const owner = await authorize(req, reply)
@@ -119,13 +120,29 @@ export async function googleRoutes(
         return false
       let grant
       try {
-        grant = await config.provider.exchange(
-          code,
-          reveal(config.key, 'pkce:' + owner, entry.verifier),
-        )
+        const verifier = reveal(config.key, 'pkce:' + owner, entry.verifier)
+        grant = await config.provider.exchange(code, verifier, oidcNonce(verifier))
       } catch {
         return false
       }
+      // O bloqueio do consultório serializa a primeira associação com desconexões.
+      // Eventos legados sem identidade exigem conferência, mesmo após revogar o acesso.
+      const {
+        rows: [binding],
+      } = await client.query(
+        `SELECT
+       (SELECT subject_hash FROM google_identities WHERE psychologist_id=$1) AS subject_hash,
+       EXISTS(SELECT FROM calendar_events WHERE psychologist_id=$1) AS legacy`,
+        [owner],
+      )
+      const subject = tokenHash('google:' + grant.subject)
+      if (binding.subject_hash ? binding.subject_hash !== subject : binding.legacy)
+        return 'mismatch'
+      if (!binding.subject_hash)
+        await client.query(
+          'INSERT INTO google_identities(psychologist_id,subject_hash) VALUES($1,$2)',
+          [owner, subject],
+        )
       await client.query(
         `INSERT INTO google_connections(psychologist_id,refresh_cipher,expires_at)
       VALUES($1,$2,clock_timestamp()+$3*interval '1 second')
@@ -135,6 +152,11 @@ export async function googleRoutes(
       await enqueue(client, owner, clock())
       return true
     })
+    if (ok === 'mismatch')
+      return reply.code(409).send({
+        message:
+          'Não foi possível confirmar a conta original. Use a mesma conta Google ou solicite revisão dos eventos anteriores.',
+      })
     if (!ok) return reply.code(400).send({ message: invalid })
     return { connected: true }
   })

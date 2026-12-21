@@ -184,9 +184,15 @@ function Overview({
               <Receipt />
             </span>
           </div>
-          <strong>{total(due)}</strong>
+          <strong>{data.simulation ? total(due) : 'Indisponível'}</strong>
           <small>
-            {due.length} em aberto · <a href="/portal/financeiro">Ver extrato simulado</a>
+            {data.simulation ? (
+              <>
+                {due.length} em aberto · <a href="/portal/financeiro">Ver extrato simulado</a>
+              </>
+            ) : (
+              'Pagamentos pelo portal indisponíveis'
+            )}
           </small>
         </div>
         <div className="card">
@@ -491,6 +497,7 @@ export function Portal() {
             <Profile data={data} />
           ) : location.pathname === '/portal/financeiro' ? (
             <Statement
+              simulation={data.simulation}
               charges={data.charges}
               paid={() => {
                 setNotice('Pagamento simulado registrado. Nenhum valor foi transferido.')

@@ -1,6 +1,5 @@
-import { randomBytes, randomUUID } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import type { Mail } from './mail.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Pool } from 'pg'
@@ -15,7 +14,7 @@ const scope = '/api/portal'
 const invalid = { message: 'Link inválido ou expirado. Solicite um novo link.' }
 export type Owner = (req: FastifyRequest, reply: FastifyReply) => Promise<string | null | undefined>
 
-export async function accessRoutes(app: FastifyInstance, db: Pool, outbox: string, owner: Owner) {
+export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, owner: Owner) {
   const hours = z.coerce
     .number()
     .int()
@@ -30,43 +29,26 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, outbox: strin
     .parse(process.env.RESET_MINUTES ?? 30)
   // A conta sem senha só aceita convite. Após ativação, só aceita recuperação.
   async function issue(clinic: string, target: string, invite: boolean) {
-    const token = secret()
-    const hash = tokenHash(token)
-    const client = await db.connect()
-    try {
-      await client.query('BEGIN')
-      const {
-        rows: [recipient],
-      } = await client.query(
-        `UPDATE patients p SET link_hash=$3,link_expires_at=clock_timestamp()+$4*interval '1 minute',
+    const { id, hash } = mail.issue()
+    const result = await db.query(
+      `WITH recipient AS (
+      UPDATE patients p SET link_hash=$3,link_expires_at=clock_timestamp()+$4*interval '1 minute',
         link_clinic_version=a.portal_version
        FROM accounts a WHERE p.psychologist_id=$1 AND a.psychologist_id=p.psychologist_id AND a.active AND NOT a.billing_blocked
        AND ${invite ? 'p.id=$2 AND p.portal_password IS NULL' : 'p.email=$2 AND p.portal_password IS NOT NULL'}
-       RETURNING p.email,p.link_expires_at,a.name AS professional`,
-        [clinic, target, hash, invite ? hours * 60 : reset],
-      )
-      if (recipient) {
-        const receipt = {
-          type: invite ? 'patient_invite' : 'patient_reset',
-          email: recipient.email,
-          professional: recipient.professional,
-          created_at: new Date(),
-          expires_at: recipient.link_expires_at,
-          path: (invite ? '/portal/ativar#' : '/portal/redefinir#') + token,
-        }
-        await writeFile(join(outbox, randomUUID() + '.json'), JSON.stringify(receipt), {
-          flag: 'wx',
-          mode: 0o600,
-        })
-      }
-      await client.query('COMMIT')
-      return !!recipient
-    } catch (error) {
-      await client.query('ROLLBACK')
-      throw error
-    } finally {
-      client.release()
-    }
+       RETURNING p.psychologist_id,p.id)
+      INSERT INTO mail_outbox(id,kind,psychologist_id,patient_id) SELECT $5,$6,psychologist_id,id FROM recipient`,
+      [
+        clinic,
+        target,
+        hash,
+        invite ? hours * 60 : reset,
+        id,
+        invite ? 'patient_invite' : 'patient_reset',
+      ],
+    )
+    if (result.rowCount) await mail.flush(id)
+    return !!result.rowCount
   }
   app.post('/api/patients/:id/invite', limit(30), async (req, reply) => {
     const clinic = await owner(req, reply)

@@ -29,6 +29,7 @@ export const lead = z.strictObject({
 })
 
 export type Profile = {
+  simulation: boolean
   role: 'admin' | 'psychologist'
   billing_blocked: boolean
   name: string
@@ -156,6 +157,7 @@ export type PortalSession = Omit<
   end_time: string
 }
 export type PortalData = {
+  simulation: boolean
   name: string
   email: string
   professional: string
@@ -247,6 +249,7 @@ export type Charge = {
 }
 export type ClinicCharge = Charge & { name: string; sent: number }
 export type ChargeList = {
+  simulation: boolean
   today: string
   items: ClinicCharge[]
   choices: {

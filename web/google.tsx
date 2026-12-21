@@ -54,7 +54,7 @@ export function GoogleReturn() {
   )
 }
 
-export function Integrations() {
+export function Integrations({ simulation }: { simulation: boolean }) {
   const [version, reload] = useState(0)
   const { data, error } = useData<Connection>('google', version, true)
   const [confirm, setConfirm] = useState(false)
@@ -114,7 +114,7 @@ export function Integrations() {
           <p>
             Ao conectar, o Psique cria eventos privados para as sessões online agendadas, inclusive
             as próximas já cadastradas. Envia os horários e o título “Sessão”, sem identificar o
-            paciente ou enviar convites.
+            paciente ou enviar convites. Para reconectar, use a mesma conta Google.
           </p>
           {data.status === 'disabled' && (
             <p className="notice">
@@ -164,8 +164,10 @@ export function Integrations() {
           <div>
             <h2>Asaas</h2>
             <p>
-              Cobranças de pacientes em simulação local. Integração Asaas indisponível para
-              pacientes.
+              {simulation
+                ? 'Cobranças de pacientes em simulação local.'
+                : 'Cobranças de pacientes indisponíveis.'}{' '}
+              Integração Asaas indisponível para pacientes.
             </p>
           </div>
         </div>

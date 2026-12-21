@@ -10,6 +10,7 @@ import { current, hashPassword, login, tokenHash } from './auth.ts'
 
 import { billingRoutes, webhookPath } from './billing-routes.ts'
 import { platformFromEnv, type Platform } from './asaas.ts'
+import { createMail, localSetup, type MailSetup } from './mail.ts'
 import { chargeRoutes, chargeHook } from './charges.ts'
 import { localCharges, type ChargeProvider } from './charge-provider.ts'
 import { googleRoutes } from './google-routes.ts'
@@ -24,14 +25,26 @@ const fields = 'psychologist_id, name, email, crp, plan, active,billing_blocked'
 export async function createApp(
   db: Pool,
   serveWeb = true,
-  outbox = resolve('private/outbox'),
+  setup?: MailSetup,
   clock = () => new Date(),
   zone = process.env.CLINIC_TIMEZONE ?? 'America/Sao_Paulo',
   google: GoogleConfig | null = googleFromEnv(),
   platform: Platform | null = platformFromEnv(),
   charges: ChargeProvider = localCharges(db),
   localSecret = process.env.LOCAL_CHARGE_WEBHOOK_TOKEN,
+  simulator = process.env.LOCAL_CHARGE_SIMULATION,
 ) {
+  const simulation =
+    simulator === 'true' &&
+    platform?.mode !== 'production' &&
+    (!process.env.ASAAS_PLATFORM_ENV || process.env.ASAAS_PLATFORM_ENV === 'sandbox')
+  const mail = createMail(
+    db,
+    setup ?? (await localSetup(resolve('private/outbox'))),
+    clock,
+    zone,
+    simulation,
+  )
   const app = Fastify({ bodyLimit: 8192 })
   await app.register(cookie)
   await app.register(rateLimit, { global: false })
@@ -116,7 +129,7 @@ export async function createApp(
     return reply.code(201).send({ received: true })
   })
 
-  await recoveryRoutes(app, db, outbox)
+  await recoveryRoutes(app, db, mail)
   app.post('/api/login', limits(10), async (req, reply) => {
     const data = credentials.parse(req.body)
     const token = await login(db, data.email, data.password)
@@ -170,7 +183,7 @@ export async function createApp(
     db,
     async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
     charges,
-    outbox,
+    mail,
     clock,
     zone,
     localSecret === platform?.webhook ||
@@ -190,7 +203,7 @@ export async function createApp(
   await portalRoutes(
     app,
     db,
-    outbox,
+    mail,
     clock,
     zone,
     async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
@@ -201,10 +214,11 @@ export async function createApp(
     async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
     clock,
     zone,
+    simulation,
   )
   app.get('/api/me', async (req, reply) => {
     const user = await authorize(req, reply, undefined, true)
-    if (user) return user
+    if (user) return { ...user, simulation }
   })
 
   app.get('/api/leads', async (req, reply) => {
@@ -300,5 +314,5 @@ export async function createApp(
     ])
       app.get(path, async (_, reply) => reply.sendFile('index.html'))
   }
-  return app
+  return app.decorate('mail', mail)
 }

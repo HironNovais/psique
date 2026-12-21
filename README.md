@@ -70,6 +70,20 @@ Em **Visão Geral**, abra **Disponibilidade** e escolha os dias, um intervalo de
 
 Em **Área profissional**, escolha **Esqueci minha senha**. Informe o e-mail fictício de uma conta ativa de psicólogo ou Super Admin. A resposta pública é igual para endereços conhecidos e desconhecidos. A aplicação grava uma mensagem JSON apenas na caixa privada de desenvolvimento, sem envio externo. Abra o arquivo mais recente do destinatário em `private/outbox/`. No Compose, consulte a mesma pasta dentro do contêiner com `docker compose exec app ls -lt private/outbox` e `docker compose exec app cat private/outbox/NOME_DO_ARQUIVO.json`.
 
-Acrescente o campo `path` à origem local `http://127.0.0.1:3000` e abra o endereço no navegador. O fragmento após `#` é segredo e sai da barra de endereço ao abrir a tela. Use o link original se precisar recarregar a página. Após trocar a senha, entre novamente. Os arquivos de teste contêm links sensíveis e permanecem na pasta local até serem removidos ou o contêiner ser recriado. Mantenha-os fora do Git e das capturas.
+Acrescente o campo `path` à origem local `http://127.0.0.1:3000` e abra o endereço no navegador. O fragmento após `#` é segredo e sai da barra de endereço ao abrir a tela. Use o link original se precisar recarregar a página. Após trocar a senha, entre novamente. Os arquivos contêm links sensíveis e persistem no volume local `maildata` mesmo ao recriar o contêiner. Mantenha-os fora do Git e das capturas.
 
 Cada solicitação substitui o link anterior. A validade padrão é de 30 minutos, ajustável em `.env` com `RESET_MINUTES` entre 1 e 1440. Reinicie a aplicação ao alterar o valor ou recrie o serviço no Compose. A solicitação e a confirmação têm limites separados de cinco tentativas por minuto por IP nesta instância.
+
+### Caixa privada de mensagens
+
+O servidor processa a fila PostgreSQL a cada cinco segundos. Convites, recuperação dos dois perfis de acesso e cobranças simuladas têm uma primeira tentativa logo após a confirmação no banco. Em caso de falha de gravação, a mensagem fica disponível para nova tentativa após 15 segundos. Confira os arquivos `.json` em `private/outbox/` na instalação local ou dentro do contêiner, conforme a seção anterior. Não há transporte de e-mail externo.
+
+Use um único diretório de entrega por banco, compartilhado entre as instâncias locais. Ele requer permissões 0700 e suporte a links físicos. As mensagens e a chave aleatória `.mail-key` usam 0600. Proteja esse diretório junto com o banco. Perder a chave impede a entrega de convites e recuperações ainda na fila. Nesse caso, solicite links novos. Nunca exponha a pasta pelo servidor HTTP.
+
+Para conferir um lembrete, defina `REMINDER_MINUTES=10` no `.env`, reinicie o servidor e marque uma sessão fictícia para daqui a mais de dez minutos. Confira o arquivo `session_reminder` quando faltarem dez minutos. Abra o campo `path` no portal autenticado do paciente. O padrão técnico provisório é 1440 minutos, configurável entre 1 e 10080. A janela de entrega começa na antecedência configurada e dura cinco minutos ou metade da antecedência, o que for menor. Lembretes fora da janela são descartados. Reagendar para outro horário permite um lembrete para o novo horário.
+
+### Simulação local de cobranças dos pacientes
+
+O Fluxo B fica desativado por padrão. Para testar com dados fictícios, defina `LOCAL_CHARGE_SIMULATION=true` no `.env` e reinicie o servidor ou recrie o serviço com `docker compose up -d --build app`. Não configure credenciais reais. Com `ASAAS_PLATFORM_ENV=production`, a simulação permanece indisponível mesmo com a opção ligada. O simulador não acessa o Asaas. O webhook local também exige `LOCAL_CHARGE_WEBHOOK_TOKEN` de pelo menos 32 caracteres distinto das credenciais da plataforma.
+
+No painel, abra **Cobranças** e gere uma cobrança para uma consulta. Confira a mensagem `patient_charge` no diretório privado. Abra o caminho local e entre como paciente do consultório para testar a segunda via. Desative a opção e reinicie para ocultar o extrato simulado e bloquear as operações. Os registros simulados continuam no banco de desenvolvimento. Use bancos separados por ambiente.

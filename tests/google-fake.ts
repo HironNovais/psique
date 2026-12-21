@@ -14,6 +14,7 @@ export function fakeCalendar() {
   const created: GoogleEvent[] = [],
     removed: string[] = []
   const control = {
+    subject: 'local-identity',
     expired: false,
     revoked: false,
     exchanges: 0,
@@ -21,14 +22,14 @@ export function fakeCalendar() {
     check: async (): Promise<Conference> => ({ state: 'ready', url: automated }),
   }
   const provider: GoogleProvider = {
-    authorize(state, proof) {
-      challenges.set('fake-' + state, proof)
+    authorize(state, proof, nonce) {
+      challenges.set('fake-' + state, proof + ':' + nonce)
       return '/painel/google/retorno?' + new URLSearchParams({ state, code: 'fake-' + state })
     },
-    async exchange(code, verifier) {
-      if (challenges.get(code) !== challenge(verifier)) throw new Error('PKCE')
+    async exchange(code, verifier, nonce) {
+      if (challenges.get(code) !== challenge(verifier) + ':' + nonce) throw new Error('PKCE')
       control.exchanges++
-      return { refresh: 'fictitious-grant', expiresIn: 604800 }
+      return { subject: control.subject, refresh: 'fictitious-grant', expiresIn: 604800 }
     },
     async access(refresh) {
       if (refresh !== 'fictitious-grant' || control.expired) throw new ExpiredGrant()

@@ -8,6 +8,8 @@ import { fakeCalendar, manual, automated } from './google-fake.ts'
 import { runCalendarJob } from '../server/calendar.ts'
 import { fakePlatform } from './platform-fake.ts'
 import { syncBilling } from '../server/billing.ts'
+import { createApp } from '../server/app.ts'
+import { localDelivery } from '../server/mail.ts'
 import { fixture } from './fixture.ts'
 
 async function capture(page: Page, name: string) {
@@ -44,7 +46,15 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   let now = new Date('2032-03-01T11:00:00Z')
   const { config } = fakeCalendar()
   const platform = fakePlatform()
-  const { app, admin, outbox, db } = await fixture(t, true, () => now, config, platform.provider)
+  const { app, admin, outbox, db, mail } = await fixture(
+    t,
+    true,
+    () => now,
+    config,
+    platform.provider,
+    undefined,
+    { simulation: 'true' },
+  )
   const run = () => runCalendarJob(db, config, now)
   const url = await app.listen({ host: '127.0.0.1', port: 0 })
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
@@ -396,6 +406,13 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await tab('Financeiro')
   await portal.getByText(/Nenhuma cobrança no extrato/).waitFor()
   await tab('Minhas Sessões')
+  now = new Date('2032-03-02T14:00:00Z')
+  assert.equal(await mail.reminders(), 1)
+  await mail.run()
+  const reminder = await delivery('session_reminder')
+  assert.equal(reminder, url + '/portal/sessoes')
+  await portal.goto(reminder)
+  await portal.getByRole('article').getByText(/11:00/).waitFor()
   await capture(portal, 'portal-sessoes')
   await button(portal, 'Realizadas (1)').click()
   await portal.getByRole('article').getByText(/09:00/).waitFor()
@@ -694,5 +711,35 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await otherOffice.getByText('Nenhuma cobrança nesta seleção.').waitFor()
   await navigate('Minha Assinatura')
   await visitor.getByText('Recebida', { exact: true }).waitFor()
+  // Mesma base e sessões no navegador, segundo servidor local sem simulador.
+  const disabled = await createApp(
+    db,
+    true,
+    { key: randomBytes(32), delivery: localDelivery(outbox) },
+    () => now,
+    'America/Sao_Paulo',
+    null,
+    null,
+    undefined,
+    '',
+    'false',
+  )
+  try {
+    const origin = await disabled.listen({ host: '127.0.0.1', port: 0 })
+    await visitor.goto(origin + '/painel/cobrancas')
+    await visitor.getByText('Cobranças de pacientes indisponíveis.').waitFor()
+    assert.equal(await button(visitor, 'Nova cobrança').count(), 0)
+    await capture(visitor, 'cobrancas-desativadas')
+    await recovery.goto(origin + pix.slice(url.length))
+    await recovery.getByText(/Financeiro indisponível/).waitFor()
+    assert.equal(await recovery.getByRole('dialog').count(), 0)
+    assert.deepEqual(
+      (await (await recovery.request.get(origin + '/api/portal/me')).json()).charges,
+      [],
+    )
+    await capture(recovery, 'extrato-desativado')
+  } finally {
+    await disabled.close()
+  }
   assert.deepEqual(errors, [])
 })

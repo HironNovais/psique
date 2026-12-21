@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from 'node:crypto'
+import { googleSubject } from './google-identity.ts'
 import { z } from 'zod'
 
 export const scope = 'https://www.googleapis.com/auth/calendar.events.owned'
@@ -13,8 +14,12 @@ export class ExpiredGrant extends Error {}
 export type GoogleEvent = { id: string; start: Date; end: Date }
 export type Conference = { state: 'pending' | 'failed' } | { state: 'ready'; url: string }
 export interface GoogleProvider {
-  authorize(state: string, challenge: string): string
-  exchange(code: string, verifier: string): Promise<{ refresh: string; expiresIn?: number }>
+  authorize(state: string, challenge: string, nonce: string): string
+  exchange(
+    code: string,
+    verifier: string,
+    nonce: string,
+  ): Promise<{ subject: string; refresh: string; expiresIn?: number }>
   access(refresh: string): Promise<string>
   revoke(refresh: string): Promise<void>
   create(token: string, event: GoogleEvent): Promise<Conference>
@@ -43,6 +48,7 @@ export function reveal(key: Buffer, context: string, value: string) {
 const tokenEndpoint = 'https://oauth2.googleapis.com/token'
 const events = 'https://www.googleapis.com/calendar/v3/calendars/primary/events'
 const tokenBody = z.object({
+  id_token: z.string().optional(),
   access_token: z.string().min(1),
   refresh_token: z.string().min(1).optional(),
   refresh_token_expires_in: z.number().positive().optional(),
@@ -110,13 +116,14 @@ export function googleProvider(
     return parse(await request(events + '/' + event.id, { headers: headers(access) }), event)
   }
   return {
-    authorize(state, code_challenge) {
+    authorize(state, code_challenge, nonce) {
       return (
         'https://accounts.google.com/o/oauth2/v2/auth?' +
         new URLSearchParams({
           client_id,
           redirect_uri,
-          scope,
+          scope: 'openid ' + scope,
+          nonce,
           response_type: 'code',
           access_type: 'offline',
           prompt: 'consent',
@@ -126,15 +133,17 @@ export function googleProvider(
         })
       )
     },
-    async exchange(code, code_verifier) {
+    async exchange(code, code_verifier, nonce) {
       const grant = await token({
         grant_type: 'authorization_code',
         redirect_uri,
         code,
         code_verifier,
       })
-      if (!grant.refresh_token || !grant.scope) throw new ExpiredGrant()
-      return { refresh: grant.refresh_token, expiresIn: grant.refresh_token_expires_in }
+      if (!grant.refresh_token || !grant.scope?.split(' ').includes('openid') || !grant.id_token)
+        throw new ExpiredGrant()
+      const subject = await googleSubject(grant.id_token, client_id, nonce, request)
+      return { subject, refresh: grant.refresh_token, expiresIn: grant.refresh_token_expires_in }
     },
     async access(refresh_token) {
       return (await token({ grant_type: 'refresh_token', refresh_token })).access_token

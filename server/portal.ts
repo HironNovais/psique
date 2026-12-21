@@ -1,3 +1,4 @@
+import type { Mail } from './mail.ts'
 import { statement } from './charges.ts'
 import type { FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
@@ -11,12 +12,12 @@ const expired = { message: 'Entre novamente no portal.' }
 export async function portalRoutes(
   app: FastifyInstance,
   db: Pool,
-  outbox: string,
+  mail: Mail,
   clock: () => Date,
   zone: string,
   owner: Owner,
 ) {
-  await accessRoutes(app, db, outbox, owner)
+  await accessRoutes(app, db, mail, owner)
   const [before, after] = callWindow()
   app.get('/api/portal/appointments/:id/call', async (req, reply) => {
     z.strictObject({}).parse(req.query)
@@ -44,7 +45,7 @@ export async function portalRoutes(
       rows: [data],
     } = await db.query(
       `WITH viewer AS (${viewer})
-    SELECT v.name,v.email,v.frequency,v.professional,v.crp,${statement},
+    SELECT v.name,v.email,v.frequency,v.professional,v.crp,${mail.simulation ? statement : "'[]'::json AS charges"},
       to_char($3::timestamptz AT TIME ZONE $2,'YYYY-MM-DD') AS today,
       ARRAY(SELECT row_to_json(item) FROM (
         SELECT ap.id,mode,status,revision,request_status,${callAccess} AS call_access,
@@ -60,7 +61,7 @@ export async function portalRoutes(
       [portalToken(req), zone, clock(), before, after],
     )
     if (!data) return reply.code(401).send(expired)
-    return { ...data, zone }
+    return { ...data, zone, simulation: mail.simulation }
   })
   app.post('/api/portal/appointments/:id/request', async (req, reply) => {
     z.strictObject({}).parse(req.query)

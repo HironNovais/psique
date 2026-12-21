@@ -18,6 +18,8 @@ services:
     build: .
     environment:
       CLINIC_TIMEZONE: ${CLINIC_TIMEZONE:-America/Sao_Paulo}
+      LOCAL_CHARGE_SIMULATION: ${LOCAL_CHARGE_SIMULATION:-false}
+      REMINDER_MINUTES: ${REMINDER_MINUTES:-1440}
       LOCAL_CHARGE_WEBHOOK_TOKEN: ${LOCAL_CHARGE_WEBHOOK_TOKEN:-}
       ASAAS_PLATFORM_ENV: ${ASAAS_PLATFORM_ENV:-}
       ASAAS_PLATFORM_KEY: ${ASAAS_PLATFORM_KEY:-}
@@ -32,6 +34,8 @@ services:
       INVITE_HOURS: ${INVITE_HOURS:-48}
       RESET_MINUTES: ${RESET_MINUTES:-30}
       DATABASE_URL: postgresql://psique:${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD em .env}@db:5432/psique
+    volumes:
+      - maildata:/app/private/outbox
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
@@ -39,3 +43,4 @@ services:
         condition: service_healthy
 volumes:
   pgdata:
+  maildata:

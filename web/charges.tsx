@@ -151,7 +151,7 @@ export function Charges({
         ? 'Aguardando confirmação. Use Conciliar para consultar a reserva sem gerar outra cobrança.'
         : result.paid
           ? 'Pagamento simulado confirmado.'
-          : 'Link do extrato gravado na caixa local privada.',
+          : 'Link do extrato registrado para entrega na caixa local privada.',
     )
     refresh()
   }
@@ -173,6 +173,20 @@ export function Charges({
     }
   }
   if (!data) return <Load error={error} />
+  if (!data.simulation)
+    return (
+      <section className="card integration">
+        <div className="sectionTitle">
+          <h2>Controle Financeiro</h2>
+          <p>Cobranças de pacientes indisponíveis.</p>
+        </div>
+        <div className="integrationBody">
+          <p>
+            O simulador local está desativado. O recebimento pelo Asaas ainda não está disponível.
+          </p>
+        </div>
+      </section>
+    )
   const rows = data.items.filter(
     (c) =>
       (!filter || c.state === filter) &&
@@ -318,11 +332,31 @@ function Checkout({ id, close, paid }: { id: string; close: () => void; paid: ()
   )
 }
 
-export function Statement({ charges, paid }: { charges: Charge[]; paid: () => void }) {
+export function Statement({
+  charges,
+  paid,
+  simulation,
+}: {
+  charges: Charge[]
+  paid: () => void
+  simulation: boolean
+}) {
   const [selected, select] = useState(() => chargeFragment().slice('#simulacao-'.length))
   useEffect(() => {
     if (chargeFragment()) history.replaceState(null, '', location.pathname)
   }, [])
+  if (!simulation)
+    return (
+      <>
+        <div className="portalTitle">
+          <h1>Financeiro</h1>
+          <p>Extrato de cobranças e pagamentos</p>
+        </div>
+        <p className="card empty">
+          Financeiro indisponível. Nenhum pagamento pode ser feito pelo portal.
+        </p>
+      </>
+    )
   return (
     <>
       <div className="portalTitle">

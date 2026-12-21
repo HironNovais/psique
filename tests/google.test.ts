@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, generateKeyPairSync, sign } from 'node:crypto'
 import { fixture } from './fixture.ts'
 import { fakeCalendar, manual, automated } from './google-fake.ts'
 import { googleProvider, scope, ExpiredGrant, protect, reveal } from '../server/google.ts'
@@ -28,14 +28,55 @@ test('Adaptador Calendar com transporte local, sem chamadas externas', async () 
       return responses.shift()!
     },
   )
-  const auth = new URL(provider.authorize('abc', 'proof'))
-  assert.equal(auth.searchParams.get('scope'), scope)
+  const auth = new URL(provider.authorize('abc', 'proof', 'nonce'))
+  assert.equal(auth.searchParams.get('scope'), 'openid ' + scope)
+  assert.equal(auth.searchParams.get('nonce'), 'nonce')
   assert.equal(auth.searchParams.get('code_challenge_method'), 'S256')
   assert.equal(auth.searchParams.get('access_type'), 'offline')
   assert.ok(!auth.searchParams.has('client_secret'))
-  responses.push(Response.json({ access_token: 'access', refresh_token: 'refresh', scope }))
-  assert.equal((await provider.exchange('code', 'verifier')).refresh, 'refresh')
-  assert.equal((requests.at(-1)!.init.body as URLSearchParams).get('code_verifier'), 'verifier')
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test', alg: 'RS256', use: 'sig' }
+  const encode = (data: object) => Buffer.from(JSON.stringify(data)).toString('base64url')
+  const now = Math.floor(Date.now() / 1000)
+  const exchange = (overrides: object = {}, invalid = false) => {
+    const payload = encode({
+      iss: 'https://accounts.google.com',
+      aud: 'test',
+      sub: 'subject',
+      nonce: 'nonce',
+      iat: now - 60,
+      exp: now + 600,
+      ...overrides,
+    })
+    const input = encode({ kid: 'test', alg: 'RS256' }) + '.' + payload
+    const signature = sign('RSA-SHA256', Buffer.from(input), privateKey)
+    if (invalid) signature[0] ^= 1
+    responses.push(
+      Response.json({
+        access_token: 'access',
+        refresh_token: 'refresh',
+        scope: 'openid ' + scope,
+        id_token: input + '.' + signature.toString('base64url'),
+      }),
+      Response.json({ keys: [jwk] }),
+    )
+    return provider.exchange('code', 'verifier', 'nonce')
+  }
+  const grant = await exchange()
+  assert.equal(grant.refresh, 'refresh')
+  assert.equal(grant.subject, 'subject')
+  assert.equal(requests.at(-1)!.url, 'https://www.googleapis.com/oauth2/v3/certs')
+  assert.equal((requests.at(-2)!.init.body as URLSearchParams).get('code_verifier'), 'verifier')
+  for (const wrong of [
+    { iss: 'https://example.test' },
+    { aud: 'different' },
+    { exp: now },
+    { nonce: 'other' },
+    { azp: 'different' },
+    { sub: '' },
+  ])
+    await assert.rejects(exchange(wrong))
+  await assert.rejects(exchange({}, true))
   responses.push(Response.json({ error: 'invalid_grant' }, { status: 400 }))
   await assert.rejects(provider.access('refresh'), ExpiredGrant)
   const body = (statusCode: string) =>
@@ -297,6 +338,20 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   assert.equal((await db.query('SELECT * FROM google_connections')).rowCount, 0)
   assert.equal(await run(), false)
   assert.equal((await call('google', a.staff)).json().status, 'disconnected')
+  control.subject = 'another-identity'
+  const different = await start()
+  assert.equal((await callback(different)).statusCode, 409)
+  assert.equal((await callback(different)).statusCode, 400)
+  assert.equal(await run(), false)
+  assert.equal(
+    (
+      await db.query("SELECT * FROM calendar_events WHERE state='remove' AND psychologist_id=$1", [
+        a.id,
+      ])
+    ).rowCount,
+    1,
+  )
+  control.subject = 'local-identity'
   assert.equal((await callback(await start())).statusCode, 200)
   await run() // Limpa o evento retirado ao desconectar.
   const creating = gate(),

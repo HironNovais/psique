@@ -378,7 +378,8 @@ export function Panel() {
         .then((next) => {
           if (
             next.psychologist_id !== profile.psychologist_id ||
-            next.billing_blocked !== profile.billing_blocked
+            next.billing_blocked !== profile.billing_blocked ||
+            next.simulation !== profile.simulation
           )
             location.reload()
         })
@@ -498,7 +499,10 @@ export function Panel() {
               </button>
             ) : (
               <div className="clinicalActions">
-                {(title === 'Visão Geral' || title === 'Pacientes' || onCharges || onAgenda) && (
+                {(title === 'Visão Geral' ||
+                  title === 'Pacientes' ||
+                  (onCharges && profile.simulation) ||
+                  onAgenda) && (
                   <div className="search">
                     <Search size={16} />
                     <input
@@ -561,7 +565,7 @@ export function Panel() {
                   refresh={() => refreshCharges((n) => n + 1)}
                 />
               ) : title === 'Integrações' ? (
-                <Integrations />
+                <Integrations simulation={profile.simulation} />
               ) : title === 'Contatos' ? (
                 <Contacts />
               ) : !summary.data ? (
@@ -578,7 +582,7 @@ export function Panel() {
                         (person.access === 'invited' ? 'Convite substituído' : 'Convite gerado') +
                           ' para ' +
                           person.email +
-                          ' na caixa local privada.',
+                          '. A entrega fica na fila local privada.',
                       )
                     }}
                     query={query}
