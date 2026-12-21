@@ -23,7 +23,7 @@ Leia [Retomada](docs/context/RETOMADA.md), [Produto](docs/PRODUTO.md), o cartão
 
 ## Design obrigatório
 
-As duas artes do proprietário são o padrão. Leia [Experiência](docs/EXPERIENCIA.md). Diferencie painel profissional e portal do paciente. Antes de multiplicar telas, compare uma composição de cada superfície com a arte correspondente em desktop e celular. Se a referência original não estiver disponível, marque a comparação como pendente. Não declarar fidelidade pelo texto do contrato. Não trocar o estilo por um kit genérico.
+As duas artes lilás de 20/12/2026 são a referência visual vigente. Use os [valores por superfície](docs/design/lilas.json) e preserve as diferenças de composição entre painel e portal. Leia [Experiência](docs/EXPERIENCIA.md). Diferencie painel profissional e portal do paciente. Antes de multiplicar telas, compare uma composição de cada superfície com a arte correspondente em desktop e celular. Se a referência original não estiver disponível, marque a comparação como pendente. Não declarar fidelidade pelo texto do contrato. Não trocar o estilo por um kit genérico.
 
 Para cada ação relevante, documentar carregamento, sucesso confirmado, erro, conflito, nova tentativa e reabertura. Validar por campo. Impedir duplo envio na interface e no servidor. Nunca resolver uma entrega funcional apenas com mensagens simuladas.
 

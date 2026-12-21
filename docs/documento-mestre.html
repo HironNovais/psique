@@ -6,55 +6,56 @@
 <title>Psique · Documento mestre</title>
 <style>
 *{box-sizing:border-box} [hidden]{display:none!important}
-:root{--ink:#3d352e;--muted:#716457;--sage:#385d4c;--line:#e5dbcd;--paper:#fffdf9;--linen:#faf6f1;--moss:#e5efe8;--round:20px;--serif:Lora,Georgia,serif}
-body{margin:0;background:var(--linen);color:var(--ink);font:15px/1.52 "Plus Jakarta Sans",system-ui,sans-serif}
-a{color:var(--sage);text-underline-offset:3px}a:hover{color:#923e2e}
-:focus-visible{outline:3px solid #98503a;outline-offset:3px}
+:root{--ink:#1e1b2e;--muted:#5d5875;--accent:#5737d6;--lilac:#7c5cfa;--line:#e7e2f7;--paper:#fff;--canvas:#f7f5ff;--soft:#efeafe;--round:16px;--font:"Plus Jakarta Sans",Inter,system-ui,sans-serif;--shadow:0 1px 3px #1e1b2e0a,0 1px 2px #1e1b2e05}
+body{margin:0;background:var(--canvas);color:var(--ink);font:15px/1.52 var(--font)}
+a{color:var(--accent);text-underline-offset:3px}a:hover{color:#6543e8}
+:focus-visible{outline:3px solid #6543e8;outline-offset:3px}
 header,main{width:min(1120px,92%);margin:auto}
 header,.brand,nav,.section-title,footer,.actions,#counts{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 header,.section-title,footer,#counts{justify-content:space-between}
 header{padding:21px 0;border-bottom:1px solid var(--line)}
-.brand{gap:10px;font:500 29px var(--serif);color:var(--sage)}
-.brand span{font:500 13px system-ui;color:var(--muted);padding-left:14px;border-left:1px solid var(--line)}
+.brand{gap:10px;font:700 25px var(--font);color:var(--accent)}
+.brand svg{background:var(--lilac);color:white;padding:7px;border-radius:12px;width:36px;height:36px;box-shadow:0 4px 14px #7c5cfa42}
+.brand span{font:500 13px var(--font);color:var(--muted);padding-left:14px;border-left:1px solid var(--line)}
 nav a,footer a{font-size:13px;font-weight:600}
 .hero{display:grid;grid-template-columns:1.7fr 1fr;gap:6%;align-items:center;padding:40px 0 32px}
-.eyebrow,dt{font-size:11px;letter-spacing:.1em;font-weight:700;text-transform:uppercase;color:var(--sage)}
-h1,h2,h3,p{margin:0}h1,h2,h3{font-family:var(--serif);font-weight:400;line-height:1.12}
-h1{font-size:clamp(38px,5vw,64px);letter-spacing:-.045em;margin:10px 0 14px}
+.eyebrow,dt{font-size:11px;letter-spacing:.1em;font-weight:700;text-transform:uppercase;color:var(--accent)}
+h1,h2,h3,p{margin:0}h1,h2,h3{font-family:var(--font);font-weight:700;line-height:1.18}
+h1{font-size:clamp(28px,3.4vw,44px);letter-spacing:-.045em;margin:10px 0 14px}
 p{color:var(--muted);max-width:68ch}
 .actions{margin-top:22px;gap:12px;flex-wrap:wrap}
-.actions a,button{border-radius:32px;font:600 13px system-ui;padding:12px 19px;cursor:pointer;min-height:44px;display:inline-flex;align-items:center;text-decoration:none;border:1px solid var(--line);color:var(--sage);background:var(--paper)}
-.actions a:first-child{color:white;background:#486956;border-color:#486956}
-.actions a:hover,button:hover{box-shadow:0 3px 10px #3d352e16}
-aside{background:#e7eee6;border:1px solid #d5e1d9;border-radius:26px;padding:24px 28px;position:relative;overflow:hidden}
-aside h3{font-size:26px;color:var(--sage);margin:6px 0 10px}
-aside p{font-size:14px;color:#43574c}
+.actions a,button{border-radius:12px;font:600 13px var(--font);padding:12px 19px;cursor:pointer;min-height:44px;display:inline-flex;align-items:center;text-decoration:none;border:1px solid var(--line);color:var(--accent);background:var(--paper)}
+.actions a:first-child{color:white;background:#6543e8;border-color:#6543e8;box-shadow:0 4px 14px #7c5cfa42}
+.actions a:hover,button:hover{box-shadow:0 3px 10px #7c5cfa26}
+aside{background:#efeafe;border:1px solid #d9cffc;border-radius:16px;padding:24px 28px;position:relative;overflow:hidden}
+aside h3{font-size:21px;color:var(--accent);margin:6px 0 10px}
+aside p{font-size:14px;color:#453b65}
 aside a{font-size:13px;display:inline-block;margin-top:14px}
-.filters{padding:18px 20px;background:var(--paper);border:1px solid var(--line);border-radius:var(--round);box-shadow:0 8px 30px #3d352e09}
+.filters{padding:18px 20px;background:var(--paper);border:1px solid var(--line);border-radius:var(--round);box-shadow:var(--shadow)}
 .fields{display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr auto;gap:12px;align-items:end}
 label{font-size:12px;font-weight:600;min-width:0}
-input,select{background:var(--linen);font:400 14px system-ui;width:100%;border:1px solid #d7cbbd;color:var(--ink);border-radius:13px;min-height:44px;padding:9px;margin-top:6px}
+input,select{background:var(--canvas);font:400 14px var(--font);width:100%;border:1px solid #d9cffc;color:var(--ink);border-radius:12px;min-height:44px;padding:9px;margin-top:6px}
 #counts{font-size:13px;color:var(--muted);margin:12px 3px}
 #expand{padding:0 4px;background:none;border:0;text-decoration:underline;text-underline-offset:4px}
 #empty{padding:24px 0}.phase{margin:24px 0 40px}
-h2{font-size:29px;letter-spacing:-.02em}
-small{font:500 15px system-ui;color:var(--sage);margin-right:14px}
+h2{font-size:23px;letter-spacing:-.02em}
+small{font:500 15px var(--font);color:var(--accent);margin-right:14px}
 .phase>p,.qty{font-size:14px;color:var(--muted)}
 .phase>p{margin:6px 0 16px}
 article{background:var(--paper);border:1px solid var(--line);border-radius:16px;margin:8px 0;scroll-margin-top:18px}
-article:target{border-color:#5e7b6a;box-shadow:0 0 0 3px #d5e1d9}
+article:target{border-color:var(--lilac);box-shadow:0 0 0 3px #d9cffc}
 summary{cursor:pointer;display:grid;align-items:center;grid-template-columns:52px 1fr 140px 120px 16px;gap:12px;padding:16px 20px;list-style:none}
-summary::-webkit-details-marker{display:none}summary:after{content:"+";font:21px system-ui;color:var(--sage)}details[open]>summary:after{content:"−"}
-summary:hover{background:#f9f6ef;border-radius:16px}
-.id,.dep{font:600 13px ui-monospace,monospace;color:var(--sage)}
+summary::-webkit-details-marker{display:none}summary:after{content:"+";font:21px var(--font);color:var(--accent)}details[open]>summary:after{content:"−"}
+summary:hover{background:#f4f1ff;border-radius:16px}
+.id,.dep{font:600 13px ui-monospace,monospace;color:var(--accent)}
 .area,.status{font-size:12px;color:var(--muted)}
-.status{background:#f3eee6;border-radius:40px;padding:5px 11px;justify-self:start;font-weight:600;color:#645441}
-[data-status="Em decisão"] .status,[data-status="Bloqueado"] .status{background:#fae9df;color:#8d402a}
-[data-status="Documentado"] .status,[data-status="Homologado"] .status{background:var(--moss);color:var(--sage)}
+.status{background:#f4f1ff;border-radius:40px;padding:5px 11px;justify-self:start;font-weight:600;color:#5d5875}
+[data-status="Em decisão"] .status,[data-status="Bloqueado"] .status{background:#fffbeb;color:#94430a}
+[data-status="Documentado"] .status,[data-status="Homologado"] .status{background:var(--soft);color:var(--accent)}
 .detail{border-top:1px solid var(--line);padding:0 22px 18px}
 dl{display:grid;grid-template-columns:1fr 1fr;gap:18px}dl div:first-child,.proof,dl div:last-child{grid-column:1/-1}
-.proof{background:#edf3ed;border-radius:13px;padding:14px 17px}
-dd{margin:5px 0 0;max-width:90ch;overflow-wrap:anywhere}.dep{display:inline-block;padding:5px 8px;background:var(--linen);border-radius:8px}
+.proof{background:#f4f1ff;border-radius:12px;padding:14px 17px}
+dd{margin:5px 0 0;max-width:90ch;overflow-wrap:anywhere}.dep{display:inline-block;padding:5px 8px;background:var(--canvas);border-radius:8px}
 footer{padding-top:13px;border-top:1px solid var(--line)}
 .end{padding:20px 0 48px;font-size:13px}
 @media(max-width:940px){.fields{grid-template-columns:1fr 1fr}.hero{gap:22px;grid-template-columns:1fr 1fr}summary{grid-template-columns:48px 1fr 95px 110px 16px}}
@@ -102,13 +103,13 @@ footer{padding-top:13px;border-top:1px solid var(--line)}
 <footer><a href="PRODUTO.md">Consultar especificação</a><a href="#P002">Link para P002</a></footer></div>
 </details></article>
 <article id="P003" data-area="Base" data-status="Em decisão">
-<details><summary><span class="id">P003</span><strong>Validar a direção visual das duas telas</strong><span class="area">Base</span><span class="status">Em decisão</span></summary>
+<details><summary><span class="id">P003</span><strong>Avaliar a fidelidade às duas artes lilás</strong><span class="area">Base</span><span class="status">Em decisão</span></summary>
 <div class="detail">
-<dl><div><dt>Objetivo e próximo passo</dt><dd>Demonstrar o painel profissional e o portal com a composição das artes originais, usando dados sintéticos do mesmo atendimento.</dd></div>
+<dl><div><dt>Objetivo e próximo passo</dt><dd>Demonstrar o painel profissional e o portal com a composição das referências lilás de 20/12/2026, usando dados sintéticos do mesmo atendimento.</dd></div>
 <div class="proof"><dt>Como validar</dt><dd>Comparar lado a lado em 1440 e 390 px. Registrar divergências de hierarquia, fontes, cores, toque e decisão do proprietário.</dd></div>
 <div><dt>Dependências</dt><dd><a class="dep" href="#P001">P001</a></dd></div>
 <div><dt>Responsável proposto</dt><dd>Proprietário</dd></div>
-<div><dt>Registro · 20/12/2026</dt><dd>Requisito registrado. Aguardando decisão do responsável.</dd></div></dl>
+<div><dt>Registro · 20/12/2026</dt><dd>Requisito registrado. Aguardando decisão do responsável.</dd></div><div><dt>Decisão visual · 20/12/2026</dt><dd>O proprietário escolheu o painel e o portal lilás. A referência anterior foi substituída. Os valores de design e a composição foram registrados. A implementação e a comparação visual ainda estão pendentes.</dd></div></dl>
 <footer><a href="EXPERIENCIA.md">Consultar especificação</a><a href="#P003">Link para P003</a></footer></div>
 </details></article>
 <article id="P004" data-area="Base" data-status="Proposto">
@@ -319,7 +320,7 @@ footer{padding-top:13px;border-top:1px solid var(--line)}
 <details><summary><span class="id">P024</span><strong>Conferir painel e portal com dados persistidos de teste</strong><span class="area">Experiência</span><span class="status">Proposto</span></summary>
 <div class="detail">
 <dl><div><dt>Objetivo e próximo passo</dt><dd>Usar os dados sintéticos persistidos nas contagens e nas ações do painel e do portal. Cobrir vazio, atraso, conflito e erro.</dd></div>
-<div class="proof"><dt>Como validar</dt><dd>T11 em cinco larguras, teclado e toque. Registrar comparação visual de ambas as telas com as artes e retorno do proprietário.</dd></div>
+<div class="proof"><dt>Como validar</dt><dd>T11 em cinco larguras, teclado e toque. Registrar comparação visual de ambas as telas com as artes lilás e retorno do proprietário.</dd></div>
 <div><dt>Dependências</dt><dd><a class="dep" href="#P003">P003</a> <a class="dep" href="#P017">P017</a> <a class="dep" href="#P018">P018</a> <a class="dep" href="#P019">P019</a> <a class="dep" href="#P022">P022</a> <a class="dep" href="#P023">P023</a></dd></div>
 <div><dt>Responsável proposto</dt><dd>Equipe de produto e engenharia</dd></div>
 <div><dt>Registro · 20/12/2026</dt><dd>Proposta registrada. Sem implementação ou teste de produto.</dd></div></dl>

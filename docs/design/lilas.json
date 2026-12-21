@@ -1,0 +1,109 @@
+{
+  "painel": {
+    "mode": "light-lilac",
+    "colors": {
+      "background": "#F7F5FF",
+      "surface": "#FFFFFF",
+      "border": "#E7E2F7",
+      "primary": "#7C5CFA",
+      "hover": "#6543E8",
+      "soft": "#EFEAFE",
+      "primaryBorder": "#D9CFFC",
+      "text": {
+        "primary": "#1E1B2E",
+        "muted": "#5D5875",
+        "light": "#8F8AA6"
+      },
+      "status": {
+        "paid": {
+          "bg": "#ECFDF5",
+          "text": "#047857"
+        },
+        "pending": {
+          "bg": "#FFFBEB",
+          "text": "#B45309"
+        },
+        "overdue": {
+          "bg": "#FFF1F2",
+          "text": "#E11D48"
+        }
+      },
+      "subtle": "#F4F1FF"
+    },
+    "typography": {
+      "family": "Plus Jakarta Sans, Inter, system-ui, sans-serif",
+      "weights": [
+        400,
+        500,
+        600,
+        700
+      ]
+    },
+    "radii": {
+      "card": "16px",
+      "control": "12px",
+      "pill": "9999px"
+    },
+    "shadows": {
+      "card": "0 1px 3px rgba(30, 27, 46, 0.04), 0 1px 2px rgba(30, 27, 46, 0.02)",
+      "card-hover": "0 10px 25px -5px rgba(124, 92, 250, 0.08), 0 4px 10px -2px rgba(30, 27, 46, 0.03)",
+      "modal": "0 24px 48px -12px rgba(30, 27, 46, 0.16)",
+      "btn": "0 4px 14px rgba(124, 92, 250, 0.26)"
+    }
+  },
+  "portal": {
+    "mode": "light-lilac",
+    "colors": {
+      "background": "#F7F5FF",
+      "surface": "#FFFFFF",
+      "border": "#EAE6F7",
+      "primary": "#7C5CFA",
+      "hover": "#6A48F5",
+      "soft": "#EFEAFE",
+      "primaryBorder": "#DDD3FD",
+      "text": {
+        "primary": "#1E1B2E",
+        "muted": "#646175",
+        "light": "#938FA6"
+      },
+      "status": {
+        "paid": {
+          "bg": "#ECFDF5",
+          "text": "#047857",
+          "border": "#A7F3D0"
+        },
+        "pending": {
+          "bg": "#FFF1F2",
+          "text": "#E11D48",
+          "border": "#FECDD3"
+        },
+        "scheduled": {
+          "bg": "#FFFBEB",
+          "text": "#B45309",
+          "border": "#FDE68A"
+        }
+      },
+      "dark": "#5737D6"
+    },
+    "typography": {
+      "family": "Plus Jakarta Sans, Inter, system-ui, sans-serif",
+      "weights": [
+        400,
+        500,
+        600,
+        700
+      ]
+    },
+    "radii": {
+      "card": "16px",
+      "control": "12px",
+      "pill": "9999px"
+    },
+    "shadows": {
+      "card": "0 1px 3px rgba(30, 27, 46, 0.04), 0 1px 2px rgba(30, 27, 46, 0.02)",
+      "card-hover": "0 10px 25px -5px rgba(124, 92, 250, 0.08), 0 4px 10px -2px rgba(30, 27, 46, 0.03)",
+      "modal": "0 24px 48px -12px rgba(30, 27, 46, 0.16)",
+      "btn": "0 4px 14px rgba(124, 92, 250, 0.28)"
+    }
+  }
+}

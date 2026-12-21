@@ -8,7 +8,7 @@
 
 ## Marco inicial de 20/12/2026
 
-Projeto brasileiro de gestão de saúde mental. P001 registra a especificação inicial e P002 a escolha de público a validar. O primeiro ciclo sugerido é P003–P010, incluindo direção visual, cadastro e reserva persistida. A visão maior abrange clínicas, psicologia, psiquiatria e portal de pacientes. Os dois HTMLs de referência do proprietário são artes visuais intencionais, sem compromisso funcional. O repositório público contém o contrato visual descrito. Ainda não há aplicação, instalação, banco ou fornecedor ativo neste marco.
+Projeto brasileiro de gestão de saúde mental. P001 registra a especificação inicial e P002 a escolha de público a validar. O primeiro ciclo sugerido é P003–P010, incluindo direção visual, cadastro e reserva persistida. A visão maior abrange clínicas, psicologia, psiquiatria e portal de pacientes. As referências vigentes são os dois HTMLs lilás do proprietário, com Plus Jakarta Sans e menus laterais em ambas as superfícies. São artes visuais, sem compromisso funcional. O repositório público contém o contrato visual descrito. Ainda não há aplicação, instalação, banco ou fornecedor ativo neste marco.
 
 ## Pedido de retomada sugerido
 
