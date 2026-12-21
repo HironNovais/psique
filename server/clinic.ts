@@ -1,3 +1,4 @@
+import { appointmentRoutes } from './appointments.ts'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
 import { z } from 'zod'
@@ -9,12 +10,19 @@ const schedule =
 const params = z.strictObject({ id: z.uuid() })
 type Owner = (req: FastifyRequest, reply: FastifyReply) => Promise<string | null | undefined>
 
-export async function clinicRoutes(app: FastifyInstance, db: Pool, authorize: Owner) {
+export async function clinicRoutes(
+  app: FastifyInstance,
+  db: Pool,
+  authorize: Owner,
+  clock: () => Date,
+  zone: string,
+) {
   async function owner(req: FastifyRequest, reply: FastifyReply) {
     const id = await authorize(req, reply)
     if (id) z.strictObject({}).parse(req.query)
     return id
   }
+  await appointmentRoutes(app, db, owner, clock, zone)
   function missing(reply: FastifyReply) {
     return reply.code(404).send({ message: 'Paciente não encontrado.' })
   }

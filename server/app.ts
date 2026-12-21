@@ -14,7 +14,13 @@ import { clinicRoutes } from './clinic.ts'
 const limits = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } })
 const fields = 'psychologist_id, name, email, crp, plan, active'
 
-export async function createApp(db: Pool, serveWeb = true, outbox = resolve('private/outbox')) {
+export async function createApp(
+  db: Pool,
+  serveWeb = true,
+  outbox = resolve('private/outbox'),
+  clock = () => new Date(),
+  zone = process.env.CLINIC_TIMEZONE ?? 'America/Sao_Paulo',
+) {
   const app = Fastify({ bodyLimit: 8192 })
   await app.register(cookie)
   await app.register(rateLimit, { global: false })
@@ -49,6 +55,14 @@ export async function createApp(db: Pool, serveWeb = true, outbox = resolve('pri
         return reply
           .code(409)
           .send({ message: 'Revise os campos.', fields: { [field]: ['Já cadastrado.'] } })
+      }
+      if (error.code === '23503' && error.constraint === 'appointment_patient') {
+        return reply
+          .code(409)
+          .send({
+            message:
+              'Não é possível excluir este paciente. Há consultas vinculadas, inclusive no histórico.',
+          })
       }
       const code = error.statusCode ?? 500
       reply.code(code).send({
@@ -132,6 +146,8 @@ export async function createApp(db: Pool, serveWeb = true, outbox = resolve('pri
     app,
     db,
     async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
+    clock,
+    zone,
   )
   app.get('/api/me', async (req, reply) => {
     const user = await authorize(req, reply)
@@ -212,6 +228,7 @@ export async function createApp(db: Pool, serveWeb = true, outbox = resolve('pri
       '/redefinir',
       '/painel',
       '/painel/pacientes',
+      '/painel/agenda',
       '/painel/contatos',
       '/painel/disponibilidade',
     ])

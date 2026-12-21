@@ -56,3 +56,21 @@ CREATE TABLE IF NOT EXISTS availability (
   fee_cents integer NOT NULL CHECK (fee_cents >= 0),
   CHECK (ends_at - starts_at >= duration * interval '1 minute')
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS patient_in_clinic ON patients(psychologist_id,id);
+
+CREATE TABLE IF NOT EXISTS appointments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  psychologist_id uuid NOT NULL REFERENCES accounts(psychologist_id),
+  patient_id uuid NOT NULL,
+  starts_at timestamptz NOT NULL,
+  ends_at timestamptz NOT NULL,
+  mode text NOT NULL CHECK (mode IN ('Online','Presencial')),
+  status text NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled','completed','cancelled')),
+  revision integer NOT NULL DEFAULT 1,
+  CHECK (ends_at > starts_at),
+  CONSTRAINT appointment_patient FOREIGN KEY (psychologist_id,patient_id)
+    REFERENCES patients(psychologist_id,id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS appointments_by_start ON appointments(psychologist_id,starts_at);
+CREATE INDEX IF NOT EXISTS appointments_by_patient ON appointments(psychologist_id,patient_id);

@@ -1,0 +1,296 @@
+import { CalendarClock, Plus, Info } from 'lucide-react'
+import type { Appointment, CalendarData, Patient, Summary } from '../contracts.ts'
+import { Feedback, Load, Modal, useData, useForm } from './common.tsx'
+
+export type Filter = 'Hoje' | 'Próximas' | 'Realizadas' | 'Canceladas' | 'Anteriores'
+export type ScheduleAction =
+  { type: 'new' } | { type: 'move' | 'completed' | 'cancelled'; item: Appointment }
+type Open = (action: ScheduleAction) => void
+
+const dateLabel = (date: string) => date.split('-').reverse().join('/')
+const labels = { scheduled: 'Agendada', completed: 'Realizada', cancelled: 'Cancelada' }
+const days = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
+
+function category(item: Appointment, today: string): Filter {
+  if (item.status === 'completed') return 'Realizadas'
+  if (item.status === 'cancelled') return 'Canceladas'
+  if (item.date < today) return 'Anteriores'
+  return item.date === today ? 'Hoje' : 'Próximas'
+}
+
+export function SessionCard({
+  item,
+  open,
+  compact = false,
+}: {
+  item: Appointment
+  open: Open
+  compact?: boolean
+}) {
+  const scheduled = item.status === 'scheduled'
+  return (
+    <article className={compact ? 'session compact' : 'session card'}>
+      <div className="sessionInfo">
+        <time dateTime={item.date + 'T' + item.time}>
+          {!compact && <small>{dateLabel(item.date)}</small>}
+          {item.time}
+        </time>
+        <div>
+          <div className="sessionName">
+            <h3>{item.patient}</h3>
+            {(!compact || !scheduled) && (
+              <span className={'badge ' + item.status}>{labels[item.status]}</span>
+            )}
+          </div>
+          <p>
+            {item.mode} · {item.duration} min
+          </p>
+        </div>
+      </div>
+      {scheduled && (
+        <div className="sessionActions">
+          {!compact && (
+            <button className="error" onClick={() => open({ type: 'cancelled', item })}>
+              Cancelar
+            </button>
+          )}
+          <button className="secondary" onClick={() => open({ type: 'move', item })}>
+            Reagendar
+          </button>
+          {item.ended && (
+            <button className="primary" onClick={() => open({ type: 'completed', item })}>
+              Marcar como realizada
+            </button>
+          )}
+        </div>
+      )}
+    </article>
+  )
+}
+
+export function Agenda({
+  calendar,
+  open,
+  filter,
+  setFilter,
+  query,
+}: {
+  calendar: CalendarData
+  open: Open
+  filter: Filter
+  setFilter: (value: Filter) => void
+  query: string
+}) {
+  const tabs: Filter[] = ['Hoje', 'Próximas', 'Realizadas', 'Canceladas']
+  if (
+    filter === 'Anteriores' ||
+    calendar.items.some((item) => category(item, calendar.today) === 'Anteriores')
+  )
+    tabs.push('Anteriores')
+  const items = calendar.items.filter(
+    (item) =>
+      category(item, calendar.today) === filter &&
+      item.patient.toLowerCase().includes(query.trim().toLowerCase()),
+  )
+  if (filter !== 'Hoje' && filter !== 'Próximas') items.reverse()
+  return (
+    <>
+      <div className="agendaHeading row">
+        <div>
+          <h2>Agenda Clínica</h2>
+          <p>Horários em {calendar.zone}</p>
+        </div>
+        <div className="sessionActions">
+          <div className="agendaTabs" role="group" aria-label="Filtrar consultas">
+            {tabs.map((tab) => (
+              <button key={tab} aria-pressed={filter === tab} onClick={() => setFilter(tab)}>
+                {tab}
+              </button>
+            ))}
+          </div>
+          <button className="primary" onClick={() => open({ type: 'new' })}>
+            <Plus />
+            Novo Agendamento
+          </button>
+        </div>
+      </div>
+      <section aria-label={'Consultas · ' + filter} className="appointmentList">
+        {items.length === 0 ? (
+          <p className="card empty">
+            {query ? 'Nenhuma consulta encontrada.' : 'Nenhuma sessão nesta categoria.'}
+          </p>
+        ) : (
+          items.map((item) => <SessionCard key={item.id} item={item} open={open} />)
+        )}
+      </section>
+    </>
+  )
+}
+
+type DialogProps = {
+  action: ScheduleAction
+  calendar: CalendarData
+  summary: Summary
+  close: () => void
+  saved: (message: string, target: Filter) => void
+}
+
+export function BookingDialog({ action, calendar, summary, close, saved }: DialogProps) {
+  const item = action.type === 'new' ? undefined : action.item
+  const editing = action.type === 'move'
+  const settingTime = editing || action.type === 'new'
+  const cancelling = action.type === 'cancelled'
+  const schedule = summary.availability
+  const patients = useData<Patient[]>(!item && schedule ? 'patients' : null)
+  const names = new Set<string>()
+  const repeated = new Set<string>()
+  for (const person of patients.data ?? []) {
+    if (names.has(person.name)) repeated.add(person.name)
+    names.add(person.name)
+  }
+  const title = settingTime
+    ? editing
+      ? 'Reagendar consulta'
+      : 'Novo Agendamento'
+    : cancelling
+      ? 'Cancelar consulta?'
+      : 'Marcar como realizada?'
+  const method = !item ? 'POST' : editing ? 'PUT' : 'PATCH'
+  const extra = !item
+    ? {}
+    : settingTime
+      ? { revision: item.revision }
+      : { revision: item.revision, status: action.type }
+  const { field, submit, error, pending } = useForm(
+    'appointments' + (item ? '/' + item.id : ''),
+    (_, submitted) => {
+      if (settingTime) {
+        const date = String(submitted.date)
+        saved(
+          (editing ? 'Consulta reagendada' : 'Consulta agendada') +
+            ' para ' +
+            dateLabel(date) +
+            ' às ' +
+            submitted.time +
+            '.',
+          date === calendar.today ? 'Hoje' : 'Próximas',
+        )
+      } else if (cancelling)
+        saved('Consulta cancelada. O registro permanece no histórico.', 'Canceladas')
+      else saved('Consulta marcada como realizada.', 'Realizadas')
+    },
+    method,
+    extra,
+  )
+
+  const controls = (
+    <>
+      <Feedback error={error} />
+      <div className="actions">
+        <button type="button" onClick={close} disabled={pending}>
+          {settingTime ? 'Cancelar' : 'Voltar'}
+        </button>
+        <button className={cancelling ? 'danger' : 'primary'} disabled={pending}>
+          {pending
+            ? 'Salvando…'
+            : settingTime
+              ? editing
+                ? 'Salvar novo horário'
+                : 'Confirmar sessão'
+              : cancelling
+                ? 'Confirmar cancelamento'
+                : 'Confirmar realização'}
+        </button>
+      </div>
+    </>
+  )
+  return (
+    <Modal title={title} subtitle={'Horários em ' + calendar.zone} close={close} pending={pending}>
+      {!settingTime && item ? (
+        <form onSubmit={submit}>
+          <div>
+            <strong>{item.patient}</strong>
+            <p>
+              {dateLabel(item.date)} às {item.time} · {item.duration} min · {item.mode}
+            </p>
+          </div>
+          <p>
+            {cancelling
+              ? 'O horário ficará livre e a consulta continuará no histórico.'
+              : 'Esta confirmação encerra a consulta e impede novas alterações.'}
+          </p>
+          {controls}
+        </form>
+      ) : !schedule ? (
+        <div className="bookingHelp">
+          <p>Configure os dias e horários de atendimento antes de agendar.</p>
+          <a className="button primary" href="/painel/disponibilidade">
+            <CalendarClock />
+            Configurar disponibilidade
+          </a>
+        </div>
+      ) : !item && !patients.data ? (
+        <div className="bookingHelp">
+          <Load error={patients.error} />
+        </div>
+      ) : !item && !patients.data?.length ? (
+        <div className="bookingHelp">
+          <p>Cadastre um paciente antes de marcar uma consulta.</p>
+          <a className="button primary" href="/painel/pacientes">
+            Ir para Pacientes
+          </a>
+        </div>
+      ) : (
+        <form onSubmit={submit} noValidate>
+          {item ? (
+            <div>
+              <small>Paciente</small>
+              <strong>{item.patient}</strong>
+            </div>
+          ) : (
+            field('patient_id', 'Paciente', {
+              choices: (
+                <>
+                  <option value="">Escolha um paciente</option>
+                  {patients.data?.map((person) => (
+                    <option key={person.id} value={person.id}>
+                      {person.name}
+                      {repeated.has(person.name) ? ' · ' + person.email : ''}
+                    </option>
+                  ))}
+                </>
+              ),
+            })
+          )}
+          <div className="pair">
+            {field('date', 'Data', {
+              type: 'date',
+              min: calendar.today,
+              defaultValue: item?.date ?? calendar.today,
+            })}
+            {field('time', 'Horário', { type: 'time', defaultValue: item?.time })}
+          </div>
+          {field('mode', 'Modalidade', {
+            defaultValue: item?.mode,
+            choices: (
+              <>
+                <option>Online</option>
+                <option>Presencial</option>
+              </>
+            ),
+          })}
+          <div className="notice">
+            <Info />
+            {schedule.days
+              .slice()
+              .sort()
+              .map((n) => days[n - 1])
+              .join(', ')}{' '}
+            · {schedule.starts_at} às {schedule.ends_at} · {schedule.duration} min
+          </div>
+          {controls}
+        </form>
+      )}
+    </Modal>
+  )
+}

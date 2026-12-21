@@ -13,16 +13,20 @@ import {
   CreditCard,
   Plug,
   Search,
+  Plus,
+  CalendarDays,
 } from 'lucide-react'
 import { api, Brand, Feedback, Load, message, useData, useForm, initials } from './common.tsx'
 import type { Profile, Contact, Account } from '../contracts.ts'
 
 import { Overview, PatientDialog, Patients, Settings } from './clinic.tsx'
-import type { Patient, Summary } from '../contracts.ts'
+import { Agenda, BookingDialog, type ScheduleAction, type Filter } from './agenda.tsx'
+import type { Patient, Summary, CalendarData } from '../contracts.ts'
 
 const navigation = [
   { title: 'Visão Geral', path: '/painel', icon: LayoutDashboard },
   { title: 'Pacientes', path: '/painel/pacientes', icon: Users },
+  { title: 'Agenda Clínica', path: '/painel/agenda', icon: CalendarDays },
   { title: 'Disponibilidade', path: '/painel/disponibilidade', icon: CalendarClock },
   { title: 'Contatos', path: '/painel/contatos', icon: Inbox },
 ]
@@ -33,10 +37,12 @@ const accountsPath = 'admin/psychologists'
 function Sidebar({
   profile,
   count,
+  sessions,
   close,
 }: {
   profile: Profile
   count?: number
+  sessions?: number
   close?: () => void
 }) {
   const admin = profile.role === 'admin'
@@ -79,7 +85,12 @@ function Sidebar({
                 href={path}
               >
                 <Icon />
-                {title}
+                {title === 'Agenda Clínica' ? 'Agenda' : title}
+                {title === 'Agenda Clínica' && sessions !== undefined && (
+                  <span title="Sessões na semana" className="counter">
+                    {sessions}
+                  </span>
+                )}
                 {title === 'Pacientes' && count !== undefined && (
                   <span className="counter">{count}</span>
                 )}
@@ -320,7 +331,19 @@ export function Panel() {
   const professional = profile?.role === 'psychologist'
   const summary = useData<Summary>(professional ? 'summary' : null)
   const [query, setQuery] = useState('')
-  const showPatients = section.title === 'Pacientes' || query.trim() !== ''
+  const onAgenda = section.path === '/painel/agenda'
+  const [action, open] = useState<ScheduleAction>()
+  const [filter, setFilter] = useState<Filter>('Hoje')
+  const [revision, refresh] = useState(0)
+  const schedule = useData<CalendarData>(
+    professional ? (onAgenda ? 'appointments' : 'appointments/week') : null,
+    revision,
+    true,
+  )
+  const sessions = schedule.data?.items.filter(
+    (item) => item.this_week && item.status !== 'cancelled',
+  ).length
+  const showPatients = section.title === 'Pacientes' || (!onAgenda && query.trim() !== '')
   const listing = useData<Patient[]>(professional && showPatients ? 'patients' : null)
   const [editing, setEditing] = useState<Patient>()
   const [notice, setNotice] = useState('')
@@ -352,8 +375,15 @@ export function Panel() {
   const title = admin ? 'Psicólogos' : section.title
   const subtitle = {
     'Visão Geral':
-      new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }) +
-      ' · Cadastro de pacientes controlado internamente',
+      new Date(
+        (schedule.data?.today ?? new Date().toISOString().slice(0, 10)) + 'T12:00Z',
+      ).toLocaleDateString('pt-BR', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        timeZone: 'UTC',
+      }) + ' · Cadastro de pacientes controlado internamente',
+    'Agenda Clínica': 'Sessões de hoje, próximas consultas e histórico realizado',
     Pacientes: 'Cadastro interno do consultório',
     Contatos: 'Solicitações enviadas pelo formulário público.',
     Disponibilidade: 'Horários e valores padrão para o atendimento.',
@@ -369,6 +399,7 @@ export function Panel() {
         ].sort((a, b) => a.name.localeCompare(b.name)),
     )
     summary.setData((old) => old && { ...old, patients: old.patients + delta })
+    if (action === 'update') refresh((n) => n + 1)
     setQuery('')
     setNotice(
       { create: 'Cadastro confirmado', update: 'Dados atualizados', delete: 'Cadastro excluído' }[
@@ -383,7 +414,7 @@ export function Panel() {
   return (
     <div className="layout">
       <aside>
-        <Sidebar profile={profile} count={summary.data?.patients} />
+        <Sidebar profile={profile} count={summary.data?.patients} sessions={sessions} />
       </aside>
       <dialog
         className="drawer"
@@ -396,6 +427,7 @@ export function Panel() {
         <Sidebar
           profile={profile}
           count={summary.data?.patients}
+          sessions={sessions}
           close={() => drawer.current?.close()}
         />
       </dialog>
@@ -422,7 +454,7 @@ export function Panel() {
               </button>
             ) : (
               <div className="clinicalActions">
-                {(title === 'Visão Geral' || title === 'Pacientes') && (
+                {(title === 'Visão Geral' || title === 'Pacientes' || onAgenda) && (
                   <div className="search">
                     <Search size={16} />
                     <input
@@ -443,12 +475,14 @@ export function Panel() {
                   <UserPlus />
                   Novo paciente
                 </button>
-                {title !== 'Disponibilidade' && (
-                  <a className="button primary" href="/painel/disponibilidade">
-                    <CalendarClock />
-                    Disponibilidade
-                  </a>
-                )}
+                <button
+                  className="primary"
+                  disabled={!schedule.data || !summary.data}
+                  onClick={() => open({ type: 'new' })}
+                >
+                  <Plus />
+                  Novo Agendamento
+                </button>
               </div>
             )}
           </div>
@@ -468,6 +502,9 @@ export function Panel() {
                 <p role="status" className="notice">
                   {notice}
                 </p>
+              )}
+              {schedule.data && schedule.error && (
+                <Feedback error={'Não foi possível atualizar a agenda. ' + schedule.error} />
               )}
               {title === 'Contatos' ? (
                 <Contacts />
@@ -493,8 +530,33 @@ export function Panel() {
                     setNotice('Disponibilidade salva.')
                   }}
                 />
+              ) : !schedule.data ? (
+                <Load error={schedule.error} />
+              ) : onAgenda ? (
+                <Agenda
+                  calendar={schedule.data}
+                  open={open}
+                  filter={filter}
+                  setFilter={setFilter}
+                  query={query}
+                />
               ) : (
-                <Overview data={summary.data} />
+                <Overview data={summary.data} calendar={schedule.data} open={open} />
+              )}
+              {action && summary.data && schedule.data && (
+                <BookingDialog
+                  action={action}
+                  calendar={schedule.data}
+                  summary={summary.data}
+                  close={() => open(undefined)}
+                  saved={(message, target) => {
+                    open(undefined)
+                    setFilter(target)
+                    setQuery('')
+                    setNotice(message)
+                    refresh((n) => n + 1)
+                  }}
+                />
               )}
               {(creating || editing) && (
                 <PatientDialog

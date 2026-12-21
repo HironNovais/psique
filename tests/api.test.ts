@@ -252,3 +252,160 @@ test('Apenas um Super Admin em inicializações concorrentes', async (t) => {
   assert.equal(attempts.filter((a) => a.status === 'fulfilled').length, 1)
   assert.equal((await db.query("SELECT id FROM accounts WHERE role='admin'")).rowCount, 1)
 })
+
+test('Agenda por consultório, simultaneidade, duração e histórico', async (t) => {
+  let now = new Date('2032-03-01T02:30:00Z')
+  const { app, db, admin } = await fixture(t, false, () => now)
+  const url = '/api/appointments'
+  const request = (
+    path: string,
+    token: string,
+    payload?: object,
+    method: 'POST' | 'GET' | 'PUT' | 'PATCH' | 'DELETE' = payload ? 'POST' : 'GET',
+  ) =>
+    app.inject({
+      url: path,
+      method,
+      payload,
+      headers: { 'x-psique': '1' },
+      cookies: { psique: token },
+    })
+  async function login(user: typeof admin) {
+    const response = await request('/api/login', '', user)
+    assert.equal(response.statusCode, 200)
+    return response.cookies[0].value
+  }
+  const root = await login(admin)
+  async function clinic(n: number) {
+    const user = { email: 'prof' + n + '@example.test', password: randomBytes(16).toString('hex') }
+    const account = await request('/api/admin/psychologists', root, {
+      ...user,
+      name: 'Teste ' + n,
+      crp: '01/2345' + n,
+      plan: 'Teste',
+      active: 'active',
+    })
+    const token = await login(user)
+    const patient = await request('/api/patients', token, {
+      name: 'Pessoa ' + n,
+      email: 'p' + n + '@example.test',
+      frequency: 'Avulsa',
+      fee: '',
+    })
+    return { token, id: account.json().psychologist_id, patient: patient.json().id }
+  }
+  const a = await clinic(1),
+    b = await clinic(2)
+  const read = async (token: string) => (await request(url, token)).json()
+  const settings = {
+    days: [1, 3],
+    starts_at: '09:00',
+    ends_at: '12:00',
+    duration: '50',
+    fee: '180',
+  }
+  const input = { patient_id: a.patient, date: '2032-03-01', time: '09:00', mode: 'Online' }
+  const create = (changes: object = {}) => request(url, a.token, { ...input, ...changes })
+  assert.equal((await request(url, '')).statusCode, 401)
+  assert.equal((await request(url, root)).statusCode, 403)
+  assert.equal((await read(a.token)).today, '2032-02-29')
+  now = new Date('2032-03-01T11:00:00Z')
+  assert.equal((await create()).statusCode, 409)
+  for (const actor of [a, b])
+    assert.equal((await request('/api/availability', actor.token, settings, 'PUT')).statusCode, 200)
+  for (const invalid of [
+    { date: '2032-02-30' },
+    { date: '2032-02-23' },
+    { date: '2032-03-02' },
+    { time: '24:00' },
+    { time: '08:59' },
+    { time: '11:11' },
+    { patient_id: b.patient },
+    { psychologist_id: b.id },
+  ]) {
+    assert.equal((await create(invalid)).statusCode, 400, JSON.stringify(invalid))
+  }
+  const results = await Promise.all([create(), create()])
+  assert.deepEqual(
+    results.map((r) => r.statusCode).sort(),
+    [201, 409],
+    results.map((r) => r.body).join(','),
+  )
+  const first = results.find((r) => r.statusCode === 201)!.json()
+  const item = url + '/' + first.id
+  const change = (status: string, revision = 1, token = a.token) =>
+    request(item, token, { status, revision }, 'PATCH')
+  const move = (time: string, revision = 1, token = a.token) =>
+    request(item, token, { date: input.date, time, mode: 'Presencial', revision }, 'PUT')
+  assert.equal((await create({ time: '09:49' })).statusCode, 409)
+  assert.equal((await create({ time: '09:50' })).statusCode, 201)
+  assert.equal((await change('completed')).statusCode, 409)
+  assert.equal((await move('10:00')).statusCode, 409)
+  assert.equal((await move('11:10', 1, b.token)).statusCode, 404)
+  assert.equal((await change('cancelled', 1, b.token)).statusCode, 404)
+  assert.equal((await request(url + '?psychologist_id=' + a.id, b.token)).statusCode, 400)
+  assert.deepEqual((await read(b.token)).items, [])
+  assert.equal((await request(url, b.token, { ...input, patient_id: b.patient })).statusCode, 201)
+  assert.equal((await read(b.token)).items[0].patient, 'Pessoa 2')
+  await assert.rejects(
+    db.query(
+      "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,now(),now()+interval '1 hour','Online')",
+      [a.id, b.patient],
+    ),
+    { code: '23503' },
+  )
+  assert.equal((await move('11:10')).statusCode, 200)
+  assert.equal((await move('11:00')).statusCode, 409)
+  assert.equal((await change('cancelled', 2)).statusCode, 200)
+  assert.equal((await change('completed', 3)).statusCode, 409)
+  assert.equal((await move('11:00', 3)).statusCode, 409)
+  assert.equal((await create({ time: '11:10' })).statusCode, 201)
+  assert.equal((await create({ date: '2032-03-08' })).statusCode, 201)
+  assert.equal(
+    (await request('/api/availability', a.token, { ...settings, duration: '60' }, 'PUT'))
+      .statusCode,
+    200,
+  )
+  assert.equal((await create({ date: '2032-03-08', time: '11:10' })).statusCode, 400)
+  const week = (await request(url + '/week', a.token)).json()
+  assert.equal(week.items.length, 3)
+  assert.equal(week.items[0].duration, 50)
+  assert.equal(week.items[0].time, '09:50')
+  assert.ok(week.items.some((r: { status: string }) => r.status === 'cancelled'))
+  assert.equal((await request('/api/patients/' + a.patient, a.token, {}, 'DELETE')).statusCode, 409)
+  now = new Date('2032-03-01T13:40:00Z')
+  const ended = url + '/' + week.items[0].id
+  assert.equal(
+    (await request(ended, a.token, { status: 'completed', revision: 1 }, 'PATCH')).statusCode,
+    200,
+  )
+  assert.equal(
+    (await request(ended, a.token, { status: 'cancelled', revision: 2 }, 'PATCH')).statusCode,
+    409,
+  )
+  assert.equal(
+    (
+      await request(
+        ended,
+        a.token,
+        { date: input.date, time: '11:00', mode: 'Online', revision: 2 },
+        'PUT',
+      )
+    ).statusCode,
+    409,
+  )
+  assert.equal((await read(a.token)).items[0].status, 'completed')
+  const other = (await read(b.token)).items[0]
+  assert.equal(
+    (
+      await request(
+        url + '/' + other.id,
+        b.token,
+        { status: 'cancelled', revision: other.revision },
+        'PATCH',
+      )
+    ).statusCode,
+    200,
+  )
+  assert.equal((await request('/api/patients/' + b.patient, b.token, {}, 'DELETE')).statusCode, 409)
+})

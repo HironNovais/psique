@@ -214,6 +214,7 @@ const pages: Record<string, React.ReactNode> = {
   '/redefinir': <Recovery reset />,
   '/painel': <Panel />,
   '/painel/contatos': <Panel />,
+  '/painel/agenda': <Panel />,
   '/painel/pacientes': <Panel />,
   '/painel/disponibilidade': <Panel />,
 }

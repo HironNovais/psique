@@ -1,20 +1,20 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import {
   CalendarCheck,
   Users,
   Clock,
   Inbox,
-  CalendarDays,
   Wallet,
   UserPlus,
   Pencil,
   Trash2,
-  X,
   ShieldCheck,
   ArrowRight,
 } from 'lucide-react'
-import type { Availability, Patient, Summary } from '../contracts.ts'
-import { Feedback, useForm, initials } from './common.tsx'
+import type { Availability, Patient, Summary, CalendarData } from '../contracts.ts'
+import { Feedback, useForm, initials, Modal } from './common.tsx'
+
+import { SessionCard, type ScheduleAction } from './agenda.tsx'
 
 const money = (cents: number) =>
   (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -22,9 +22,28 @@ const inputFee = (cents?: number | null) =>
   cents == null ? '' : (cents / 100).toFixed(2).replace('.', ',')
 const weekdays = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo']
 
-export function Overview({ data }: { data: Summary }) {
+export function Overview({
+  data,
+  calendar,
+  open,
+}: {
+  data: Summary
+  calendar: CalendarData
+  open: (action: ScheduleAction) => void
+}) {
+  const week = calendar.items.filter((item) => item.this_week && item.status !== 'cancelled')
+  const today = week.filter((item) => item.date === calendar.today)
+  const completed = week.filter((item) => item.status === 'completed').length
+  const scheduled = week.length - completed
   const schedule = data.availability
   const cards = [
+    {
+      title: 'Sessões na semana',
+      icon: CalendarCheck,
+      value: week.length,
+      hint: `${completed} ${completed === 1 ? 'realizada' : 'realizadas'} · ${scheduled} ${scheduled === 1 ? 'agendada' : 'agendadas'}`,
+      path: 'agenda',
+    },
     {
       title: 'Pacientes',
       icon: Users,
@@ -38,13 +57,6 @@ export function Overview({ data }: { data: Summary }) {
       value: data.contacts,
       hint: 'Solicitações recebidas',
       path: 'contatos',
-    },
-    {
-      title: 'Dias de atendimento',
-      icon: CalendarCheck,
-      value: schedule?.days.length,
-      hint: schedule ? schedule.starts_at + ' às ' + schedule.ends_at : 'Configurar dias',
-      path: 'disponibilidade',
     },
     {
       title: 'Duração da sessão',
@@ -75,16 +87,19 @@ export function Overview({ data }: { data: Summary }) {
           <div className="sectionTitle row">
             <div>
               <h2>Agenda de Hoje</h2>
-              <p>Sessões do dia</p>
+              <p>
+                {today.length === 1 ? '1 sessão' : today.length + ' sessões'} · {calendar.zone}
+              </p>
             </div>
-            <a href="/painel/disponibilidade">
-              Disponibilidade <ArrowRight size={14} />
+            <a href="/painel/agenda">
+              Ver agenda completa <ArrowRight size={14} />
             </a>
           </div>
-          <div className="unavailableBody">
-            <CalendarDays />
-            <p>A agenda ainda não está disponível.</p>
-          </div>
+          {today.length ? (
+            today.map((item) => <SessionCard key={item.id} item={item} open={open} compact />)
+          ) : (
+            <p className="empty">Nenhuma sessão para hoje.</p>
+          )}
         </section>
         <section className="card">
           <div className="sectionTitle">
@@ -98,50 +113,6 @@ export function Overview({ data }: { data: Summary }) {
         </section>
       </div>
     </>
-  )
-}
-
-function Modal({
-  title,
-  subtitle,
-  close,
-  pending,
-  children,
-}: {
-  title: string
-  subtitle: string
-  close: () => void
-  pending: boolean
-  children: ReactNode
-}) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const previous = document.activeElement
-    dialog.current?.showModal()
-    return () => {
-      if (previous instanceof HTMLElement) previous.focus()
-    }
-  }, [])
-  return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="modal-title"
-      onCancel={(e) => {
-        if (pending) e.preventDefault()
-      }}
-      onClose={close}
-    >
-      <div className="sectionTitle row">
-        <div>
-          <h2 id="modal-title">{title}</h2>
-          <p>{subtitle}</p>
-        </div>
-        <button aria-label="Fechar" disabled={pending} onClick={close}>
-          <X />
-        </button>
-      </div>
-      {children}
-    </dialog>
   )
 }
 

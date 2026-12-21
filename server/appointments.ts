@@ -1,0 +1,182 @@
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
+import type { Pool, PoolClient } from 'pg'
+import { z } from 'zod'
+import { booking, rescheduling, transition, type Appointment } from '../contracts.ts'
+
+type Owner = (req: FastifyRequest, reply: FastifyReply) => Promise<string | null | undefined>
+const params = z.strictObject({ id: z.uuid() })
+const path = '/api/appointments'
+const unavailable = 'A consulta mudou. Atualize a agenda antes de continuar.'
+
+class BookingError extends Error {
+  status: number
+  field?: string
+  constructor(message: string, field?: string, status = 409) {
+    super(message)
+    this.field = field
+    this.status = status
+  }
+}
+
+async function existing(db: PoolClient, owner: string, id: string, revision: number) {
+  const {
+    rows: [item],
+  } = await db.query(
+    'SELECT status, revision, ends_at FROM appointments WHERE psychologist_id=$1 AND id=$2 FOR UPDATE',
+    [owner, id],
+  )
+  if (!item) throw new BookingError('Consulta não encontrada.', undefined, 404)
+  if (item.status !== 'scheduled' || item.revision !== revision) throw new BookingError(unavailable)
+  return item
+}
+
+async function reserve(
+  db: PoolClient,
+  owner: string,
+  zone: string,
+  clock: () => Date,
+  req: FastifyRequest,
+) {
+  const editing = req.method === 'PUT'
+  const input = editing ? rescheduling.parse(req.body) : booking.parse(req.body)
+  const id = editing ? params.parse(req.params).id : null
+  if (id && 'revision' in input) await existing(db, owner, id, input.revision)
+  if ('patient_id' in input) {
+    const patient = await db.query(
+      'SELECT id FROM patients WHERE psychologist_id=$1 AND id=$2 FOR KEY SHARE',
+      [owner, input.patient_id],
+    )
+    if (!patient.rowCount)
+      throw new BookingError('Escolha um paciente do consultório.', 'patient_id', 400)
+  }
+  // PostgreSQL interpreta a data civil no fuso do consultório e verifica o fim do intervalo também.
+  const {
+    rows: [slot],
+  } = await db.query(
+    `WITH local_slot AS (SELECT $2::date + $3::time AS wall),
+   instant AS (SELECT wall,wall AT TIME ZONE $4 AS start FROM local_slot)
+   SELECT start, start + duration*interval '1 minute' AS finish,
+     extract(isodow FROM wall)=ANY(days) AS open,
+     wall::time>=starts_at AND wall + duration*interval '1 minute' <= wall::date + ends_at AS fits,
+     (start AT TIME ZONE $4)=wall AND
+     ((start + duration*interval '1 minute') AT TIME ZONE $4)=wall + duration*interval '1 minute' AS valid
+   FROM availability CROSS JOIN instant WHERE psychologist_id=$1 FOR SHARE OF availability`,
+    [owner, input.date, input.time, zone],
+  )
+  if (!slot) throw new BookingError('Configure a disponibilidade antes de agendar.')
+  if (slot.start <= clock())
+    throw new BookingError('Escolha uma data e horário futuros.', 'date', 400)
+  if (!slot.open) throw new BookingError('Não há atendimento neste dia.', 'date', 400)
+  if (!slot.valid || !slot.fits)
+    throw new BookingError('A sessão inteira precisa caber no horário disponível.', 'time', 400)
+  const conflict = await db.query(
+    `SELECT 1 FROM appointments WHERE psychologist_id=$1 AND status<>'cancelled'
+   AND starts_at < $3 AND ends_at > $2 AND id IS DISTINCT FROM $4 LIMIT 1`,
+    [owner, slot.start, slot.finish, id],
+  )
+  if (conflict.rowCount) throw new BookingError('O horário coincide com outra consulta.', 'time')
+  if ('patient_id' in input) {
+    return (
+      await db.query(
+        `INSERT INTO appointments (psychologist_id,patient_id,starts_at,ends_at,mode)
+     VALUES ($1,$2,$3,$4,$5) RETURNING id,revision,status`,
+        [owner, input.patient_id, slot.start, slot.finish, input.mode],
+      )
+    ).rows[0]
+  }
+  return (
+    await db.query(
+      `UPDATE appointments SET starts_at=$3,ends_at=$4,mode=$5,revision=revision+1
+   WHERE psychologist_id=$1 AND id=$2 RETURNING id,revision,status`,
+      [owner, id, slot.start, slot.finish, input.mode],
+    )
+  ).rows[0]
+}
+
+async function changeStatus(db: PoolClient, owner: string, clock: () => Date, req: FastifyRequest) {
+  const { id } = params.parse(req.params)
+  const input = transition.parse(req.body)
+  const item = await existing(db, owner, id, input.revision)
+  if (input.status === 'completed' && item.ends_at > clock())
+    throw new BookingError('A sessão só pode ser marcada como realizada após o término.')
+  return (
+    await db.query(
+      `UPDATE appointments SET status=$3,revision=revision+1
+    WHERE psychologist_id=$1 AND id=$2 RETURNING id,revision,status`,
+      [owner, id, input.status],
+    )
+  ).rows[0]
+}
+
+export async function appointmentRoutes(
+  app: FastifyInstance,
+  db: Pool,
+  authorize: Owner,
+  clock: () => Date,
+  zone: string,
+) {
+  const day = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: zone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  })
+  function list(week: boolean) {
+    return async (req: FastifyRequest, reply: FastifyReply) => {
+      const owner = await authorize(req, reply)
+      if (!owner) return
+      const now = clock()
+      const { rows } = await db.query<Appointment>(
+        `WITH agenda AS (
+      SELECT a.id,p.name AS patient,a.mode,a.status,a.revision,
+       to_char(a.starts_at AT TIME ZONE $2,'YYYY-MM-DD') AS date,
+       to_char(a.starts_at AT TIME ZONE $2,'HH24:MI') AS time,
+       (extract(epoch FROM a.ends_at-a.starts_at)/60)::int AS duration,
+       a.ends_at<=$3::timestamptz AS ended,
+       date_trunc('week',a.starts_at AT TIME ZONE $2)=date_trunc('week',$3::timestamptz AT TIME ZONE $2) AS this_week
+      FROM appointments a JOIN patients p ON p.psychologist_id=a.psychologist_id AND p.id=a.patient_id
+      WHERE a.psychologist_id=$1)
+     SELECT * FROM agenda WHERE NOT $4::boolean OR this_week ORDER BY date,time,id`,
+        [owner, zone, now, week],
+      )
+      return { today: day.format(now), zone, items: rows }
+    }
+  }
+  app.get(path, list(false))
+  app.get(path + '/week', list(true))
+  async function write(req: FastifyRequest, reply: FastifyReply) {
+    const owner = await authorize(req, reply)
+    if (!owner) return
+    const client = await db.connect()
+    try {
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+      // Todas as escritas de agenda obtêm o mesmo bloqueio por consultório.
+      // O SELECT de conflito é uma instrução posterior e vê a reserva recém-confirmada.
+      const lock = await client.query(
+        'SELECT id FROM accounts WHERE psychologist_id=$1 AND active FOR UPDATE',
+        [owner],
+      )
+      if (!lock.rowCount) throw new BookingError('Conta indisponível.', undefined, 403)
+      const result =
+        req.method === 'PATCH'
+          ? await changeStatus(client, owner, clock, req)
+          : await reserve(client, owner, zone, clock, req)
+      await client.query('COMMIT')
+      return reply.code(req.method === 'POST' ? 201 : 200).send(result)
+    } catch (error) {
+      await client.query('ROLLBACK')
+      if (!(error instanceof BookingError)) throw error
+      return reply
+        .code(error.status)
+        .send({
+          message: error.field ? 'Revise os campos.' : error.message,
+          fields: error.field ? { [error.field]: [error.message] } : undefined,
+        })
+    } finally {
+      client.release()
+    }
+  }
+  app.post(path, write)
+  app.put(path + '/:id', write)
+  app.patch(path + '/:id', write)
+}

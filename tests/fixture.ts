@@ -6,12 +6,12 @@ import type { TestContext } from 'node:test'
 import { database, initialize, bootstrap } from '../server/db.ts'
 import { createApp } from '../server/app.ts'
 
-export async function fixture(t: TestContext, serveWeb = false) {
+export async function fixture(t: TestContext, serveWeb = false, clock?: () => Date) {
   const schema = 'test_' + randomBytes(10).toString('hex')
   const db = database('-c search_path=' + schema)
   const outbox = await mkdtemp(join(tmpdir(), 'psique-test-'))
   t.after(() => rm(outbox, { recursive: true, force: true }))
-  const app = await createApp(db, serveWeb, outbox)
+  const app = await createApp(db, serveWeb, outbox, clock, clock ? 'America/Sao_Paulo' : undefined)
   await db.query('CREATE SCHEMA ' + schema)
   t.after(async () => {
     await app.close()

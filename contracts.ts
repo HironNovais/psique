@@ -90,3 +90,28 @@ export const availability = z
   })
 export type Availability = Omit<z.output<typeof availability>, 'fee'> & { fee_cents: number }
 export type Summary = { patients: number; contacts: number; availability: Availability | null }
+
+const slot = z.strictObject({
+  date: z.iso
+    .date('Informe uma data válida.')
+    .refine((value) => !value.startsWith('0000-'), 'Informe uma data válida.'),
+  time: clock,
+  mode: z.enum(['Online', 'Presencial'], 'Escolha a modalidade.'),
+})
+export const booking = slot.extend({ patient_id: z.uuid('Escolha um paciente.') })
+const revision = z.number().int().positive()
+export const rescheduling = slot.extend({ revision })
+export const transition = z.strictObject({ status: z.enum(['completed', 'cancelled']), revision })
+export type Appointment = {
+  id: string
+  patient: string
+  date: string
+  time: string
+  duration: number
+  mode: z.infer<typeof slot>['mode']
+  status: 'scheduled' | 'completed' | 'cancelled'
+  revision: number
+  ended: boolean
+  this_week: boolean
+}
+export type CalendarData = { today: string; zone: string; items: Appointment[] }

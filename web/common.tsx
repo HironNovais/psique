@@ -1,5 +1,5 @@
-import { useEffect, useState, type SubmitEvent, type ReactNode } from 'react'
-import { Leaf } from 'lucide-react'
+import { useEffect, useRef, useState, type SubmitEvent, type ReactNode } from 'react'
+import { Leaf, X } from 'lucide-react'
 
 type Errors = Record<string, string[]>
 class RequestError extends Error {
@@ -28,7 +28,7 @@ export async function api<T>(
 export function message(error: unknown) {
   return error instanceof RequestError ? error.message : 'Falha na conexão. Tente novamente.'
 }
-export function useData<T>(path: string | null) {
+export function useData<T>(path: string | null, revision = 0, autoRefresh = false) {
   const [data, setData] = useState<T>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -36,23 +36,41 @@ export function useData<T>(path: string | null) {
     setData(undefined)
     if (!path) return
     let live = true
-    api<T>(path)
-      .then((result) => {
-        if (live) setData(result)
-      })
-      .catch((e) => {
+    let pending = false
+    async function reload() {
+      if (pending || !path) return
+      pending = true
+      try {
+        const result = await api<T>(path)
+        if (live) {
+          setData(result)
+          setError('')
+        }
+      } catch (e) {
         if (live) setError(message(e))
-      })
+      } finally {
+        pending = false
+      }
+    }
+    void reload()
+    const timer = autoRefresh
+      ? setInterval(() => {
+          if (!document.hidden) void reload()
+        }, 60000)
+      : undefined
+    if (autoRefresh) window.addEventListener('focus', reload)
     return () => {
       live = false
+      clearInterval(timer)
+      window.removeEventListener('focus', reload)
     }
-  }, [path])
+  }, [path, revision, autoRefresh])
   return { data, setData, error }
 }
 
 export function useForm<T>(
   path: string,
-  success: (result: T) => void,
+  success: (result: T, submitted: Record<string, FormDataEntryValue>) => void,
   method = 'POST',
   extra: object = {},
 ) {
@@ -68,7 +86,7 @@ export function useForm<T>(
     setErrors({})
     setError('')
     try {
-      success(await api<T>(path, { ...data, ...extra }, method))
+      success(await api<T>(path, { ...data, ...extra }, method), data)
     } catch (e) {
       setError(message(e))
       if (e instanceof RequestError) {
@@ -88,6 +106,7 @@ export function useForm<T>(
       autoComplete?: string
       choices?: ReactNode
       required?: boolean
+      min?: string
       defaultValue?: string | number
       inputMode?: 'decimal' | 'numeric'
     } = {},
@@ -152,4 +171,48 @@ export function Feedback({ error }: { error: string }) {
 export function initials(name: string) {
   const parts = name.split(/\s+/)
   return (parts[0][0] + (parts.length > 1 ? (parts.at(-1)?.[0] ?? '') : '')).toUpperCase()
+}
+
+export function Modal({
+  title,
+  subtitle,
+  close,
+  pending,
+  children,
+}: {
+  title: string
+  subtitle: string
+  close: () => void
+  pending: boolean
+  children: ReactNode
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const previous = document.activeElement
+    dialog.current?.showModal()
+    return () => {
+      if (previous instanceof HTMLElement) previous.focus()
+    }
+  }, [])
+  return (
+    <dialog
+      ref={dialog}
+      aria-labelledby="modal-title"
+      onCancel={(e) => {
+        if (pending) e.preventDefault()
+      }}
+      onClose={close}
+    >
+      <div className="sectionTitle row">
+        <div>
+          <h2 id="modal-title">{title}</h2>
+          <p>{subtitle}</p>
+        </div>
+        <button aria-label="Fechar" disabled={pending} onClick={close}>
+          <X />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  )
 }

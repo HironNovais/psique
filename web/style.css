@@ -932,3 +932,136 @@ nav .button[aria-current] {
     position: static;
   }
 }
+.agendaHeading {
+  margin-top: 24px;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.agendaHeading h2 {
+  font-size: 20px;
+}
+.agendaHeading p,
+.sessionInfo p {
+  margin-top: 3px;
+}
+.agendaTabs,
+.sessionActions,
+.sessionInfo,
+.sessionName,
+.session {
+  display: flex;
+  align-items: center;
+}
+.agendaTabs,
+.sessionActions,
+.sessionName,
+.session {
+  flex-wrap: wrap;
+}
+.agendaTabs {
+  padding: 4px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.sessionActions,
+.sessionName {
+  gap: 8px;
+}
+.sessionActions button {
+  font-size: 12px;
+  padding: 8px 13px;
+}
+.agendaTabs button {
+  border-radius: 8px;
+}
+.agendaTabs [aria-pressed='true'],
+.sessionInfo time,
+.badge.scheduled {
+  background: var(--soft);
+  color: var(--dark);
+}
+.appointmentList {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.session {
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px;
+}
+.sessionInfo {
+  gap: 16px;
+  min-width: 0;
+}
+.sessionInfo time {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  width: 76px;
+  height: 56px;
+  flex: none;
+  font-weight: 700;
+  font-size: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+.sessionInfo time small {
+  color: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  margin: 0;
+}
+.sessionName h3 {
+  font-weight: 700;
+}
+.badge.scheduled {
+  border: 1px solid var(--border);
+}
+.badge.cancelled {
+  color: #a51439;
+  background: #fff1f2;
+}
+.compact {
+  padding: 16px 24px;
+}
+.compact + .compact {
+  border-top: 1px solid var(--line);
+}
+.compact .sessionInfo time {
+  height: 44px;
+  width: 52px;
+  font-size: 12px;
+}
+.compact .sessionActions button {
+  padding-inline: 10px;
+}
+.bookingHelp {
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+}
+@media (max-width: 639px) {
+  .session,
+  .agendaHeading {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .agendaTabs button {
+    padding: 6px 8px;
+  }
+  .sessionActions button {
+    font-size: 12px;
+  }
+  .compact {
+    padding: 16px;
+  }
+  .sessionInfo {
+    gap: 12px;
+  }
+  input[type='date'],
+  input[type='time'] {
+    padding-inline: 6px;
+  }
+}
