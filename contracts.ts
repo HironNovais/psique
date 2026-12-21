@@ -61,6 +61,7 @@ export const patient = z.strictObject({
 })
 export type Patient = Pick<z.output<typeof patient>, 'name' | 'email' | 'frequency'> & {
   id: string
+  access: 'inactive' | 'invited' | 'active'
   fee_cents: number | null
 }
 
@@ -112,6 +113,40 @@ export type Appointment = {
   status: 'scheduled' | 'completed' | 'cancelled'
   revision: number
   ended: boolean
+  request_status: 'pending' | 'declined' | 'rescheduled' | null
+  requested_date: string | null
+  requested_time: string | null
+  request_note: string | null
   this_week: boolean
 }
 export type CalendarData = { today: string; zone: string; items: Appointment[] }
+
+export const portalLogin = credentials.extend({ psychologist_id: lead.shape.psychologist_id })
+export const portalRecovery = portalLogin.omit({ password: true })
+export const linkCheck = resetPassword.pick({ token: true })
+export const confirmLink = resetPassword
+  .extend({ confirmation: z.string() })
+  .refine((data) => data.password === data.confirmation, {
+    path: ['confirmation'],
+    message: 'As senhas precisam ser iguais.',
+  })
+export const sessionRequest = slot.pick({ date: true, time: true }).extend({
+  revision,
+  note: z.string().trim().max(300, 'Use até 300 caracteres.').optional(),
+})
+export const declineRequest = z.strictObject({ revision, status: z.literal('declined') })
+export type PortalSession = Omit<Appointment, 'patient' | 'this_week' | 'request_note'> & {
+  started: boolean
+  end_time: string
+}
+export type PortalData = {
+  name: string
+  email: string
+  professional: string
+  crp: string
+  frequency: string
+  zone: string
+  today: string
+  items: PortalSession[]
+}
+export type LinkDetails = Pick<PortalData, 'email' | 'professional'> & { psychologist_id: string }

@@ -4,7 +4,7 @@ import type { Pool } from 'pg'
 import { z } from 'zod'
 import { availability, patient } from '../contracts.ts'
 
-const fields = 'id, name, email, frequency, fee_cents'
+const fields = `id, name, email, frequency, fee_cents, CASE WHEN portal_password IS NOT NULL THEN 'active' WHEN link_hash IS NOT NULL THEN 'invited' ELSE 'inactive' END AS access`
 const schedule =
   "days, to_char(starts_at,'HH24:MI') AS starts_at, to_char(ends_at,'HH24:MI') AS ends_at, duration, fee_cents"
 const params = z.strictObject({ id: z.uuid() })
@@ -91,7 +91,12 @@ export async function clinicRoutes(
     const { id } = params.parse(req.params)
     const input = patient.parse(req.body)
     const result = await db.query(
-      `UPDATE patients SET name=$3,email=$4,frequency=$5,fee_cents=$6
+      `UPDATE patients SET name=$3,email=$4,frequency=$5,fee_cents=$6,
+       portal_password=CASE WHEN email=$4 THEN portal_password END,
+       portal_version=portal_version+CASE WHEN email=$4 THEN 0 ELSE 1 END,
+       link_hash=CASE WHEN email=$4 THEN link_hash END,
+       link_clinic_version=CASE WHEN email=$4 THEN link_clinic_version END,
+       link_expires_at=CASE WHEN email=$4 THEN link_expires_at END
       WHERE psychologist_id=$1 AND id=$2 RETURNING ${fields}`,
       [ownerId, id, input.name, input.email, input.frequency, input.fee],
     )

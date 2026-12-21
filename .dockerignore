@@ -10,5 +10,6 @@
 !web/
 !web/*.tsx
 !web/style.css
+!web/portal.css
 !tests/
 !tests/*.ts

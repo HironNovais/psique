@@ -13,12 +13,15 @@ import {
 } from 'lucide-react'
 import type { Professional } from '../contracts.ts'
 import { Brand, Feedback, Load, useData, useForm } from './common.tsx'
+import { PortalLogin, PortalLink } from './portal-access.tsx'
+import { Portal } from './portal.tsx'
 import { Panel } from './panel.tsx'
 import '@fontsource/plus-jakarta-sans/latin-400.css'
 import '@fontsource/plus-jakarta-sans/latin-500.css'
 import '@fontsource/plus-jakarta-sans/latin-600.css'
 import '@fontsource/plus-jakarta-sans/latin-700.css'
 import './style.css'
+import './portal.css'
 
 function ContactForm() {
   const { data, error } = useData<Professional[]>('professionals')
@@ -80,10 +83,15 @@ function Landing() {
       <header>
         <div className="wrap row">
           <Brand />
-          <a href="/entrar" className="button secondary">
-            <LogIn />
-            Área profissional
-          </a>
+          <div className="actions publicActions">
+            <a href="/portal/entrar" className="button">
+              Área do paciente
+            </a>
+            <a href="/entrar" className="button secondary">
+              <LogIn />
+              Área profissional
+            </a>
+          </div>
         </div>
       </header>
       <main className="wrap landing">
@@ -212,6 +220,14 @@ const pages: Record<string, React.ReactNode> = {
   '/entrar': <Login />,
   '/recuperar': <Recovery />,
   '/redefinir': <Recovery reset />,
+  '/portal/entrar': <PortalLogin />,
+  '/portal/recuperar': <PortalLogin recover />,
+  '/portal/ativar': <PortalLink />,
+  '/portal/redefinir': <PortalLink reset />,
+  '/portal': <Portal />,
+  '/portal/perfil': <Portal />,
+  '/portal/sessoes': <Portal />,
+  '/portal/financeiro': <Portal />,
   '/painel': <Panel />,
   '/painel/contatos': <Panel />,
   '/painel/agenda': <Panel />,

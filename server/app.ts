@@ -9,6 +9,7 @@ import { credentials, psychologist, lead, status, type Profile } from '../contra
 import { current, hashPassword, login, tokenHash } from './auth.ts'
 
 import { recoveryRoutes } from './recovery.ts'
+import { portalRoutes } from './portal.ts'
 import { clinicRoutes } from './clinic.ts'
 
 const limits = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } })
@@ -57,12 +58,10 @@ export async function createApp(
           .send({ message: 'Revise os campos.', fields: { [field]: ['Já cadastrado.'] } })
       }
       if (error.code === '23503' && error.constraint === 'appointment_patient') {
-        return reply
-          .code(409)
-          .send({
-            message:
-              'Não é possível excluir este paciente. Há consultas vinculadas, inclusive no histórico.',
-          })
+        return reply.code(409).send({
+          message:
+            'Não é possível excluir este paciente. Há consultas vinculadas, inclusive no histórico.',
+        })
       }
       const code = error.statusCode ?? 500
       reply.code(code).send({
@@ -142,6 +141,14 @@ export async function createApp(
     }
     return user
   }
+  await portalRoutes(
+    app,
+    db,
+    outbox,
+    clock,
+    zone,
+    async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
+  )
   await clinicRoutes(
     app,
     db,
@@ -203,6 +210,7 @@ export async function createApp(
           `UPDATE accounts SET active=$2,
          reset_hash=CASE WHEN active<>$2 THEN NULL ELSE reset_hash END,
          reset_expires_at=CASE WHEN active<>$2 THEN NULL ELSE reset_expires_at END,
+         portal_version=portal_version+CASE WHEN active<>$2 THEN 1 ELSE 0 END,
          session_version=session_version+CASE WHEN active<>$2 THEN 1 ELSE 0 END
          WHERE psychologist_id=$1 AND role='psychologist' RETURNING ${fields}`,
           [id, active],
@@ -226,6 +234,14 @@ export async function createApp(
       '/entrar',
       '/recuperar',
       '/redefinir',
+      '/portal',
+      '/portal/sessoes',
+      '/portal/perfil',
+      '/portal/financeiro',
+      '/portal/entrar',
+      '/portal/ativar',
+      '/portal/recuperar',
+      '/portal/redefinir',
       '/painel',
       '/painel/pacientes',
       '/painel/agenda',

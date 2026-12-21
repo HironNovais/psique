@@ -12,7 +12,7 @@ import {
   ArrowRight,
 } from 'lucide-react'
 import type { Availability, Patient, Summary, CalendarData } from '../contracts.ts'
-import { Feedback, useForm, initials, Modal } from './common.tsx'
+import { api, message, Feedback, useForm, initials, Modal } from './common.tsx'
 
 import { SessionCard, type ScheduleAction } from './agenda.tsx'
 
@@ -162,7 +162,9 @@ export function PatientDialog({
         </div>
         <div className="notice">
           <ShieldCheck />
-          Salvar os dados não cria acesso ao portal. O envio de convites ainda está indisponível.
+          {person
+            ? 'Alterar o e-mail encerra o acesso ao portal e exige um novo convite.'
+            : 'Depois de cadastrar, envie o convite pela lista de pacientes.'}
         </div>
         <Feedback error={error} />
         <div className="actions">
@@ -232,7 +234,9 @@ export function Patients({
   create,
   edit,
   remove,
+  invited,
 }: {
+  invited: (person: Patient) => void
   items: Patient[]
   query: string
   create: () => void
@@ -241,6 +245,30 @@ export function Patients({
 }) {
   const [deleting, setDeleting] = useState<Patient>()
 
+  const [sending, setSending] = useState('')
+  const [failure, setFailure] = useState('')
+  async function send(person: Patient) {
+    setSending(person.id)
+    setFailure('')
+    try {
+      await api('patients/' + person.id + '/invite', {})
+      invited(person)
+    } catch (e) {
+      setFailure(message(e))
+    } finally {
+      setSending('')
+    }
+  }
+  const inviteButton = (person: Patient) =>
+    person.access !== 'active' && (
+      <button className="invite" disabled={!!sending} onClick={() => send(person)}>
+        {sending === person.id
+          ? 'Gerando…'
+          : person.access === 'invited'
+            ? 'Reenviar convite'
+            : 'Enviar convite'}
+      </button>
+    )
   const rows = items.filter((person) =>
     (person.name + ' ' + person.email).toLowerCase().includes(query.trim().toLowerCase()),
   )
@@ -249,16 +277,14 @@ export function Patients({
       <div className="row patientHeading">
         <div>
           <h2>Pacientes</h2>
-          <p>
-            O cadastro é feito pelo psicólogo. O envio e o reenvio de convites ainda estão
-            indisponíveis.
-          </p>
+          <p>Convites ficam na caixa local privada. Nenhum e-mail real é enviado.</p>
         </div>
         <button className="primary" onClick={create}>
           <UserPlus />
           Cadastrar paciente
         </button>
       </div>
+      <Feedback error={failure} />
       <section className="card patientTable" aria-label="Lista de pacientes" tabIndex={0}>
         {!rows.length ? (
           <p className="empty">
@@ -286,6 +312,7 @@ export function Patients({
                       <div>
                         <strong>{person.name}</strong>
                         <small>{person.email}</small>
+                        {inviteButton(person)}
                       </div>
                     </div>
                   </td>
@@ -298,7 +325,14 @@ export function Patients({
                     )}
                   </td>
                   <td data-label="Portal">
-                    <span className="badge off">Sem acesso</span>
+                    <span className={person.access === 'active' ? 'badge' : 'badge off'}>
+                      {
+                        { active: 'Ativado', invited: 'Convite gerado', inactive: 'Sem acesso' }[
+                          person.access
+                        ]
+                      }
+                    </span>
+                    {inviteButton(person)}
                   </td>
                   <td>
                     <div className="actions">

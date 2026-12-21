@@ -18,15 +18,19 @@ export async function hashPassword(password: string) {
 
 export const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex')
 
+export async function verifyPassword(password: string, stored?: string) {
+  const [salt, expected] = (stored ?? 'missing:').split(':')
+  const key = await derive(password, salt)
+  return !!stored && timingSafeEqual(key, Buffer.from(expected, 'hex'))
+}
+
 export async function login(db: Pool, email: string, password: string) {
   const {
     rows: [account],
   } = await db.query('SELECT id, password_hash, session_version FROM accounts WHERE email=$1', [
     email,
   ])
-  const [salt, expected] = (account?.password_hash ?? 'missing:').split(':')
-  const key = await derive(password, salt)
-  if (!account || !timingSafeEqual(key, Buffer.from(expected, 'hex'))) return
+  if (!(await verifyPassword(password, account?.password_hash))) return
   const token = randomBytes(32).toString('hex')
   // Uma suspensão entre a leitura da senha e o INSERT também invalida o login.
   const result = await db.query(

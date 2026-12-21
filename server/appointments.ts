@@ -1,7 +1,13 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
-import { booking, rescheduling, transition, type Appointment } from '../contracts.ts'
+import {
+  booking,
+  rescheduling,
+  transition,
+  declineRequest,
+  type Appointment,
+} from '../contracts.ts'
 
 type Owner = (req: FastifyRequest, reply: FastifyReply) => Promise<string | null | undefined>
 const params = z.strictObject({ id: z.uuid() })
@@ -22,7 +28,7 @@ async function existing(db: PoolClient, owner: string, id: string, revision: num
   const {
     rows: [item],
   } = await db.query(
-    'SELECT status, revision, ends_at FROM appointments WHERE psychologist_id=$1 AND id=$2 FOR UPDATE',
+    'SELECT status, revision, starts_at, ends_at, request_status FROM appointments WHERE psychologist_id=$1 AND id=$2 FOR UPDATE',
     [owner, id],
   )
   if (!item) throw new BookingError('Consulta não encontrada.', undefined, 404)
@@ -40,7 +46,8 @@ async function reserve(
   const editing = req.method === 'PUT'
   const input = editing ? rescheduling.parse(req.body) : booking.parse(req.body)
   const id = editing ? params.parse(req.params).id : null
-  if (id && 'revision' in input) await existing(db, owner, id, input.revision)
+  const original =
+    id && 'revision' in input ? await existing(db, owner, id, input.revision) : undefined
   if ('patient_id' in input) {
     const patient = await db.query(
       'SELECT id FROM patients WHERE psychologist_id=$1 AND id=$2 FOR KEY SHARE',
@@ -69,6 +76,14 @@ async function reserve(
   if (!slot.open) throw new BookingError('Não há atendimento neste dia.', 'date', 400)
   if (!slot.valid || !slot.fits)
     throw new BookingError('A sessão inteira precisa caber no horário disponível.', 'time', 400)
+  if (
+    original?.request_status === 'pending' &&
+    original.starts_at.getTime() === slot.start.getTime()
+  )
+    throw new BookingError(
+      'Escolha outro horário ou use Manter horário para recusar o pedido.',
+      'time',
+    )
   const conflict = await db.query(
     `SELECT 1 FROM appointments WHERE psychologist_id=$1 AND status<>'cancelled'
    AND starts_at < $3 AND ends_at > $2 AND id IS DISTINCT FROM $4 LIMIT 1`,
@@ -86,7 +101,9 @@ async function reserve(
   }
   return (
     await db.query(
-      `UPDATE appointments SET starts_at=$3,ends_at=$4,mode=$5,revision=revision+1
+      `UPDATE appointments SET starts_at=$3,ends_at=$4,mode=$5,revision=revision+1,
+   request_status=CASE WHEN request_status='pending' THEN 'rescheduled' END,
+   requested_at=NULL,request_note=NULL
    WHERE psychologist_id=$1 AND id=$2 RETURNING id,revision,status`,
       [owner, id, slot.start, slot.finish, input.mode],
     )
@@ -95,13 +112,23 @@ async function reserve(
 
 async function changeStatus(db: PoolClient, owner: string, clock: () => Date, req: FastifyRequest) {
   const { id } = params.parse(req.params)
-  const input = transition.parse(req.body)
+  const input = z.union([transition, declineRequest]).parse(req.body)
   const item = await existing(db, owner, id, input.revision)
+  if (input.status === 'declined') {
+    if (item.request_status !== 'pending') throw new BookingError(unavailable)
+    return (
+      await db.query(
+        `UPDATE appointments SET request_status='declined',request_note=NULL,requested_at=NULL,revision=revision+1
+      WHERE psychologist_id=$1 AND id=$2 RETURNING id,revision,status`,
+        [owner, id],
+      )
+    ).rows[0]
+  }
   if (input.status === 'completed' && item.ends_at > clock())
     throw new BookingError('A sessão só pode ser marcada como realizada após o término.')
   return (
     await db.query(
-      `UPDATE appointments SET status=$3,revision=revision+1
+      `UPDATE appointments SET status=$3,revision=revision+1,request_status=NULL,requested_at=NULL,request_note=NULL
     WHERE psychologist_id=$1 AND id=$2 RETURNING id,revision,status`,
       [owner, id, input.status],
     )
@@ -128,7 +155,9 @@ export async function appointmentRoutes(
       const now = clock()
       const { rows } = await db.query<Appointment>(
         `WITH agenda AS (
-      SELECT a.id,p.name AS patient,a.mode,a.status,a.revision,
+      SELECT a.id,p.name AS patient,a.mode,a.status,a.revision,a.request_status,a.request_note,
+       to_char(a.requested_at AT TIME ZONE $2,'YYYY-MM-DD') AS requested_date,
+       to_char(a.requested_at AT TIME ZONE $2,'HH24:MI') AS requested_time,
        to_char(a.starts_at AT TIME ZONE $2,'YYYY-MM-DD') AS date,
        to_char(a.starts_at AT TIME ZONE $2,'HH24:MI') AS time,
        (extract(epoch FROM a.ends_at-a.starts_at)/60)::int AS duration,
@@ -166,12 +195,10 @@ export async function appointmentRoutes(
     } catch (error) {
       await client.query('ROLLBACK')
       if (!(error instanceof BookingError)) throw error
-      return reply
-        .code(error.status)
-        .send({
-          message: error.field ? 'Revise os campos.' : error.message,
-          fields: error.field ? { [error.field]: [error.message] } : undefined,
-        })
+      return reply.code(error.status).send({
+        message: error.field ? 'Revise os campos.' : error.message,
+        fields: error.field ? { [error.field]: [error.message] } : undefined,
+      })
     } finally {
       client.release()
     }

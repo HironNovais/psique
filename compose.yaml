@@ -18,6 +18,7 @@ services:
     build: .
     environment:
       CLINIC_TIMEZONE: ${CLINIC_TIMEZONE:-America/Sao_Paulo}
+      INVITE_HOURS: ${INVITE_HOURS:-48}
       RESET_MINUTES: ${RESET_MINUTES:-30}
       DATABASE_URL: postgresql://psique:${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD em .env}@db:5432/psique
     ports:

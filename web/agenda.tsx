@@ -2,9 +2,10 @@ import { CalendarClock, Plus, Info } from 'lucide-react'
 import type { Appointment, CalendarData, Patient, Summary } from '../contracts.ts'
 import { Feedback, Load, Modal, useData, useForm } from './common.tsx'
 
-export type Filter = 'Hoje' | 'Próximas' | 'Realizadas' | 'Canceladas' | 'Anteriores'
+export type Filter =
+  'Hoje' | 'Próximas' | 'Realizadas' | 'Canceladas' | 'Anteriores' | 'Solicitações'
 export type ScheduleAction =
-  { type: 'new' } | { type: 'move' | 'completed' | 'cancelled'; item: Appointment }
+  { type: 'new' } | { type: 'move' | 'declined' | 'completed' | 'cancelled'; item: Appointment }
 type Open = (action: ScheduleAction) => void
 
 const dateLabel = (date: string) => date.split('-').reverse().join('/')
@@ -45,6 +46,15 @@ export function SessionCard({
           <p>
             {item.mode} · {item.duration} min
           </p>
+          {item.request_status === 'pending' && item.requested_date && (
+            <div className="requested">
+              <strong>Reagendamento solicitado</strong>
+              <p>
+                {dateLabel(item.requested_date)} às {item.requested_time}
+              </p>
+              {!compact && item.request_note && <p>{item.request_note}</p>}
+            </div>
+          )}
         </div>
       </div>
       {scheduled && (
@@ -52,6 +62,11 @@ export function SessionCard({
           {!compact && (
             <button className="error" onClick={() => open({ type: 'cancelled', item })}>
               Cancelar
+            </button>
+          )}
+          {item.request_status === 'pending' && (
+            <button className="secondary" onClick={() => open({ type: 'declined', item })}>
+              Manter horário
             </button>
           )}
           <button className="secondary" onClick={() => open({ type: 'move', item })}>
@@ -87,9 +102,13 @@ export function Agenda({
     calendar.items.some((item) => category(item, calendar.today) === 'Anteriores')
   )
     tabs.push('Anteriores')
+  if (filter === 'Solicitações' || calendar.items.some((item) => item.request_status === 'pending'))
+    tabs.push('Solicitações')
   const items = calendar.items.filter(
     (item) =>
-      category(item, calendar.today) === filter &&
+      (filter === 'Solicitações'
+        ? item.request_status === 'pending'
+        : category(item, calendar.today) === filter) &&
       item.patient.toLowerCase().includes(query.trim().toLowerCase()),
   )
   if (filter !== 'Hoje' && filter !== 'Próximas') items.reverse()
@@ -139,6 +158,7 @@ export function BookingDialog({ action, calendar, summary, close, saved }: Dialo
   const item = action.type === 'new' ? undefined : action.item
   const editing = action.type === 'move'
   const settingTime = editing || action.type === 'new'
+  const declining = action.type === 'declined'
   const cancelling = action.type === 'cancelled'
   const schedule = summary.availability
   const patients = useData<Patient[]>(!item && schedule ? 'patients' : null)
@@ -148,13 +168,15 @@ export function BookingDialog({ action, calendar, summary, close, saved }: Dialo
     if (names.has(person.name)) repeated.add(person.name)
     names.add(person.name)
   }
-  const title = settingTime
-    ? editing
-      ? 'Reagendar consulta'
-      : 'Novo Agendamento'
-    : cancelling
-      ? 'Cancelar consulta?'
-      : 'Marcar como realizada?'
+  const title = declining
+    ? 'Manter horário original?'
+    : settingTime
+      ? editing
+        ? 'Reagendar consulta'
+        : 'Novo Agendamento'
+      : cancelling
+        ? 'Cancelar consulta?'
+        : 'Marcar como realizada?'
   const method = !item ? 'POST' : editing ? 'PUT' : 'PATCH'
   const extra = !item
     ? {}
@@ -175,7 +197,9 @@ export function BookingDialog({ action, calendar, summary, close, saved }: Dialo
             '.',
           date === calendar.today ? 'Hoje' : 'Próximas',
         )
-      } else if (cancelling)
+      } else if (declining && item)
+        saved('Pedido recusado. Horário original mantido.', category(item, calendar.today))
+      else if (cancelling)
         saved('Consulta cancelada. O registro permanece no histórico.', 'Canceladas')
       else saved('Consulta marcada como realizada.', 'Realizadas')
     },
@@ -199,7 +223,9 @@ export function BookingDialog({ action, calendar, summary, close, saved }: Dialo
                 : 'Confirmar sessão'
               : cancelling
                 ? 'Confirmar cancelamento'
-                : 'Confirmar realização'}
+                : declining
+                  ? 'Confirmar recusa'
+                  : 'Confirmar realização'}
         </button>
       </div>
     </>
@@ -210,14 +236,22 @@ export function BookingDialog({ action, calendar, summary, close, saved }: Dialo
         <form onSubmit={submit}>
           <div>
             <strong>{item.patient}</strong>
+            {item.request_status === 'pending' && (
+              <p>
+                O formulário traz o horário sugerido pelo paciente. Horário atual em{' '}
+                {dateLabel(item.date)} às {item.time}.
+              </p>
+            )}
             <p>
               {dateLabel(item.date)} às {item.time} · {item.duration} min · {item.mode}
             </p>
           </div>
           <p>
-            {cancelling
-              ? 'O horário ficará livre e a consulta continuará no histórico.'
-              : 'Esta confirmação encerra a consulta e impede novas alterações.'}
+            {declining
+              ? 'O paciente verá no portal que a solicitação foi recusada.'
+              : cancelling
+                ? 'O horário ficará livre e a consulta continuará no histórico.'
+                : 'Esta confirmação encerra a consulta e impede novas alterações.'}
           </p>
           {controls}
         </form>
@@ -246,6 +280,12 @@ export function BookingDialog({ action, calendar, summary, close, saved }: Dialo
             <div>
               <small>Paciente</small>
               <strong>{item.patient}</strong>
+              {item.request_status === 'pending' && (
+                <p>
+                  O formulário traz o horário sugerido pelo paciente. Horário atual em{' '}
+                  {dateLabel(item.date)} às {item.time}.
+                </p>
+              )}
             </div>
           ) : (
             field('patient_id', 'Paciente', {
@@ -266,9 +306,12 @@ export function BookingDialog({ action, calendar, summary, close, saved }: Dialo
             {field('date', 'Data', {
               type: 'date',
               min: calendar.today,
-              defaultValue: item?.date ?? calendar.today,
+              defaultValue: item?.requested_date ?? item?.date ?? calendar.today,
             })}
-            {field('time', 'Horário', { type: 'time', defaultValue: item?.time })}
+            {field('time', 'Horário', {
+              type: 'time',
+              defaultValue: item?.requested_time ?? item?.time,
+            })}
           </div>
           {field('mode', 'Modalidade', {
             defaultValue: item?.mode,

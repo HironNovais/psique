@@ -409,3 +409,226 @@ test('Agenda por consultório, simultaneidade, duração e histórico', async (t
   )
   assert.equal((await request('/api/patients/' + b.patient, b.token, {}, 'DELETE')).statusCode, 409)
 })
+
+test('Portal isolado, convites concorrentes, recuperação e decisão clínica', async (t) => {
+  const { app, db, admin, outbox } = await fixture(t, false, () => new Date('2032-03-01T11:00Z'))
+  const call = (
+    url: string,
+    token = '',
+    payload?: object,
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT' = payload ? 'POST' : 'GET',
+  ) =>
+    app.inject({
+      url: '/api/' + url,
+      method,
+      headers: { 'x-psique': '1' },
+      cookies: url.startsWith('portal/') ? { psique_patient: token } : { psique: token },
+      payload,
+    })
+  const password = () => randomBytes(18).toString('hex')
+  async function login(data: typeof admin) {
+    const res = await call('login', '', data)
+    assert.equal(res.statusCode, 200)
+    return res.cookies[0].value
+  }
+  const root = await login(admin)
+  async function office(n: number) {
+    const creds = { email: 'clinic' + n + '@example.test', password: password() }
+    const created = await call('admin/psychologists', root, {
+      ...creds,
+      name: 'Profissional ' + n,
+      crp: '01/3344' + n,
+      plan: 'Teste',
+      active: 'active',
+    })
+    const staff = await login(creds)
+    const id = created.json().psychologist_id
+    await call(
+      'availability',
+      staff,
+      { days: [1, 3], starts_at: '09:00', ends_at: '18:00', duration: '50', fee: '100' },
+      'PUT',
+    )
+    return { id, staff }
+  }
+  const a = await office(1),
+    b = await office(2)
+  async function enroll(clinic: typeof a, n: number, time: string) {
+    const data = {
+      name: 'Pessoa ' + n,
+      email: 'person' + n + '@example.test',
+      frequency: 'Semanal',
+      fee: '',
+    }
+    const id = (await call('patients', clinic.staff, data)).json().id
+    const booking = await call('appointments', clinic.staff, {
+      patient_id: id,
+      date: '2032-03-01',
+      time,
+      mode: 'Online',
+    })
+    assert.equal(booking.statusCode, 201)
+    const creds = { email: data.email, psychologist_id: clinic.id, password: password() }
+    return { id, data, creds, clinic, appointment: booking.json().id }
+  }
+  const x = await enroll(a, 1, '09:00'),
+    y = await enroll(a, 2, '10:00'),
+    z = await enroll(b, 1, '09:00')
+  const invite = (user: typeof x, actor = user.clinic.staff) =>
+    call('patients/' + user.id + '/invite', actor, {})
+  const seen = new Set<string>()
+  async function receipt(kind = 'patient_invite') {
+    const files = (await readdir(outbox)).filter((f) => !seen.has(f))
+    assert.equal(files.length, 1)
+    seen.add(files[0])
+    const path = join(outbox, files[0])
+    assert.equal((await stat(path)).mode & 0o777, 0o600)
+    const data = JSON.parse(await readFile(path, 'utf8'))
+    assert.equal(data.type, kind)
+    return data.path.split('#')[1] as string
+  }
+  const consume = (token: string, pass: string, action = 'activate') =>
+    call('portal/' + action, '', { token, password: pass, confirmation: pass })
+  const getLink = async (user: typeof x) => {
+    const res = await invite(user)
+    assert.equal(res.statusCode, 202, res.body)
+    assert.deepEqual(res.json(), { local: true })
+    return receipt()
+  }
+  assert.equal((await invite(x, b.staff)).statusCode, 409)
+  assert.equal((await invite(x, root)).statusCode, 403)
+  const first = await getLink(x)
+  const link = (await db.query('SELECT link_hash FROM patients WHERE id=$1', [x.id])).rows[0]
+  assert.equal(link.link_hash, tokenHash(first))
+  await db.query("UPDATE patients SET link_expires_at=now()-interval '1 minute' WHERE id=$1", [
+    x.id,
+  ])
+  assert.equal((await consume(first, x.creds.password)).statusCode, 400)
+  const old = await getLink(x),
+    token = await getLink(x)
+  assert.equal((await consume(old, x.creds.password)).statusCode, 400)
+  assert.equal((await consume(token, x.creds.password, 'password/reset')).statusCode, 400)
+  const pair = await Promise.all([
+    consume(token, x.creds.password),
+    consume(token, x.creds.password),
+  ])
+  assert.deepEqual(
+    pair.map((r) => r.statusCode).sort(),
+    [200, 400],
+    pair.map((r) => r.body).join(','),
+  )
+  assert.equal((await consume(token, x.creds.password)).statusCode, 400)
+  assert.equal((await invite(x)).statusCode, 409)
+  for (const u of [y, z])
+    assert.equal((await consume(await getLink(u), u.creds.password)).statusCode, 200)
+  const signIn = async (creds: typeof x.creds) => {
+    const res = await call('portal/login', '', creds)
+    assert.equal(res.statusCode, 200, res.body)
+    assert.ok(res.cookies[0].httpOnly)
+    assert.equal(res.cookies[0].path, '/api/portal')
+    return res.cookies[0].value
+  }
+  const sx = await signIn(x.creds),
+    sy = await signIn(y.creds),
+    sz = await signIn(z.creds)
+  assert.equal(
+    (await call('portal/login', '', { ...x.creds, psychologist_id: b.id })).statusCode,
+    401,
+  )
+  const me = (s: string) => call('portal/me', s)
+  for (const [s, id] of [
+    [sx, x.appointment],
+    [sy, y.appointment],
+    [sz, z.appointment],
+  ]) {
+    const response = await me(s)
+    assert.equal(response.statusCode, 200, response.body)
+    assert.deepEqual(
+      response.json().items.map((i: { id: string }) => i.id),
+      [id],
+    )
+    assert.doesNotMatch(
+      response.body,
+      /meet|password|token|patient_id|psychologist_id|request_note/i,
+    )
+  }
+  assert.equal((await me(a.staff)).statusCode, 401)
+  assert.equal((await call('appointments', sx)).statusCode, 401)
+  assert.equal((await call('portal/me?patient_id=' + y.id, sx)).statusCode, 400)
+  const suggest = (s: string, revision = 1, extra: object = {}) =>
+    call('portal/appointments/' + x.appointment + '/request', s, {
+      date: '2032-03-03',
+      time: '11:00',
+      note: 'Preferência de horário',
+      revision,
+      ...extra,
+    })
+  assert.equal((await suggest(sy)).statusCode, 409)
+  assert.equal((await suggest(sz)).statusCode, 409)
+  assert.equal((await suggest(sx, 1, { psychologist_id: b.id })).statusCode, 400)
+  assert.equal((await suggest(sx, 1, { date: '2032-02-29' })).statusCode, 400)
+  const requests = await Promise.all([suggest(sx), suggest(sx)])
+  assert.deepEqual(requests.map((r) => r.statusCode).sort(), [200, 409])
+  const agenda = async () =>
+    (await call('appointments', a.staff))
+      .json()
+      .items.find((i: { id: string }) => i.id === x.appointment)
+  assert.equal((await agenda()).time, '09:00')
+  assert.equal((await agenda()).request_note, 'Preferência de horário')
+  const path = 'appointments/' + x.appointment
+  assert.equal(
+    (await call(path, b.staff, { status: 'declined', revision: 2 }, 'PATCH')).statusCode,
+    404,
+  )
+  assert.equal(
+    (await call(path, a.staff, { status: 'declined', revision: 2 }, 'PATCH')).statusCode,
+    200,
+  )
+  assert.equal((await me(sx)).json().items[0].request_status, 'declined')
+  assert.equal((await suggest(sx, 3)).statusCode, 200)
+  const move = (time: string, date: string) =>
+    call(path, a.staff, { date, time, mode: 'Online', revision: 4 }, 'PUT')
+  assert.equal((await move('09:00', '2032-03-01')).statusCode, 409)
+  assert.equal((await move('10:00', '2032-03-01')).statusCode, 409)
+  assert.equal((await agenda()).request_status, 'pending')
+  assert.equal((await move('11:00', '2032-03-03')).statusCode, 200)
+  const changed = (await me(sx)).json().items[0]
+  assert.equal(changed.request_status, 'rescheduled')
+  assert.equal(changed.time, '11:00')
+  const recover = (email = x.creds.email) =>
+    call('portal/password/request', '', { email, psychologist_id: a.id })
+  assert.deepEqual((await recover('missing@example.test')).json(), (await recover()).json())
+  const reset = await receipt('patient_reset')
+  const pass = password()
+  assert.equal((await consume(reset, pass, 'password/reset')).statusCode, 200)
+  assert.equal((await consume(reset, pass, 'password/reset')).statusCode, 400)
+  assert.equal((await me(sx)).statusCode, 401)
+  const fresh = await signIn({ ...x.creds, password: pass })
+  assert.equal((await me(sz)).statusCode, 200)
+  await recover()
+  const pending = await receipt('patient_reset')
+  const waiting = await enroll(a, 3, '14:00')
+  const outstanding = await getLink(waiting)
+  const suspend = (active: boolean) =>
+    call('admin/psychologists/' + a.id, root, { active }, 'PATCH')
+  await suspend(false)
+  assert.equal((await me(fresh)).statusCode, 401)
+  assert.equal((await consume(outstanding, pass)).statusCode, 400)
+  assert.equal((await suggest(sy)).statusCode, 401)
+  assert.equal((await call('portal/login', '', y.creds)).statusCode, 401)
+  await suspend(true)
+  assert.equal((await me(sy)).statusCode, 401)
+  assert.equal((await consume(outstanding, pass)).statusCode, 400)
+  assert.equal((await consume(pending, pass, 'password/reset')).statusCode, 400)
+  assert.equal((await me(sz)).statusCode, 200)
+  assert.equal(
+    (await call('patients/' + z.id, b.staff, { ...z.data, email: 'another@example.test' }, 'PUT'))
+      .statusCode,
+    200,
+  )
+  assert.equal((await me(sz)).statusCode, 401)
+  assert.equal(
+    (await call('portal/login', '', { ...z.creds, email: 'another@example.test' })).statusCode,
+    401,
+  )
+})

@@ -1,0 +1,396 @@
+.portal,
+.activation {
+  --action: #6a48f5;
+}
+.publicActions {
+  gap: 4px;
+}
+.patientTable .invite {
+  font-size: 12px;
+  padding: 6px 0;
+  color: var(--dark);
+  background: transparent;
+}
+.patientTable .badge:not(.off) {
+  border-color: #a7f3d0;
+}
+.requested {
+  padding-top: 6px;
+  color: var(--dark);
+  max-width: 400px;
+}
+.requested strong {
+  font-size: 12px;
+}
+.eyebrow {
+  display: block;
+  color: var(--dark);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 12px;
+  font-weight: 600;
+}
+.activation .icon {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 12px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+}
+.activation .icon svg {
+  width: 24px;
+  height: 24px;
+}
+.activation h1,
+.welcome h1 {
+  margin-top: 4px;
+}
+.activation > div > p {
+  font-size: 14px;
+  line-height: 1.625;
+  margin-top: 6px;
+}
+.activation > p {
+  line-height: 1.65;
+}
+.public input[readonly] {
+  background: #f7f5ff;
+  color: var(--muted);
+}
+.portal .page main {
+  max-width: 1024px;
+}
+.portalBar {
+  display: none;
+}
+.portalTitle,
+.welcome,
+.portalProfile .row,
+.activities > .row {
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.portalTitle {
+  margin-top: 24px;
+}
+.welcome {
+  align-items: flex-end;
+}
+.portal h1 {
+  font-size: 24px;
+}
+.portal .welcome h1 {
+  font-size: 30px;
+  line-height: 1.2;
+}
+.welcome p,
+.portalTitle p {
+  font-size: 14px;
+  margin-top: 4px;
+}
+.welcome strong {
+  color: #1e1b2e;
+}
+.welcome svg {
+  color: var(--dark);
+}
+.welcome button.card {
+  color: #1e1b2e;
+  border-radius: 12px;
+}
+.nextSession {
+  background: var(--action);
+  color: white;
+  border-radius: 16px;
+  box-shadow: var(--glow);
+  padding: 28px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 24px;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+.nextSession:before,
+.nextSession:after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+  width: 176px;
+  height: 176px;
+  right: -40px;
+  top: -40px;
+  background: #ffffff1a;
+  z-index: -1;
+}
+.nextSession:after {
+  top: auto;
+  bottom: 0;
+  width: 96px;
+  height: 96px;
+  right: -16px;
+  background: #ffffff0d;
+}
+.nextSession > div > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  padding: 4px 12px;
+  background: #5737d6;
+  font-weight: 600;
+  font-size: 12px;
+}
+.nextSession h2 {
+  font-size: 30px;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  margin: 12px 0 8px;
+}
+.nextSession p {
+  color: white;
+  font-size: 14px;
+  margin-top: 8px;
+}
+.sessionMeta,
+.nextActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sessionMeta {
+  column-gap: 16px;
+}
+.sessionMeta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.portal .agendaTabs button {
+  font-size: 12px;
+  padding-inline: 10px;
+}
+.portal .portalTitle.row > div:first-child {
+  max-width: 440px;
+}
+.patientTable td:first-child .invite {
+  display: none;
+}
+@media (max-width: 900px) {
+  .patientTable td:first-child .invite {
+    display: flex;
+  }
+  .patientTable td[data-label='Portal'] .invite {
+    display: none;
+  }
+}
+@media (min-width: 640px) {
+  .portal .portalProfile {
+    padding: 32px;
+  }
+  .portalProfile input {
+    font-size: 14px;
+  }
+}
+@media (max-width: 639px) {
+  .portal .agendaTabs:has(button:nth-child(4)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+}
+.nextActions {
+  gap: 12px;
+  flex: none;
+}
+.nextActions button {
+  padding-inline: 20px;
+  background: var(--dark);
+  border-color: #ffffff66;
+  color: white;
+}
+.nextActions button:focus-visible {
+  outline-color: white;
+}
+.portal button:disabled {
+  cursor: not-allowed;
+  color: var(--dark);
+  opacity: 1;
+  background: white;
+  border-color: var(--border);
+}
+.portalStats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+.portalStats .card {
+  padding: 20px;
+}
+.portalStats h2 {
+  font-size: 12px;
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 600;
+}
+.portalStats strong {
+  display: block;
+  font-size: 20px;
+  letter-spacing: -0.02em;
+  font-weight: 700;
+  margin: 12px 0 4px;
+}
+.portalStats .card:last-child .icon {
+  background: #ecfdf5;
+  color: #047857;
+}
+.activities > .row {
+  padding: 16px 24px;
+}
+.activities > .row + .row {
+  border-top: 1px solid var(--line);
+}
+.activities a {
+  font-size: 12px;
+}
+.activities .icon {
+  width: 40px;
+  height: 40px;
+}
+.portal .badge.scheduled {
+  background: #fffbeb;
+  color: #99460a;
+  border-color: #fde68a;
+}
+.portal .sessionInfo time {
+  width: 56px;
+  font-size: 20px;
+}
+.portal .sessionInfo time small {
+  text-transform: uppercase;
+}
+.portal .sessionActions button {
+  border-radius: 10px;
+}
+.portal .sessionActions button:disabled {
+  background: #f7f5ff;
+}
+.portalProfile {
+  display: grid;
+  gap: 24px;
+  padding: 24px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.portalProfile .row {
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--line);
+}
+.portalProfile .row > span {
+  font-size: 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f7f5ff;
+  color: var(--muted);
+}
+.portalProfile .avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  font-size: 20px;
+}
+.portalProfile h2 {
+  font-size: 18px;
+}
+.portalProfile .person p {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #047857;
+  font-weight: 600;
+}
+.portalProfile input {
+  margin-top: 6px;
+  font-weight: 400;
+}
+.portalProfile .pair {
+  gap: 16px;
+}
+.portalProfile label {
+  margin: 0;
+}
+.portal textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  padding: 10px 14px;
+  font: inherit;
+  color: inherit;
+}
+@media (max-width: 1023px) {
+  .portalBar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px;
+    text-align: center;
+  }
+}
+@media (max-width: 900px), (min-width: 1024px) and (max-width: 1150px) {
+  .nextSession {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+@media (max-width: 639px) {
+  .publicActions {
+    width: 100%;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .publicActions .button {
+    font-size: 12px;
+    padding-inline: 6px;
+  }
+  .public header .wrap {
+    flex-wrap: wrap;
+  }
+  .portal .welcome h1,
+  .activation h1,
+  .nextSession h2 {
+    font-size: 24px;
+    line-height: 1.33;
+  }
+  .welcome,
+  .portalTitle {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .nextSession {
+    padding: 24px;
+  }
+  .nextActions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .portalStats,
+  .portalProfile .pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .activities > .row {
+    padding: 16px;
+  }
+  .portal .agendaTabs button {
+    font-size: 12px;
+  }
+  .portal textarea {
+    font-size: 16px;
+  }
+}

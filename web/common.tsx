@@ -17,6 +17,8 @@ export async function api<T>(
   })
   if (response.status === 401 && location.pathname.startsWith('/painel'))
     location.replace('/entrar?expirada')
+  if (response.status === 401 && (path === 'portal/me' || path.startsWith('portal/appointments/')))
+    location.replace('/portal/entrar?expirada')
   const data = await response.json()
   if (!response.ok) {
     const error = new RequestError(data.message)

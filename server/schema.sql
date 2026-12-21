@@ -74,3 +74,28 @@ CREATE TABLE IF NOT EXISTS appointments (
 );
 CREATE INDEX IF NOT EXISTS appointments_by_start ON appointments(psychologist_id,starts_at);
 CREATE INDEX IF NOT EXISTS appointments_by_patient ON appointments(psychologist_id,patient_id);
+
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS portal_version integer NOT NULL DEFAULT 0;
+ALTER TABLE patients
+  ADD COLUMN IF NOT EXISTS portal_password text,
+  ADD COLUMN IF NOT EXISTS portal_version integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS link_hash text,
+  ADD COLUMN IF NOT EXISTS link_expires_at timestamptz,
+  ADD COLUMN IF NOT EXISTS link_clinic_version integer;
+
+CREATE UNIQUE INDEX IF NOT EXISTS patient_link ON patients(link_hash) WHERE link_hash IS NOT NULL;
+CREATE TABLE IF NOT EXISTS patient_sessions (
+  token_hash text PRIMARY KEY,
+  psychologist_id uuid NOT NULL,
+  patient_id uuid NOT NULL,
+  patient_version integer NOT NULL,
+  clinic_version integer NOT NULL,
+  expires_at timestamptz NOT NULL,
+  FOREIGN KEY (psychologist_id,patient_id) REFERENCES patients(psychologist_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS patient_sessions_by_patient ON patient_sessions(psychologist_id,patient_id);
+
+ALTER TABLE appointments
+  ADD COLUMN IF NOT EXISTS request_status text CHECK (request_status IN ('pending','declined','rescheduled')),
+  ADD COLUMN IF NOT EXISTS requested_at timestamptz,
+  ADD COLUMN IF NOT EXISTS request_note text CHECK (length(request_note)<=300);

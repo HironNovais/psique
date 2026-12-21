@@ -344,7 +344,7 @@ export function Panel() {
     (item) => item.this_week && item.status !== 'cancelled',
   ).length
   const showPatients = section.title === 'Pacientes' || (!onAgenda && query.trim() !== '')
-  const listing = useData<Patient[]>(professional && showPatients ? 'patients' : null)
+  const listing = useData<Patient[]>(professional && showPatients ? 'patients' : null, 0, true)
   const [editing, setEditing] = useState<Patient>()
   const [notice, setNotice] = useState('')
   const drawer = useRef<HTMLDialogElement>(null)
@@ -514,6 +514,17 @@ export function Panel() {
                 listing.data ? (
                   <Patients
                     items={listing.data}
+                    invited={(person) => {
+                      listing.setData((items) =>
+                        items?.map((p) => (p.id === person.id ? { ...p, access: 'invited' } : p)),
+                      )
+                      setNotice(
+                        (person.access === 'invited' ? 'Convite substituído' : 'Convite gerado') +
+                          ' para ' +
+                          person.email +
+                          ' na caixa local privada.',
+                      )
+                    }}
                     query={query}
                     create={() => setCreating(true)}
                     edit={setEditing}
