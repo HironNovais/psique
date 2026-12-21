@@ -258,6 +258,7 @@ export function Patients({
   edit: (person: Patient) => void
   remove: (person: Patient) => void
 }) {
+  const [access, setAccess] = useState('Todos')
   const [deleting, setDeleting] = useState<Patient>()
 
   const [sending, setSending] = useState('')
@@ -279,13 +280,18 @@ export function Patients({
       <button className="invite" disabled={!!sending} onClick={() => send(person)}>
         {sending === person.id
           ? 'Gerando…'
-          : person.access === 'invited'
+          : person.access !== 'inactive'
             ? 'Reenviar convite'
             : 'Enviar convite'}
       </button>
     )
-  const rows = items.filter((person) =>
-    (person.name + ' ' + person.email).toLowerCase().includes(query.trim().toLowerCase()),
+  const rows = items.filter(
+    (person) =>
+      (access === 'Todos' ||
+        (access === 'Ativo'
+          ? person.access === 'active'
+          : person.access !== 'active' && person.access !== 'inactive')) &&
+      (person.name + ' ' + person.email).toLowerCase().includes(query.trim().toLowerCase()),
   )
   return (
     <>
@@ -293,6 +299,17 @@ export function Patients({
         <div>
           <h2>Pacientes</h2>
           <p>Convites ficam na caixa local privada. Nenhum e-mail real é enviado.</p>
+        </div>
+        <div
+          className="agendaTabs patientFilters"
+          role="group"
+          aria-label="Filtrar acesso ao portal"
+        >
+          {['Todos', 'Ativo', 'Aguardando ativação'].map((label) => (
+            <button key={label} aria-pressed={label === access} onClick={() => setAccess(label)}>
+              {label}
+            </button>
+          ))}
         </div>
         <button className="primary" onClick={create}>
           <UserPlus />
@@ -342,9 +359,13 @@ export function Patients({
                   <td data-label="Portal">
                     <span className={person.access === 'active' ? 'badge' : 'badge off'}>
                       {
-                        { active: 'Ativado', invited: 'Convite gerado', inactive: 'Sem acesso' }[
-                          person.access
-                        ]
+                        {
+                          active: 'Ativado',
+                          invited: 'Convite gerado',
+                          inactive: 'Sem acesso',
+                          expired: 'Convite expirado',
+                          revoked: 'Convite revogado',
+                        }[person.access]
                       }
                     </span>
                     {inviteButton(person)}

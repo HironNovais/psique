@@ -251,6 +251,16 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
   await webhook('evt_old', 'SUBSCRIPTION_DELETED', { subscription: sub })
   await syncBilling(db, provider)
   assert.equal((await data(root)).mrr, 24975)
+  for (const state of ['PENDING', 'OVERDUE']) {
+    first.status = state
+    assert.equal(await reconcile(db, provider, a.id), false)
+    const reviewed = (await data(fresh)).accounts[0]
+    assert.equal(reviewed.failed, true)
+    assert.equal(reviewed.billing_blocked, false)
+    assert.equal((await call(invoice, fresh)).statusCode, 404)
+  }
+  first.status = 'RECEIVED'
+  assert.equal(await reconcile(db, provider, a.id), true)
   bills.push({ ...first, id: 'pay_sub_test2', status: 'OVERDUE' })
   assert.equal(await reconcile(db, provider, a.id), false)
   assert.equal((await data(b.token)).accounts[0].invoices.length, 1)

@@ -63,7 +63,8 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
  ON CONFLICT(payment_id) DO UPDATE SET cents=excluded.cents,due=excluded.due,
  status=CASE WHEN old.status='OVERDUE' AND excluded.status NOT IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH','DELETED')
  THEN old.status ELSE excluded.status END,invoice_url=excluded.invoice_url
- WHERE old.psychologist_id=excluded.psychologist_id AND old.subscription_id=excluded.subscription_id`,
+ WHERE old.psychologist_id=excluded.psychologist_id AND old.subscription_id=excluded.subscription_id
+ AND NOT (old.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH') AND excluded.status IN ('PENDING','OVERDUE'))`,
       [
         item.id,
         owner,
@@ -74,6 +75,7 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
         safeInvoice(provider.mode, item.invoiceUrl),
       ],
     )
+    // Um retorno contraditório não deve reabrir uma fatura paga para nova cobrança.
     if (!result.rowCount) throw invalid()
   }
   // A ausência de um registro na resposta não comprova quitação.

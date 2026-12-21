@@ -33,11 +33,19 @@ async function capture(page: Page, name: string) {
         ),
       ),
     )
-    if (width !== 320)
-      await page.screenshot({
-        path: 'private/evidence/' + name + '-' + width + '.png',
-        fullPage: true,
-      })
+    assert.deepEqual(
+      await page.evaluate(() =>
+        Array.from(document.querySelectorAll('dialog[open],button,a.button'))
+          .filter((el) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 2)
+          .map((el) => el.tagName + ' ' + el.className),
+      ),
+      [],
+      name + ' ' + width + ' controles',
+    )
+    await page.screenshot({
+      path: 'private/evidence/' + name + '-' + width + '.png',
+      fullPage: true,
+    })
   }
   await page.setViewportSize({ width: 390, height: 844 })
 }
@@ -101,6 +109,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await visitor.getByLabel('Seu e-mail').fill('sem-email')
   await button(visitor, 'Enviar contato').click()
   await visitor.getByText('Informe um e-mail válido.').waitFor()
+  await visitor.locator('input[aria-invalid=true]:focus').waitFor()
   assert.equal(await visitor.getByLabel('Seu nome').inputValue(), 'Contato de teste')
   await visitor.getByLabel('Seu e-mail').fill('a'.repeat(60) + '@example.test')
   await button(visitor, 'Enviar contato').click()
@@ -154,6 +163,10 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await visitor.reload()
   await visitor.getByText('Pessoa Fictícia', { exact: true }).waitFor()
   await capture(visitor, 'pacientes')
+  await button(visitor, 'Ativo').press('Enter')
+  await visitor.getByText('Nenhum paciente encontrado.').waitFor()
+  await button(visitor, 'Todos').press('Space')
+  await visitor.getByText('Pessoa Fictícia', { exact: true }).waitFor()
   await visitor.getByLabel('Buscar paciente').fill('Outro nome')
   await visitor.getByText('Nenhum paciente encontrado.').waitFor()
   await visitor.getByLabel('Buscar paciente').fill('paciente@')
@@ -243,6 +256,11 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await menu.click()
   await visitor.getByRole('dialog').waitFor()
   await visitor.screenshot({ path: 'private/evidence/menu-390.png' })
+  await visitor.setViewportSize({ width: 320, height: 640 })
+  await visitor.keyboard.press('Tab')
+  assert.ok(await visitor.locator('dialog[open] :focus-visible').count())
+  await visitor.screenshot({ path: 'private/evidence/menu-320.png' })
+  await visitor.setViewportSize({ width: 390, height: 844 })
   await visitor.keyboard.press('Escape')
   await visitor.getByRole('dialog').waitFor({ state: 'hidden' })
   assert.ok(await menu.evaluate((el) => document.activeElement === el))
@@ -345,6 +363,8 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await button(visitor, 'Enviar convite').click()
   await visitor.getByText(/Convite gerado para/).waitFor()
   const outdated = await delivery()
+  await button(visitor, 'Aguardando ativação').press('Enter')
+  await button(visitor, 'Reenviar convite').waitFor()
   await capture(visitor, 'convite')
   await button(visitor, 'Reenviar convite').click()
   await visitor.getByText(/Convite substituído/).waitFor()
@@ -395,8 +415,15 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await portal.getByText(/A chamada será liberada/).waitFor()
   assert.equal(await portal.getByRole('link', { name: 'Entrar na Chamada' }).count(), 0)
   await capture(portal, 'portal-inicio')
-  await portalMenu.click()
+  await portalMenu.press('Enter')
   await portal.getByRole('dialog').waitFor()
+  for (const [width, height] of [
+    [320, 640],
+    [390, 844],
+  ]) {
+    await portal.setViewportSize({ width, height })
+    await portal.screenshot({ path: 'private/evidence/portal-menu-' + width + '.png' })
+  }
   await portal.keyboard.press('Escape')
   await portal.getByRole('dialog').waitFor({ state: 'hidden' })
   assert.ok(await portalMenu.evaluate((el) => document.activeElement === el))
@@ -481,6 +508,21 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   assert.ok(!(await portal.content()).includes(automated))
   assert.ok(!(await portal.content()).includes(manual))
   await capture(portal, 'meet-portal')
+  // A próxima consulta não deve esconder a chamada que ainda está na janela de acesso.
+  const future = await db.query(
+    `INSERT INTO appointments (psychologist_id,patient_id,starts_at,ends_at,mode)
+      SELECT psychologist_id,patient_id,starts_at+interval '1 hour 30 minutes',
+      ends_at+interval '1 hour 30 minutes','Presencial' FROM appointments WHERE id=$1 RETURNING id`,
+    [href!.split('/').at(-2)],
+  )
+  assert.equal(future.rowCount, 1)
+  now = new Date('2032-03-03T16:51:00Z')
+  await portal.reload()
+  await portal.getByText('Acesso à sessão', { exact: true }).waitFor()
+  assert.equal(await joinLink.getAttribute('href'), href)
+  await portal.locator('.portalStats').getByText(/14:30/).waitFor()
+  await db.query("UPDATE appointments SET status='cancelled' WHERE id=$1", [future.rows[0].id])
+  now = new Date('2032-03-03T15:50:00Z')
   await tab('Minhas Sessões')
   await joinLink.waitFor()
   await capture(portal, 'meet-sessoes')
@@ -741,5 +783,25 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   } finally {
     await disabled.close()
   }
+  // Uma troca de login em outra aba não pode gravar o formulário anterior no novo consultório.
+  await visitor.goto(url + '/painel/pacientes')
+  await button(visitor, 'Novo paciente').click()
+  await visitor.getByLabel('Nome completo').fill('Cadastro da aba antiga')
+  await visitor.getByLabel('E-mail', { exact: true }).fill('antiga@example.test')
+  const changed = await visitor.request.post(url + '/api/login', {
+    headers: { 'x-psique': '1' },
+    data: other,
+  })
+  assert.equal(changed.status(), 200)
+  const rejected = visitor.waitForResponse(
+    (r) => r.url() === url + '/api/patients' && r.request().method() === 'POST',
+  )
+  await button(visitor, 'Cadastrar').click()
+  assert.equal((await rejected).status(), 409)
+  await visitor.getByText('Outro Paciente', { exact: true }).waitFor()
+  assert.equal(
+    (await db.query("SELECT id FROM patients WHERE email='antiga@example.test'")).rowCount,
+    0,
+  )
   assert.deepEqual(errors, [])
 })

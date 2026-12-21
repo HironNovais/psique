@@ -18,7 +18,9 @@ A decisão sobre o repasse dos pagamentos dos pacientes permanece aberta.
 
 ## Executar localmente
 
-Use somente dados fictícios. A interface React e TypeScript é compilada pelo Vite e servida pelo Fastify na mesma origem. O PostgreSQL 17 mantém as contas, as sessões e os contatos. Os arquivos de fonte e os ícones acompanham a aplicação.
+Use somente dados fictícios e um banco de desenvolvimento. Para a primeira execução, deixe todas as variáveis Google e Asaas ausentes e a simulação desligada. O Fastify serve a interface React compilada pelo Vite, as fontes e os ícones na mesma origem. O esquema é aplicado na inicialização. Preserve cópias do banco e da caixa privada antes de atualizar uma instalação existente.
+
+Os comandos abaixo usam Bash na raiz do projeto. Escolha uma das duas instalações. O Compose requer Docker com o plugin Compose v2 com suporte a `--wait` e OpenSSL. A instalação nativa usa Node.js 24 com npm, PostgreSQL 17 e as ferramentas de linha de comando do banco. A primeira instalação das dependências, das imagens ou do Chromium pode exigir internet. Para repetir os testes de navegador, use Node.js também no host.
 
 ### Com Docker Compose
 
@@ -49,9 +51,40 @@ Abra [Psique](http://127.0.0.1:3000/) e escolha **Área profissional**. Entre co
 
 ### Sem Docker e testes
 
-Com Node.js 24 e PostgreSQL 17 local, defina `DATABASE_URL` no ambiente ou no `.env` para uma base de desenvolvimento. O usuário do banco precisa criar tabelas e, para os testes, esquemas. Rode `npm ci` e `npm run build`. Para preparar o Super Admin, repita o bloco acima trocando a linha de `docker compose exec` por `npm start -- --bootstrap`. Inicie com `npm start`. Recompile após alterar o frontend.
+Com o PostgreSQL local iniciado e uma conta autorizada a criar papéis e bancos, prepare uma base nova. Se já dispõe de uma base exclusiva, use sua própria `DATABASE_URL` e pule a criação. O papel da aplicação precisa criar tabelas e, para os testes, esquemas. Use uma senha de teste hexadecimal longa e repita a mesma senha ao preparar o arquivo. Os comandos presumem a porta nativa 5432 e preservam um `.env` existente.
 
-Para os testes, use o PostgreSQL local ou o banco do Compose acessível pelo `.env`. Cada suíte cria e remove um esquema isolado. Se já tiver Chromium compatível, defina `CHROMIUM_PATH` para o executável em vez de instalar o navegador.
+```bash
+createuser --pwprompt psique
+createdb --owner=psique psique
+(
+  set -eC
+  umask 077
+  read -rsp "Senha hexadecimal do papel psique " pgpass
+  echo
+  printf 'DATABASE_URL=postgresql://psique:%s@127.0.0.1:5432/psique\n' "$pgpass" > .env
+)
+npm ci
+npm run build
+```
+
+Na primeira execução, cadastre o Super Admin com uma senha fictícia de 12 a 128 caracteres. A senha não é registrada no `.env`.
+
+```bash
+(
+  export ADMIN_EMAIL=admin@example.test
+  read -rsp "Senha local do Super Admin " ADMIN_PASSWORD
+  echo
+  export ADMIN_PASSWORD
+  npm start -- --bootstrap
+)
+npm start
+```
+
+Abra [a página inicial](http://127.0.0.1:3000/) e siga o mesmo roteiro de cadastro e contato da instalação com Compose. Use `Ctrl+C` para parar. Nas próximas execuções, basta `npm start`. Recompile após alterar o frontend. As alterações no `.env` exigem reinício. Não rode os dois servidores na mesma porta.
+
+### Verificar a instalação
+
+Para os testes, use o PostgreSQL local ou suba somente o banco do Compose com `docker compose up -d --wait db` e o `.env` correspondente à porta 55432. Cada suíte cria e remove um esquema isolado. Use os parâmetros padrão e deixe credenciais externas fora do ambiente de teste. Se já tiver Chromium compatível, defina `CHROMIUM_PATH` para o executável e pule a instalação do navegador.
 
 ```bash
 npm ci
@@ -65,6 +98,16 @@ O teste de navegador compila o cliente, abre um servidor HTTP local em porta liv
 ### Conferir o consultório
 
 Em **Visão Geral**, abra **Disponibilidade** e escolha os dias, um intervalo de atendimento comum a esses dias, a duração em minutos e o valor em reais. Em **Pacientes**, use **Novo paciente**. Confira o valor sugerido, salve e busque por nome ou e-mail. Na tabela, use as ações de editar e excluir. No celular, deslize a tabela para ver as últimas colunas. O cadastro interno não envia convites nem gera uma conta de portal.
+
+### Conferir o portal e a agenda
+
+1. Em **Pacientes**, use **Enviar convite** e depois **Reenviar convite**. Na [caixa privada](#caixa-privada-de-mensagens), procure os arquivos `patient_invite` para o destinatário. Abra o campo `path` após a origem local em outra janela. Verifique a recusa do primeiro link, defina a senha no último e tente reutilizá-lo. A validade técnica é de 48 horas, ajustável por `INVITE_HOURS` entre 1 e 8760.
+2. Em **Área do paciente**, selecione o psicólogo e use o e-mail e a senha do paciente. Verifique **Meu Perfil**. Mantenha consultórios diferentes em perfis de navegador distintos para evitar a substituição de cookies.
+3. No painel, crie um **Novo Agendamento** online dentro da disponibilidade. Confira **Visão Geral** e **Minhas Sessões** no portal. Peça outro horário, confira que a agenda permanece intacta e então aceite ou recuse no painel. Teste também um conflito e o cancelamento de uma segunda consulta. A exclusão de paciente com histórico é recusada.
+4. Use **Google Meet** na agenda para conferir a validação de um link manual de teste no formato `https://meet.google.com/abc-defg-hij`. Não entre em uma sala real. Compare a disponibilidade do botão antes e dentro da janela. O teste automatizado verifica o redirecionamento local sem segui-lo.
+5. Com dois psicólogos, repita o cadastro com o mesmo e-mail de paciente e senhas diferentes. Confira a separação de contatos, agenda e extrato. Teste a recuperação pela opção **Esqueci minha senha** do perfil correto e verifique que a senha anterior deixa de funcionar.
+
+O fuso técnico é `CLINIC_TIMEZONE=America/Sao_Paulo` para toda a instalação. Defina um identificador IANA antes de agendar. Trocar o fuso muda a apresentação dos instantes já gravados.
 
 ### Recuperar a senha em ambiente local
 
@@ -86,4 +129,26 @@ Para conferir um lembrete, defina `REMINDER_MINUTES=10` no `.env`, reinicie o se
 
 O Fluxo B fica desativado por padrão. Para testar com dados fictícios, defina `LOCAL_CHARGE_SIMULATION=true` no `.env` e reinicie o servidor ou recrie o serviço com `docker compose up -d --build app`. Não configure credenciais reais. Com `ASAAS_PLATFORM_ENV=production`, a simulação permanece indisponível mesmo com a opção ligada. O simulador não acessa o Asaas. O webhook local também exige `LOCAL_CHARGE_WEBHOOK_TOKEN` de pelo menos 32 caracteres distinto das credenciais da plataforma.
 
-No painel, abra **Cobranças** e gere uma cobrança para uma consulta. Confira a mensagem `patient_charge` no diretório privado. Abra o caminho local e entre como paciente do consultório para testar a segunda via. Desative a opção e reinicie para ocultar o extrato simulado e bloquear as operações. Os registros simulados continuam no banco de desenvolvimento. Use bancos separados por ambiente.
+No painel, abra **Cobranças** e gere uma cobrança para uma consulta. Confira a mensagem `patient_charge` no diretório privado. Abra o caminho local e entre como paciente do consultório para testar a segunda via. Use **Simular pagamento** e confira a atualização no extrato e no painel. O webhook opcional do simulador usa `POST /api/webhooks/local/charges` com `x-local-charge-token`. A interface funciona sem configurar esse webhook. Desative a opção e reinicie para ocultar o extrato simulado e bloquear as operações. Os registros simulados continuam no banco de desenvolvimento. Use bancos separados por ambiente.
+
+## Antes de ativar integrações externas
+
+A demonstração local dispensa todas as credenciais externas. Os provedores fictícios do Google e da assinatura são injetados apenas nos testes. Sem configuração, o painel indica indisponibilidade. Configurar os adaptadores reais pode iniciar tráfego e conciliações ao subir o servidor. Mesmo o sandbox é externo. Aguarde autorização específica de Hiron. Separe bancos, caixas e credenciais por ambiente. Use HTTPS, `COOKIE_SECURE=true`, segredos protegidos e acesso restrito aos registros. Não cole chaves em comandos, capturas ou no Git. Em arquivos de ambiente privados, use aspas simples para preservar valores literais com `$`.
+
+### Google Calendar e Meet
+
+É preciso habilitar a API Calendar, configurar o consentimento e obter um cliente OAuth web para uma conta com permissão de criar conferências. Defina `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` e `GOOGLE_TOKEN_KEY`. Cadastre a mesma origem da aplicação com o caminho exato `/painel/google/retorno`, sem parâmetros. HTTP só é aceito em localhost ou 127.0.0.1. A chave de proteção dos tokens deve ter 64 caracteres hexadecimais aleatórios. Mantenha uma cópia protegida e estável. Perder a chave pode impedir a manutenção de eventos existentes.
+
+O profissional inicia a conexão em **Integrações**. São solicitados `openid` e `https://www.googleapis.com/auth/calendar.events.owned` com acesso offline. A conexão pode criar eventos no calendário principal para sessões online já agendadas. Antes de liberar, validar consentimento, expiração, revogação e remoção de eventos com a mesma conta. Em teste externo o Google pode expirar a autorização em sete dias. A reconexão exige a identidade vinculada. Conferir registros antigos sem identidade antes de migrar.
+
+`MEET_BEFORE_MINUTES` e `MEET_AFTER_MINUTES` aceitam 0 a 1440, com 10 minutos provisórios de cada lado. A entrada abre no início menos a antecedência e fecha no fim mais a tolerância. O Psique controla a entrega do endereço. Uma URL já conhecida depende também dos controles de admissão do Google.
+
+### Asaas da plataforma
+
+O Fluxo A exige `ASAAS_PLATFORM_ENV` (`sandbox` ou `production`), `ASAAS_PLATFORM_KEY` e `ASAAS_PLATFORM_WEBHOOK_TOKEN` com pelo menos 32 caracteres, distinto da chave. O destino HTTPS do webhook é `POST /api/webhooks/asaas/platform`, com o token em `asaas-access-token`. Configurar os eventos de pagamentos, incluindo `PAYMENT_RECEIVED`, `PAYMENT_CONFIRMED` e `PAYMENT_OVERDUE`, e os de assinatura `SUBSCRIPTION_*`. Validar os retornos e a conciliação no ambiente autorizado. Se houver criação incerta, conferir a referência no provedor antes de qualquer nova operação.
+
+Em **Assinaturas e faturas**, a criação explícita pelo Super Admin usa CPF/CNPJ, valor e primeiro vencimento. A recorrência técnica é mensal. O MRR soma assinaturas ativas e não representa caixa recebido. Uma fatura vencida bloqueia o consultório e o portal, mantendo **Minha Assinatura** para regularização. A baixa de todas as vencidas preserva eventual suspensão manual. O proprietário ainda precisa aprovar preços e regras de bloqueio e carência.
+
+O Fluxo B continua restrito ao simulador. Faltam a escolha de Hiron entre subcontas com divisão do pagamento e cobrança centralizada com repasse manual, a confirmação das condições do Asaas, o adaptador e os webhooks reais desse fluxo. Nenhuma configuração da plataforma habilita recebimento de pacientes. Nunca coletar dados de cartão no Psique.
+
+A entrega externa de e-mails também depende da escolha e autorização do provedor e remetente, configuração do domínio e implementação e teste do transporte. Hiron ainda precisa confirmar os prazos dos convites, lembretes e acesso à sessão e homologar o [checklist](docs/MVP.md).

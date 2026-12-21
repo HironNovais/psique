@@ -108,6 +108,7 @@ function Overview({
   open: Open
 }) {
   const due = data.charges.filter(unpaid)
+  const upcoming = data.items.find((s) => s.status === 'scheduled' && !s.ended)
   const canRequest = next && !next.started && next.request_status !== 'pending'
   const activity = [
     ...data.items.filter((s) => s.status === 'scheduled' && !s.ended),
@@ -174,8 +175,12 @@ function Overview({
               <CalendarDays />
             </span>
           </div>
-          <strong>{next ? dateText(next.date, 'short') + ' · ' + next.time : 'Sem horário'}</strong>
-          <small>{next ? status(next) + ' · ' + next.mode : 'Aguardando agendamento'}</small>
+          <strong>
+            {upcoming ? dateText(upcoming.date, 'short') + ' · ' + upcoming.time : 'Sem horário'}
+          </strong>
+          <small>
+            {upcoming ? status(upcoming) + ' · ' + upcoming.mode : 'Aguardando agendamento'}
+          </small>
         </div>
         <div className="card">
           <div className="row">
@@ -509,7 +514,11 @@ export function Portal() {
           ) : (
             <Overview
               data={data}
-              next={pending[0] ?? data.items.find((s) => s.call_access === 'open')}
+              next={
+                pending.find((s) => s.started || s.call_access === 'open') ??
+                data.items.find((s) => s.call_access === 'open') ??
+                pending[0]
+              }
               done={done}
               open={open}
             />

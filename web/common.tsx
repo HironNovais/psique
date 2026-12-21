@@ -8,16 +8,29 @@ type Errors = Record<string, string[]>
 class RequestError extends Error {
   fields: Errors = {}
 }
+// Mantido apenas em memória, separado entre painel e portal.
+const contexts = new Map<string, string>()
 export async function api<T>(
   path: string,
   body?: object,
   method = body ? 'POST' : 'GET',
 ): Promise<T> {
+  const area = path.startsWith('portal/') ? 'portal' : 'staff'
+  const context = contexts.get(area)
   const response = await fetch('/api/' + path, {
     method,
-    headers: body ? { 'Content-Type': 'application/json', 'X-Psique': '1' } : undefined,
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json', 'X-Psique': '1' } : {}),
+      ...(context ? { 'X-Psique-Context': context } : {}),
+    },
     body: JSON.stringify(body),
   })
+  if (response.headers.get('X-Psique-Refresh') === '1') {
+    location.replace(location.pathname)
+    throw new Error('Sessão alterada.')
+  }
+  const active = response.headers.get('X-Psique-Context')
+  if (response.ok && active) contexts.set(area, active)
   if (response.status === 401 && location.pathname.startsWith('/painel'))
     location.replace('/entrar?expirada')
   if (

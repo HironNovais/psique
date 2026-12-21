@@ -579,7 +579,7 @@ export function Panel() {
                         items?.map((p) => (p.id === person.id ? { ...p, access: 'invited' } : p)),
                       )
                       setNotice(
-                        (person.access === 'invited' ? 'Convite substituído' : 'Convite gerado') +
+                        (person.access !== 'inactive' ? 'Convite substituído' : 'Convite gerado') +
                           ' para ' +
                           person.email +
                           '. A entrega fica na fila local privada.',

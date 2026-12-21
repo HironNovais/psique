@@ -57,6 +57,22 @@ export async function createApp(
         'Content-Security-Policy',
         "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
       )
+    // A aba vincula formulários à sessão que carregou o painel ou portal.
+    // O identificador só detecta troca de cookie. A autorização continua no servidor.
+    const route = request.routeOptions.url ?? ''
+    const portal = route.startsWith('/api/portal/')
+    const cookie = portal ? request.cookies.psique_patient : request.cookies.psique
+    const expected = request.headers['x-psique-context']
+    if (cookie && (expected || route === '/api/me' || route === '/api/portal/me')) {
+      const context = tokenHash((portal ? 'portal:' : 'staff:') + cookie)
+      if (expected && expected !== context)
+        return reply
+          .code(409)
+          .header('X-Psique-Refresh', '1')
+          .send({ message: 'A sessão mudou em outra aba. Reabra o formulário.' })
+      if (route === '/api/me' || route === '/api/portal/me')
+        reply.header('X-Psique-Context', context)
+    }
     // O navegador não envia um cabeçalho personalizado entre origens sem preflight. Sem CORS.
     if (
       request.routeOptions.url !== webhookPath &&
@@ -176,7 +192,7 @@ export async function createApp(
       reply.code(403).send({ message: 'Acesso restrito a Minha Assinatura.' })
       return
     }
-    return user
+    return { ...user, simulation }
   }
   chargeRoutes(
     app,
@@ -218,7 +234,7 @@ export async function createApp(
   )
   app.get('/api/me', async (req, reply) => {
     const user = await authorize(req, reply, undefined, true)
-    if (user) return { ...user, simulation }
+    if (user) return user
   })
 
   app.get('/api/leads', async (req, reply) => {

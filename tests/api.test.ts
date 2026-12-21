@@ -111,6 +111,17 @@ test('Captação isolada, acesso por perfil e suspensão', async (t) => {
       400,
     )
     assert.equal((await request(patients + '?psychologist_id=' + b, sessionA)).statusCode, 400)
+    const context = (await request('/api/me', sessionA)).headers['x-psique-context']
+    assert.ok(context && context !== sessionA)
+    const stale = await app.inject({
+      url: patients,
+      method: 'POST',
+      payload: sample,
+      cookies: { psique: sessionB },
+      headers: { 'x-psique': '1', 'x-psique-context': context },
+    })
+    assert.equal(stale.statusCode, 409)
+    assert.equal(stale.headers['x-psique-refresh'], '1')
     const created = await request(patients, sessionA, sample)
     assert.equal(created.statusCode, 201, created.body)
     const item = patients + '/' + created.json().id
@@ -449,7 +460,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
       { days: [1, 3], starts_at: '09:00', ends_at: '18:00', duration: '50', fee: '100' },
       'PUT',
     )
-    return { id, staff }
+    return { id, staff, creds }
   }
   const a = await office(1),
     b = await office(2)
@@ -504,6 +515,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
     x.id,
   ])
   assert.equal((await consume(first, x.creds.password)).statusCode, 400)
+  assert.equal((await call('patients/' + x.id, a.staff)).json().access, 'expired')
   const old = await getLink(x),
     token = await getLink(x)
   assert.equal((await consume(old, x.creds.password)).statusCode, 400)
@@ -536,6 +548,17 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
     401,
   )
   const me = (s: string) => call('portal/me', s)
+  const context = (await me(sx)).headers['x-psique-context']
+  assert.ok(context && context !== sx)
+  for (const token of [sy, sz]) {
+    const stale: Awaited<ReturnType<typeof me>> = await app.inject({
+      url: '/api/portal/me',
+      cookies: { psique_patient: token },
+      headers: { 'x-psique-context': context },
+    })
+    assert.equal(stale.statusCode, 409)
+    assert.equal(stale.json().items, undefined)
+  }
   for (const [s, id] of [
     [sx, x.appointment],
     [sy, y.appointment],
@@ -617,6 +640,8 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   assert.equal((await suggest(sy)).statusCode, 401)
   assert.equal((await call('portal/login', '', y.creds)).statusCode, 401)
   await suspend(true)
+  const newStaff = await login(a.creds)
+  assert.equal((await call('patients/' + waiting.id, newStaff)).json().access, 'revoked')
   assert.equal((await me(sy)).statusCode, 401)
   assert.equal((await consume(outstanding, pass)).statusCode, 400)
   assert.equal((await consume(pending, pass, 'password/reset')).statusCode, 400)

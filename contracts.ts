@@ -68,7 +68,7 @@ export const patient = z.strictObject({
 })
 export type Patient = Pick<z.output<typeof patient>, 'name' | 'email' | 'frequency'> & {
   id: string
-  access: 'inactive' | 'invited' | 'active'
+  access: 'inactive' | 'invited' | 'active' | 'expired' | 'revoked'
   fee_cents: number | null
 }
 

@@ -1302,3 +1302,27 @@ nav .button[aria-current] {
     width: auto;
   }
 }
+
+.patientHeading {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.patientFilters button {
+  padding: 8px 10px;
+}
+@media (max-width: 639px) {
+  .patientHeading {
+    align-items: flex-start;
+  }
+  .patientFilters {
+    max-width: 100%;
+  }
+  .patientFilters button {
+    padding-inline: 7px;
+  }
+  .chargeHead .agendaTabs button,
+  .charges td:last-child button,
+  .statement td:last-child button {
+    min-height: 44px;
+  }
+}
