@@ -48,6 +48,10 @@ export type Plan = {
 export type Subscriber = z.output<typeof subscription>
 export type Invoice = z.output<typeof invoice>
 export type Platform = {
+  deactivate: (id: string) => Promise<string>
+  payment: (id: string) => Promise<Invoice>
+  removePayment: (id: string) => Promise<void>
+  cancelCheckout: (id: string, reference: string) => Promise<'CANCELED' | 'EXPIRED'>
   mode: 'sandbox' | 'production'
   webhook: string
   customer: (ref: string, name?: string, document?: string) => Promise<string>
@@ -102,9 +106,9 @@ export function asaas(
 ): Platform {
   const base =
     (mode === 'sandbox' ? 'https://api-sandbox.asaas.com' : 'https://api.asaas.com') + '/v3/'
-  async function request(path: string, body?: object) {
+  async function request(path: string, body?: object, verb?: 'PUT' | 'DELETE') {
     const response = await http(base + path, {
-      method: body ? 'POST' : 'GET',
+      method: verb ?? (body ? 'POST' : 'GET'),
       headers: {
         access_token: key,
         'User-Agent': 'Psique/1.0',
@@ -146,6 +150,32 @@ export function asaas(
   return {
     mode,
     webhook,
+    async deactivate(id) {
+      const sub = subscriptionId.parse(id)
+      const data = z
+        .object({ id: z.literal(sub) })
+        .parse(await request('subscriptions/' + sub, { status: 'INACTIVE' }, 'PUT'))
+      return data.id
+    },
+    async payment(id) {
+      return invoice.parse(await request('payments/' + paymentId.parse(id)))
+    },
+    async removePayment(id) {
+      const target = paymentId.parse(id)
+      z.object({ id: z.literal(target), deleted: z.literal(true) }).parse(
+        await request('payments/' + target, undefined, 'DELETE'),
+      )
+    },
+    async cancelCheckout(id, reference) {
+      const target = z.uuid().parse(id)
+      return z
+        .object({
+          id: z.literal(target),
+          externalReference: z.literal(reference),
+          status: z.enum(['CANCELED', 'EXPIRED']),
+        })
+        .parse(await request('checkouts/' + target + '/cancel', {})).status
+    },
     async customer(ref, name, document) {
       const row = client.parse(
         document && name

@@ -6,7 +6,14 @@ import { api, Feedback, Load, message, Modal, useData, useForm } from './common.
 const money = (amount: number) =>
   (amount / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
 const date = (iso: string) => iso.split('-').reverse().join('/')
-const label = { paid: 'Recebida', open: 'Pendente', late: 'Vencida', other: 'Outras' }
+const label = {
+  paid: 'Recebida',
+  open: 'Pendente',
+  late: 'Vencida',
+  other: 'Outras',
+  removed: 'Cancelada',
+  review: 'Em revisão',
+}
 const status = { ACTIVE: 'Ativa', INACTIVE: 'Inativa', DELETED: 'Removida', EXPIRED: 'Expirada' }
 const resource = (person: Membership) => 'admin/subscriptions/' + person.psychologist_id
 
@@ -164,6 +171,7 @@ function Order({
   const [accepted, accept] = useState(false)
   const form = useForm('subscription/order', finish, 'POST', {
     ...offer.price,
+    previous: offer.accounts[0].ticket ?? undefined,
     due: offer.today,
     method,
     consent: accepted ? 'monthly-v1' : undefined,
@@ -282,6 +290,172 @@ function Offer({ data, open }: { data: Finance; open: () => void }) {
     </div>
   )
 }
+type Decision = { account: Membership; day: string; admin: boolean }
+function EndDialog({
+  decision,
+  close,
+  done,
+}: {
+  decision: Decision
+  close: () => void
+  done: () => void
+}) {
+  const { account: a, day, admin } = decision
+  const [agree, check] = useState(false)
+  const checkout = a.cancellable === 'checkout'
+  const terminal =
+    admin &&
+    a.stop_kind === 'checkout' &&
+    a.stopping === 'review' &&
+    a.phase === 'confirming' &&
+    ['EXPIRED', 'CANCELED'].includes(a.checkout_state ?? '')
+  const form = useForm(
+    admin ? resource(a) + '/review' : 'subscription/cancel',
+    done,
+    'POST',
+    admin
+      ? { ticket: a.ticket, decision: terminal && agree ? 'verified_terminal' : 'recheck' }
+      : {
+          ticket: a.ticket,
+          kind: a.cancellable,
+          cutoff: day,
+          until: a.paid_until,
+          balance: a.balance,
+          consent: 'stop-v1',
+        },
+  )
+  return (
+    <Modal
+      title={admin ? 'Revisar contratação' : checkout ? 'Encerrar checkout' : 'Cancelar renovação'}
+      subtitle={a.name}
+      close={close}
+      pending={form.pending}
+    >
+      <form onSubmit={form.submit}>
+        {admin ? (
+          <>
+            <p>
+              Referência no Asaas · <span className="providerReference">{a.review_reference}</span>
+            </p>
+            {a.review_checkout && (
+              <p>
+                Checkout · <span className="providerReference">{a.review_checkout}</span>
+              </p>
+            )}
+            {a.review && (
+              <p>
+                Última revisão em {new Date(a.review.date).toLocaleString('pt-BR')} ·{' '}
+                {a.review.note}
+              </p>
+            )}
+            <p>
+              Confira o estado no Asaas. Registre apenas o resultado da análise, sem dados pessoais,
+              cartão ou credenciais.
+            </p>
+            {form.field('reason', 'Motivo da revisão')}
+            {terminal && (
+              <label className="teamConsent">
+                <input type="checkbox" checked={agree} onChange={(e) => check(e.target.checked)} />
+                Conferi este checkout no Asaas. Está encerrado, sem pagamento ou assinatura
+                vinculada. Autorizar novo aceite após a verificação automática.
+              </label>
+            )}
+          </>
+        ) : (
+          <>
+            {checkout ? (
+              <p>
+                O link deixará de funcionar no Psique. Uma nova contratação só ficará disponível
+                depois da confirmação de que o checkout foi encerrado sem pagamento.
+              </p>
+            ) : (
+              <>
+                <div className="billPlan">
+                  <div>
+                    <small>Data de corte</small>
+                    <strong>{date(day)}</strong>
+                  </div>
+                  <div>
+                    <small>Em aberto até o corte</small>
+                    <strong>{money(a.balance)}</strong>
+                  </div>
+                </div>
+                <p>
+                  {a.paid_until
+                    ? 'O último período pago termina no início de ' + date(a.paid_until) + '.'
+                    : 'Nenhum período pago confirmado.'}{' '}
+                  Pendências anteriores podem restringir novos cadastros e agendamentos. O portal e
+                  os atendimentos existentes continuam disponíveis.
+                </p>
+                <p>
+                  Mensalidades devidas até a data de corte permanecem em aberto. Vamos conferir as
+                  cobranças futuras no Asaas. Uma cobrança em processamento pode ser concluída. Não
+                  há reembolso automático.
+                </p>
+              </>
+            )}
+            <label className="teamConsent">
+              <input
+                type="checkbox"
+                required
+                checked={agree}
+                onChange={(e) => check(e.target.checked)}
+              />
+              {checkout
+                ? 'Quero encerrar este checkout.'
+                : 'Quero interromper a renovação mensal e manter as obrigações já assumidas.'}
+            </label>
+          </>
+        )}
+        <Feedback error={form.error} />
+        <div className="actions">
+          <button type="button" disabled={form.pending} onClick={close}>
+            Voltar
+          </button>
+          <button className="primary" disabled={form.pending || (!admin && !agree)}>
+            {form.pending
+              ? 'Registrando…'
+              : admin
+                ? 'Registrar revisão'
+                : checkout
+                  ? 'Confirmar encerramento'
+                  : 'Confirmar cancelamento'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+function EndStatus({ account: a }: { account: Membership }) {
+  if (a.stop_kind === 'checkout' && a.phase === 'linked')
+    return (
+      <p>O checkout originou uma assinatura. Confira as faturas antes de cancelar a renovação.</p>
+    )
+  if (a.stopping !== 'stopped')
+    return (
+      <p role="status">
+        Solicitação registrada em {date(a.cutoff!)}. O encerramento aguarda conferência no Asaas.
+        Ainda podem ocorrer cobranças. Atualize a situação antes de prosseguir.
+      </p>
+    )
+  if (a.stop_kind === 'checkout')
+    return <p>Checkout encerrado sem pagamento. Para continuar, confirme uma nova contratação.</p>
+  return (
+    <>
+      <p>
+        Renovação cancelada com corte em {date(a.cutoff!)}.{' '}
+        {a.paid_until
+          ? 'O último período pago termina no início de ' + date(a.paid_until) + '.'
+          : 'Nenhum período pago vigente.'}
+      </p>
+      <p>
+        Compare as faturas com o seu extrato. Pagamentos concluídos permanecem registrados.{' '}
+        {a.balance > 0 ? 'Pendências até o corte · ' + money(a.balance) + '.' : ''} Quitar
+        pendências mantém a renovação cancelada.
+      </p>
+    </>
+  )
+}
 function OrderStatus({
   account: a,
   refresh,
@@ -297,7 +471,9 @@ function OrderStatus({
   return (
     <div className="offerInfo">
       {a.method && <p>Forma de pagamento · {methods[a.method]}</p>}
-      {a.checkout ? (
+      {a.stopping ? (
+        <EndStatus account={a} />
+      ) : a.checkout ? (
         <>
           <p>
             Conclua no Asaas até {new Date(a.checkout_expires!).toLocaleString('pt-BR')}. O acesso
@@ -313,7 +489,7 @@ function OrderStatus({
           </a>
         </>
       ) : a.phase === 'rejected' ? (
-        <p>Solicitação recusada. Peça a revisão da contratação antes de prosseguir.</p>
+        <p>A solicitação foi recusada. Confira o preço e os dados antes de contratar novamente.</p>
       ) : a.status && a.status !== 'ACTIVE' ? (
         <p>Recorrência encerrada ou inativa. Confira as pendências abaixo.</p>
       ) : a.converted ? (
@@ -351,8 +527,13 @@ function OrderStatus({
   )
 }
 function State({ account: a }: { account: Membership }) {
-  const text =
-    a.method && a.status === 'ACTIVE' && !a.converted
+  const text = a.stopping
+    ? a.stopping === 'stopped'
+      ? 'Encerrada'
+      : a.stop_kind === 'checkout' && a.phase === 'linked'
+        ? 'Conferir assinatura'
+        : 'Encerramento pendente'
+    : a.method && a.status === 'ACTIVE' && !a.converted
       ? 'Pagamento não confirmado'
       : a.status
         ? status[a.status]
@@ -366,7 +547,12 @@ function State({ account: a }: { account: Membership }) {
   return (
     <div className="subscriptionState">
       <span
-        className={'badge' + (a.status === 'ACTIVE' && (!a.method || a.converted) ? '' : ' off')}
+        className={
+          'badge' +
+          (a.status === 'ACTIVE' && a.stop_kind !== 'subscription' && (!a.method || a.converted)
+            ? ''
+            : ' off')
+        }
       >
         {text}
       </span>
@@ -440,6 +626,7 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
                 <tr key={i.id}>
                   <td>
                     <strong>{admin ? i.person : 'Mensalidade Psique'}</strong>
+                    {i.previous && <small>Contrato anterior</small>}
                     {admin && i.crp && <small>CRP {i.crp}</small>}
                   </td>
                   <td data-label="Vencimento">{date(i.due)}</td>
@@ -494,6 +681,7 @@ export function Billing({
     if (data?.accounts[0] && !admin) onAccount?.(data.accounts[0])
   }, [data])
   const [editingPolicy, editPolicy] = useState<BillingPolicy>()
+  const [decision, decide] = useState<Decision>()
   const [order, select] = useState<Finance>()
   const [working, busy] = useState(false)
   const [failure, fail] = useState('')
@@ -532,6 +720,21 @@ export function Billing({
   const a = data.accounts[0]
   return (
     <>
+      {decision && (
+        <EndDialog
+          decision={decision}
+          close={() => decide(undefined)}
+          done={() => {
+            decide(undefined)
+            notify(
+              admin
+                ? 'Revisão registrada. Confira a situação atual.'
+                : 'Pedido registrado. Confira a situação abaixo.',
+            )
+            reload((v) => v + 1)
+          }}
+        />
+      )}
       {order && (
         <Order
           offer={order}
@@ -564,8 +767,12 @@ export function Billing({
             <SummaryCard
               title="Assinaturas ativas"
               value={String(
-                data.accounts.filter((a) => a.status === 'ACTIVE' && (!a.method || a.converted))
-                  .length,
+                data.accounts.filter(
+                  (a) =>
+                    a.status === 'ACTIVE' &&
+                    a.stop_kind !== 'subscription' &&
+                    (!a.method || a.converted),
+                ).length,
               )}
             />
             <SummaryCard
@@ -649,7 +856,9 @@ export function Billing({
                       </td>
                       <td data-label="Mensalidade">
                         {a.cents ? money(a.cents) : '—'}
-                        {a.next_due && <small>Vencimento em {date(a.next_due)}</small>}
+                        {!a.stopping && a.next_due && (
+                          <small>Vencimento em {date(a.next_due)}</small>
+                        )}
                         {a.anchor && <small>Primeiro vencimento · {date(a.anchor)}</small>}
                       </td>
                       <td>
@@ -675,6 +884,21 @@ export function Billing({
                             Conciliar
                           </button>
                         )}
+                        {data.enabled &&
+                          a.review_reference &&
+                          a.ticket &&
+                          (a.failed ||
+                            a.stopping === 'review' ||
+                            a.phase === 'confirming' ||
+                            a.review) && (
+                            <button
+                              className="secondary"
+                              disabled={working}
+                              onClick={() => decide({ account: a, day: data.today, admin })}
+                            >
+                              Revisar
+                            </button>
+                          )}
                       </td>
                     </tr>
                   ))}
@@ -706,7 +930,7 @@ export function Billing({
                       <small>Mensalidade</small>
                       <strong>{money(a.cents!)}</strong>
                     </div>
-                    {a.next_due && (
+                    {!a.stopping && a.next_due && (
                       <div>
                         <small>Vencimento do plano</small>
                         <strong>{date(a.next_due)}</strong>
@@ -723,6 +947,32 @@ export function Billing({
                     waiting={working}
                     refresh={() => void sync(a)}
                   />
+                )}
+                {a.cancellable && data.enabled && (
+                  <div className="offerInfo">
+                    {a.cancellable === 'subscription' && (
+                      <p>
+                        Para trocar o meio de pagamento, cancele a renovação e contrate novamente
+                        depois do último período pago. A troca direta de cartão está indisponível.
+                        Nunca informe o cartão ao Psique.
+                      </p>
+                    )}
+                    <button
+                      className="secondary"
+                      disabled={working}
+                      onClick={() => decide({ account: a, day: data.today, admin })}
+                    >
+                      {a.cancellable === 'subscription'
+                        ? 'Cancelar renovação'
+                        : 'Encerrar checkout'}
+                    </button>
+                  </div>
+                )}
+                {a.renewable && (
+                  <>
+                    <h3>Nova contratação</h3>
+                    <Offer data={data} open={() => select(data)} />
+                  </>
                 )}
                 {a.synced_at && (
                   <small>

@@ -17,6 +17,22 @@ export function fakePlatform() {
   const provider: Platform = {
     mode: 'sandbox',
     webhook: randomBytes(32).toString('hex'),
+    async deactivate(id) {
+      subscriptions.get(id)!.status = 'INACTIVE'
+      return id
+    },
+    async payment(id) {
+      return structuredClone([...invoices.values()].flat().find((item) => item.id === id)!)
+    },
+    async removePayment(id) {
+      const item = [...invoices.values()].flat().find((item) => item.id === id)!
+      if (item.status !== 'PENDING') throw new Error('Situação alterada')
+      item.deleted = true
+    },
+    async cancelCheckout(id, reference) {
+      if (sessions.get(id)?.reference !== reference) throw new Error('Checkout divergente')
+      return 'CANCELED'
+    },
     async customer(ref, name, document) {
       if (name && document) {
         customers.set(ref, 'cus_test' + ++control.customers)

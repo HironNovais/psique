@@ -290,20 +290,6 @@ RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
  SELECT expired_uncontracted_trial OR (debt AND (deadline IS NULL OR deadline < today))
 $$;
 
--- Uma ocorrência por competência da assinatura mensal. A data de pagamento do
--- cliente prevalece sobre o crédito bancário e sobre notificações de atraso.
-CREATE OR REPLACE FUNCTION late_cycles(owner_id uuid, before_day date, window_size integer)
-RETURNS integer LANGUAGE sql STABLE AS $$
- SELECT count(*) FILTER (WHERE late)::integer FROM (
-   SELECT date_trunc('month',due::timestamp) AS cycle,
-     bool_or(status='OVERDUE' OR (status IN ('RECEIVED','RECEIVED_IN_CASH','CONFIRMED')
-       AND coalesce(paid_on>due,seen_overdue))) AS late
-   FROM platform_invoices
-   WHERE psychologist_id=owner_id AND due<before_day AND status<>'DELETED'
-   GROUP BY cycle ORDER BY cycle DESC LIMIT window_size
- ) history
-$$;
-
 -- A identificação de contatos é local ao consultório. As linhas antigas ficam
 -- preservadas, inclusive seus IDs, após a consolidação de duplicatas.
 ALTER TABLE leads
@@ -797,25 +783,106 @@ DO $$ BEGIN
  END IF;
 END $$;
 
-CREATE OR REPLACE FUNCTION current_conversion(org uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
- SELECT EXISTS(SELECT FROM platform_conversions c JOIN platform_subscriptions s USING(psychologist_id,subscription_id)
-  JOIN platform_invoices i USING(psychologist_id,subscription_id,payment_id)
-  WHERE c.psychologist_id=org AND s.phase='linked' AND s.status='ACTIVE'
-   AND (c.reference IS NULL OR c.reference=s.reference)
-   AND (i.status IN ('RECEIVED','CONFIRMED') OR (c.reference IS NULL AND i.status='RECEIVED_IN_CASH')) AND i.cents=c.cents)
+-- A referência identifica uma tentativa. A reserva exclusiva vale para a atual.
+ALTER TABLE platform_subscriptions ADD COLUMN IF NOT EXISTS retired_at timestamptz,
+ ADD COLUMN IF NOT EXISTS ticket uuid NOT NULL DEFAULT gen_random_uuid(),
+ ADD COLUMN IF NOT EXISTS billing_zone text NOT NULL DEFAULT 'America/Sao_Paulo';
+CREATE UNIQUE INDEX IF NOT EXISTS subscription_ticket ON platform_subscriptions(ticket);
+CREATE UNIQUE INDEX IF NOT EXISTS one_current_subscription ON platform_subscriptions(psychologist_id) WHERE retired_at IS NULL;
+DO $$ BEGIN
+ IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='platform_subscriptions'::regclass AND conname='platform_subscriptions_pkey') THEN
+  ALTER TABLE platform_subscriptions DROP CONSTRAINT platform_subscriptions_pkey,
+    ADD CONSTRAINT platform_attempt_key PRIMARY KEY(reference);
+ END IF;
+ IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='platform_conversions'::regclass AND conname='platform_conversions_pkey') THEN
+  ALTER TABLE platform_conversions DROP CONSTRAINT platform_conversions_pkey,
+    ADD CONSTRAINT conversion_key PRIMARY KEY(psychologist_id,subscription_id);
+ END IF;
+END $$;
+ALTER TABLE platform_checkouts ADD COLUMN IF NOT EXISTS verified boolean NOT NULL DEFAULT false;
+UPDATE platform_checkouts SET verified=true WHERE link IS NOT NULL AND NOT verified;
+
+CREATE TABLE IF NOT EXISTS platform_stops(
+ reference text PRIMARY KEY REFERENCES platform_subscriptions(reference),
+ kind text NOT NULL CHECK(kind IN ('checkout','subscription')),
+ state text NOT NULL CHECK(state IN ('requested','review','stopped')),
+ cutoff date NOT NULL,
+ requested_at timestamptz NOT NULL,
+ requested_by uuid NOT NULL REFERENCES accounts(id),
+ verified_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS platform_audit(
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ reference text NOT NULL REFERENCES platform_subscriptions(reference),
+ actor uuid REFERENCES accounts(id), action text NOT NULL,
+ note text, payment_id text, recorded_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS platform_audit_reference ON platform_audit(reference,id);
+CREATE OR REPLACE TRIGGER preserve_audit BEFORE UPDATE OR DELETE ON platform_audit FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+
+-- Uma ocorrência por competência da assinatura mensal. A data de pagamento do
+-- cliente prevalece sobre o crédito bancário e sobre notificações de atraso.
+CREATE OR REPLACE FUNCTION late_cycles(owner_id uuid, before_day date, window_size integer)
+RETURNS integer LANGUAGE sql STABLE AS $$
+ SELECT count(*) FILTER (WHERE late)::integer FROM (
+   SELECT date_trunc('month',due::timestamp) AS cycle,
+     bool_or(status='OVERDUE' OR (status IN ('RECEIVED','RECEIVED_IN_CASH','CONFIRMED')
+       AND coalesce(paid_on>due,seen_overdue))) AS late
+   FROM platform_invoices
+   WHERE psychologist_id=owner_id AND due<before_day AND status<>'DELETED'
+   AND NOT EXISTS(SELECT FROM platform_subscriptions sub JOIN platform_stops x USING(reference)
+      WHERE sub.subscription_id=platform_invoices.subscription_id AND x.kind='subscription' AND platform_invoices.due>x.cutoff)
+   GROUP BY cycle ORDER BY cycle DESC LIMIT window_size
+ ) history
 $$;
--- Só há conversão após conciliação com pagamento. A dívida permanece independente.
+
+-- Cada período começa no dia-âncora (limitado ao último dia do mês).
+CREATE OR REPLACE FUNCTION monthly_anchor(anchor date, month_of date, months integer)
+RETURNS date LANGUAGE sql IMMUTABLE AS $$
+ SELECT least((date_trunc('month',month_of::timestamp)+make_interval(months=>months))::date+extract(day from anchor)::int-1,
+   (date_trunc('month',month_of::timestamp)+make_interval(months=>months+1))::date-1)
+$$;
+CREATE OR REPLACE VIEW platform_periods AS
+ SELECT s.reference,s.psychologist_id,i.payment_id,i.due,monthly_anchor(s.first_due,i.due,1) AS until_day
+ FROM platform_subscriptions s JOIN platform_invoices i USING(psychologist_id,subscription_id)
+ LEFT JOIN platform_orders o ON o.reference=s.reference
+ LEFT JOIN platform_conversions v ON v.psychologist_id=s.psychologist_id AND v.subscription_id=s.subscription_id
+ WHERE (i.status IN ('RECEIVED','CONFIRMED') OR (o.reference IS NULL AND i.status='RECEIVED_IN_CASH'))
+ AND i.due>=s.first_due AND i.due=monthly_anchor(s.first_due,i.due,0)
+ AND ((o.reference IS NULL AND i.cents=coalesce(v.cents,s.cents)) OR
+  (v.reference=s.reference AND i.cents=v.cents AND (i.payment_id=v.payment_id OR i.due>s.first_due)));
+
+CREATE OR REPLACE FUNCTION has_plan_access(org uuid, instant timestamptz) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT EXISTS(SELECT FROM platform_subscriptions s JOIN platform_periods p ON p.reference=s.reference
+ LEFT JOIN platform_stops x ON x.reference=s.reference
+ LEFT JOIN platform_conversions v ON v.psychologist_id=s.psychologist_id AND v.subscription_id=s.subscription_id
+ WHERE s.psychologist_id=org AND s.phase='linked' AND s.retired_at IS NULL
+ AND (x.kind='subscription' OR (s.status='ACTIVE' AND v.payment_id IS NOT NULL))
+ AND p.due<=(instant AT TIME ZONE s.billing_zone)::date
+ AND (p.until_day>(instant AT TIME ZONE s.billing_zone)::date OR
+   (x.kind IS DISTINCT FROM 'subscription' AND v.payment_id=p.payment_id AND EXISTS(
+     SELECT FROM platform_invoices f WHERE f.subscription_id=s.subscription_id
+      AND f.due=monthly_anchor(s.first_due,(instant AT TIME ZONE s.billing_zone)::date,0)
+      AND f.cents=s.cents AND f.due<=(instant AT TIME ZONE s.billing_zone)::date
+      AND (f.status='OVERDUE' OR (f.status='PENDING' AND f.due=(instant AT TIME ZONE s.billing_zone)::date))
+   ))))
+$$;
+CREATE OR REPLACE FUNCTION current_conversion(org uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT has_plan_access(org,now())
+$$;
 CREATE OR REPLACE FUNCTION trial_status(org uuid, instant timestamptz)
 RETURNS jsonb LANGUAGE sql STABLE AS $$
  SELECT jsonb_build_object('ends_at',t.ends_at,'days',t.days,'state',
- CASE WHEN current_conversion(org)
+ CASE WHEN has_plan_access(org,instant)
  THEN 'converted' WHEN instant>=t.ends_at THEN 'expired' ELSE 'active' END)
  FROM organization_trials t WHERE t.organization_id=org
 $$;
 CREATE OR REPLACE FUNCTION trial_expired(org uuid, instant timestamptz)
 RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT coalesce(trial_status(org,instant)->>'state'='expired',
-   EXISTS(SELECT FROM platform_conversions WHERE psychologist_id=org) AND NOT current_conversion(org))
+   (EXISTS(SELECT FROM platform_conversions WHERE psychologist_id=org)
+    OR EXISTS(SELECT FROM platform_stops JOIN platform_subscriptions USING(reference) WHERE psychologist_id=org AND kind='subscription'))
+   AND NOT has_plan_access(org,instant))
 $$;
 
 -- Agenda por profissional. A instalação anterior tinha exatamente um Google

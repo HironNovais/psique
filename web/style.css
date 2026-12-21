@@ -1616,3 +1616,7 @@ nav .button[aria-current] {
     width: 100%;
   }
 }
+
+.providerReference {
+  overflow-wrap: anywhere;
+}

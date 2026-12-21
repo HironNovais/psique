@@ -1,3 +1,4 @@
+import { stopping, stopRenewal, stopCheckout, finishStop, audit } from './termination.ts'
 import type { Pool, PoolClient } from 'pg'
 import {
   Refused,
@@ -21,7 +22,7 @@ const fields = `psychologist_id,phase,reference,customer_id AS customer,subscrip
    AND o.environment=platform_subscriptions.environment) AS method,
   (SELECT checkout_id FROM platform_checkouts c WHERE c.reference=platform_subscriptions.reference) AS checkout_id,
   (SELECT first_payment FROM platform_checkouts c WHERE c.reference=platform_subscriptions.reference) AS first_payment,
-  EXISTS(SELECT FROM platform_conversions cv WHERE cv.psychologist_id=platform_subscriptions.psychologist_id) AS converted`
+  EXISTS(SELECT FROM platform_conversions cv WHERE cv.psychologist_id=platform_subscriptions.psychologist_id AND cv.subscription_id=platform_subscriptions.subscription_id) AS converted`
 const invalid = () => new Error('A conciliação requer revisão.')
 
 // O estado anterior ao POST fica confirmado no banco mesmo se o processo cair.
@@ -31,7 +32,7 @@ async function createOnce(db: PoolClient, provider: Platform, owner: string, tod
     rows: [plan],
   } = await db.query<Row>(
     `UPDATE platform_subscriptions SET phase='confirming',
- retry_at=now()+interval '1 minute' WHERE psychologist_id=$1 AND environment=$2 AND phase='prepared'
+ retry_at=now()+interval '1 minute' WHERE psychologist_id=$1 AND environment=$2 AND phase='prepared' AND retired_at IS NULL
  AND first_due=$3::date
  AND EXISTS(SELECT FROM platform_orders o JOIN memberships m ON m.organization_id=o.psychologist_id AND m.account_id=o.owner_id
  JOIN organizations g ON g.id=m.organization_id JOIN accounts a ON a.id=m.account_id
@@ -49,7 +50,7 @@ async function createOnce(db: PoolClient, provider: Platform, owner: string, tod
       const url = safeCheckout(provider.mode, result.id, result.link)
       if (!url) throw invalid()
       const saved = await db.query(
-        `UPDATE platform_checkouts SET checkout_id=$2,
+        `UPDATE platform_checkouts SET checkout_id=$2,verified=true,
        link=CASE WHEN state='WAITING' THEN $3 ELSE link END,
        state=CASE WHEN state='WAITING' THEN 'ACTIVE' ELSE state END
        WHERE reference=$1 AND (checkout_id IS NULL OR checkout_id=$2)`,
@@ -62,7 +63,7 @@ async function createOnce(db: PoolClient, provider: Platform, owner: string, tod
   } catch (e) {
     if (e instanceof Refused) {
       await db.query(
-        "UPDATE platform_subscriptions SET phase='rejected',failed=true WHERE psychologist_id=$1 AND phase='confirming'",
+        "UPDATE platform_subscriptions SET phase='rejected',failed=true WHERE psychologist_id=$1 AND retired_at IS NULL AND phase='confirming'",
         [owner],
       )
     }
@@ -70,7 +71,7 @@ async function createOnce(db: PoolClient, provider: Platform, owner: string, tod
   }
   await db.query(
     `UPDATE platform_subscriptions SET subscription_id=$2,phase='linked',retry_at=now()
- WHERE psychologist_id=$1 AND phase='confirming'`,
+ WHERE psychologist_id=$1 AND retired_at IS NULL AND phase='confirming'`,
     [owner, remote],
   )
 }
@@ -83,7 +84,7 @@ export async function linkCustomer(
 ) {
   await db.query(
     `UPDATE platform_subscriptions SET customer_id=$2,phase='prepared',retry_at=now()
- WHERE psychologist_id=$1 AND phase='customer' AND reference=$3`,
+ WHERE psychologist_id=$1 AND retired_at IS NULL AND phase='customer' AND reference=$3`,
     [owner, id, reference],
   )
 }
@@ -132,8 +133,8 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
   }
   // A ausência de um registro na resposta não comprova quitação.
   await tx.query(
-    `UPDATE platform_invoices SET invoice_url=NULL WHERE psychologist_id=$1 AND NOT(payment_id=ANY($2::text[]))`,
-    [owner, [...ids]],
+    `UPDATE platform_invoices SET invoice_url=NULL WHERE psychologist_id=$1 AND subscription_id=$3 AND NOT(payment_id=ANY($2::text[]))`,
+    [owner, [...ids], row.subscription_id],
   )
   // Calcule após importar o lote inteiro. A ordem dos retornos não altera os ciclos.
   // A carência fica fixada na primeira conciliação do atraso, sem redução retroativa.
@@ -149,12 +150,14 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
   await tx.query(
     `UPDATE clinics SET billing_blocked=d.deadline IS NOT NULL,billing_grace_until=d.deadline
     FROM (SELECT min(due+grace_days) AS deadline FROM platform_invoices
-    WHERE psychologist_id=$1 AND status='OVERDUE') d WHERE psychologist_id=$1`,
+    WHERE psychologist_id=$1 AND status='OVERDUE'
+    AND NOT EXISTS(SELECT FROM platform_subscriptions sub JOIN platform_stops x USING(reference)
+       WHERE sub.subscription_id=platform_invoices.subscription_id AND x.kind='subscription' AND platform_invoices.due>x.cutoff)) d WHERE psychologist_id=$1`,
     [owner],
   )
 }
 
-const dueWork = `(s.retry_at<=clock_timestamp() OR (NOT s.failed AND EXISTS (SELECT FROM platform_events e WHERE e.psychologist_id=s.psychologist_id AND processed_at IS NULL)))`
+const dueWork = `(s.retry_at<=clock_timestamp() OR (NOT s.failed AND EXISTS (SELECT FROM platform_events e WHERE e.psychologist_id=s.psychologist_id AND e.subscription_id=s.subscription_id AND processed_at IS NULL)))`
 
 // As notificações só solicitam uma releitura. Nunca atribuem valor, URL ou estado.
 // Serializa por consultório e confirma a leitura junto com a baixa do lote de eventos.
@@ -167,30 +170,50 @@ export async function reconcile(
     new Intl.DateTimeFormat('sv-SE', {
       timeZone: process.env.CLINIC_TIMEZONE ?? 'America/Sao_Paulo',
     }).format(new Date()),
+  reference?: string,
 ) {
   const tx = await db.connect()
+  let target = reference
   let inactive = false
+  let held = false
   try {
     for (let step = 0; step < 2; step++) {
       await tx.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+      if (
+        !(
+          await tx.query(
+            'SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE' +
+              (trigger === 'timer' ? ' SKIP LOCKED' : ''),
+            [owner],
+          )
+        ).rowCount
+      ) {
+        await tx.query('ROLLBACK')
+        return false
+      }
       const {
         rows: [row],
       } = await tx.query<Row>(
         `SELECT ${fields} FROM platform_subscriptions
- WHERE psychologist_id=$1 AND environment=$2 FOR NO KEY UPDATE SKIP LOCKED`,
-        [owner, provider.mode],
+ WHERE psychologist_id=$1 AND environment=$2 AND
+ CASE WHEN $3::text IS NULL THEN retired_at IS NULL ELSE reference=$3 AND (retired_at IS NULL OR phase='linked') END FOR NO KEY UPDATE ${trigger === 'timer' ? 'SKIP LOCKED' : ''}`,
+        [owner, provider.mode, target ?? null],
       )
       if (!row || row.phase === 'rejected') {
         await tx.query('ROLLBACK')
         return false
       }
+      target = row.reference
+      await tx.query('SAVEPOINT before_remote')
+      held = true
+      const stop = await stopping(tx, target)
       // A lista do temporizador é apenas uma sugestão. Confira novamente o
       // vencimento e os eventos pendentes após obter o bloqueio da assinatura.
       if (trigger === 'timer' && step === 0) {
         const due = await tx.query(
           `SELECT 1 FROM platform_subscriptions s
-          WHERE s.psychologist_id=$1 AND s.environment=$2 AND ${dueWork}`,
-          [owner, provider.mode],
+          WHERE s.psychologist_id=$1 AND s.environment=$2 AND s.reference=$3 AND ${dueWork}`,
+          [owner, provider.mode, target],
         )
         if (!due.rowCount) {
           await tx.query('ROLLBACK')
@@ -207,12 +230,15 @@ export async function reconcile(
           if (!row.checkout_id) throw invalid()
           const payments = await provider.checkoutPayments(row.checkout_id)
           if (!payments.length) {
+            const done = stop
+              ? await stopCheckout(tx, provider, target, row.checkout_id, stop)
+              : false
             await tx.query(
-              "UPDATE platform_subscriptions SET failed=false,retry_at=now()+interval '15 minutes' WHERE psychologist_id=$1",
-              [owner],
+              "UPDATE platform_subscriptions SET failed=$2,retry_at=now()+interval '15 minutes' WHERE reference=$1",
+              [target, !!stop && !done],
             )
             await tx.query('COMMIT')
-            return false
+            return done
           }
           const item = payments[0]
           if (
@@ -233,22 +259,23 @@ export async function reconcile(
           )
         } else id = await provider.find(row)
         await tx.query(
-          `UPDATE platform_subscriptions SET subscription_id=$2,phase='linked' WHERE psychologist_id=$1`,
-          [owner, id],
+          `UPDATE platform_subscriptions SET subscription_id=$2,phase='linked' WHERE reference=$1`,
+          [target, id],
         )
         row.subscription_id = id
       }
       if (!row.subscription_id) {
         await tx.query('COMMIT')
+        held = false
         await createOnce(tx, provider, owner, today())
         continue
       }
       const id = row.subscription_id
       const pending = await tx.query(
-        `SELECT event_id FROM platform_events WHERE psychologist_id=$1 AND processed_at IS NULL`,
-        [owner],
+        `SELECT event_id FROM platform_events WHERE subscription_id=$1 AND processed_at IS NULL`,
+        [id],
       )
-      const state = await provider.get(id)
+      let state = await provider.get(id)
       if (
         state.id !== id ||
         state.customer !== row.customer ||
@@ -258,17 +285,27 @@ export async function reconcile(
         state.cycle !== 'MONTHLY'
       )
         throw invalid()
+      let stopped: { items: Invoice[]; clear: boolean } | undefined
+      if (stop?.kind === 'subscription') {
+        const result = await stopRenewal(tx, provider, target, state, stop, today)
+        state = result.state
+        stopped = result
+      }
+      if (stop?.kind === 'checkout') {
+        await finishStop(tx, target, false)
+        if (checkoutPayment) await audit(tx, target, 'checkout_linked')
+      }
       // Uma inativação verificada continua valendo mesmo se o extrato falhar.
       // Preserve parcelas e dívidas locais até a próxima leitura completa.
       if (state.deleted || state.status !== 'ACTIVE') {
-        await tx.query('UPDATE platform_subscriptions SET status=$2 WHERE psychologist_id=$1', [
-          owner,
+        await tx.query('UPDATE platform_subscriptions SET status=$2 WHERE reference=$1', [
+          target,
           state.deleted ? 'DELETED' : state.status,
         ])
         await tx.query('SAVEPOINT before_statement')
         inactive = true
       }
-      const items = await provider.invoices(id)
+      const items = stopped?.items ?? (await provider.invoices(id))
       if (
         card &&
         !items.some((i) => i.id === row.first_payment && i.checkoutSession === row.checkout_id)
@@ -282,6 +319,12 @@ export async function reconcile(
             i.status === checkoutPayment!.status &&
             !!i.deleted === !!checkoutPayment!.deleted,
         )
+      )
+        throw invalid()
+      // Nenhum pagamento de outro checkout pode justificar um período.
+      if (
+        row.method &&
+        items.some((i) => i.checkoutSession && i.checkoutSession !== row.checkout_id)
       )
         throw invalid()
       const initial = items.filter(
@@ -303,7 +346,12 @@ export async function reconcile(
           'INSERT INTO platform_initial_invoices(reference,payment_id) VALUES($1,$2) ON CONFLICT(reference) DO NOTHING',
           [row.reference, initial[0].id],
         )
-      if (row.method && !row.converted && state.status === 'ACTIVE' && !state.deleted) {
+      if (
+        row.method &&
+        !row.converted &&
+        !state.deleted &&
+        (state.status === 'ACTIVE' || (stopped && stop && row.due <= stop.cutoff))
+      ) {
         const paid = initial[0]
         if (
           initial.length === 1 &&
@@ -318,31 +366,50 @@ export async function reconcile(
             `INSERT INTO platform_conversions(psychologist_id,reference,subscription_id,payment_id,cents)
             SELECT psychologist_id,reference,$3,$4,cents FROM platform_orders
             WHERE psychologist_id=$1 AND reference=$2 AND cents=$5 AND due=$6 AND environment=$7 AND method=$8
-            ON CONFLICT(psychologist_id) DO NOTHING`,
+            ON CONFLICT(psychologist_id,subscription_id) DO NOTHING`,
             [owner, row.reference, id, paid.id, paid.value, row.due, provider.mode, row.method],
           )
         }
       }
+      if (stopped) await finishStop(tx, target, stopped.clear)
       await tx.query(
         `UPDATE platform_subscriptions SET cents=$2,status=$3,next_due=$4,synced_at=now(),
- failed=false,retry_at=now()+interval '15 minutes' WHERE psychologist_id=$1`,
-        [owner, state.value, state.deleted ? 'DELETED' : state.status, state.nextDueDate ?? null],
+ failed=$5,retry_at=now()+interval '15 minutes' WHERE reference=$1`,
+        [
+          target,
+          state.value,
+          state.deleted ? 'DELETED' : state.status,
+          state.nextDueDate ?? null,
+          stopped?.clear === false,
+        ],
       )
       await tx.query(
         `UPDATE platform_events SET processed_at=now() WHERE psychologist_id=$1 AND event_id=ANY($2::text[])`,
         [owner, pending.rows.map((r) => r.event_id)],
       )
       await tx.query('COMMIT')
-      return true
+      return stop?.kind !== 'checkout' && stopped?.clear !== false
     }
     return false
   } catch {
-    await tx.query(inactive ? 'ROLLBACK TO SAVEPOINT before_statement' : 'ROLLBACK')
     await tx.query(
-      `UPDATE platform_subscriptions SET failed=true,retry_at=now()+interval '2 minutes' WHERE psychologist_id=$1 AND environment=$2`,
-      [owner, provider.mode],
+      inactive
+        ? 'ROLLBACK TO SAVEPOINT before_statement'
+        : held
+          ? 'ROLLBACK TO SAVEPOINT before_remote'
+          : 'ROLLBACK',
     )
-    if (inactive) await tx.query('COMMIT')
+    if (!held) await tx.query('BEGIN')
+    try {
+      const failure = await tx.query(
+        `UPDATE platform_subscriptions SET failed=true,retry_at=now()+interval '2 minutes' WHERE psychologist_id=$1 AND environment=$2 AND reference=$3 RETURNING reference`,
+        [owner, provider.mode, target],
+      )
+      if (failure.rowCount && target) await finishStop(tx, target, false)
+      await tx.query('COMMIT')
+    } catch {
+      await tx.query('ROLLBACK')
+    }
     return false
   } finally {
     tx.release()
@@ -351,12 +418,13 @@ export async function reconcile(
 
 export async function syncBilling(db: Pool, provider: Platform) {
   const rows = await db.query(
-    `SELECT psychologist_id FROM platform_subscriptions s WHERE environment=$1 AND phase<>'rejected'
+    `SELECT psychologist_id,reference FROM platform_subscriptions s WHERE environment=$1 AND phase<>'rejected' AND (retired_at IS NULL OR phase='linked')
  AND ${dueWork}
  ORDER BY retry_at LIMIT 5`,
     [provider.mode],
   )
-  for (const row of rows.rows) await reconcile(db, provider, row.psychologist_id, 'timer')
+  for (const row of rows.rows)
+    await reconcile(db, provider, row.psychologist_id, 'timer', undefined, row.reference)
 }
 
 export function startBilling(db: Pool, provider: Platform) {

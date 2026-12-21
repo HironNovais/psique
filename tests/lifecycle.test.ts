@@ -1,0 +1,386 @@
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import type { Membership } from '../contracts.ts'
+import { fixture, seedOffice, seedSession } from './fixture.ts'
+import { fakePlatform } from './platform-fake.ts'
+import { asaas, Refused } from '../server/asaas.ts'
+import { initialize } from '../server/db.ts'
+import { tokenHash } from '../server/auth.ts'
+import { syncBilling } from '../server/billing.ts'
+
+async function setup(t: TestContext) {
+  let now = '2032-01-31T12:00Z'
+  const fake = fakePlatform(),
+    p = fake.provider
+  const { app, admin, db } = await fixture(t, false, () => new Date(now), null, p)
+  const a = await seedOffice(db, 'a@example.test', '22/1111')
+  const b = await seedOffice(db, 'b@example.test', '22/2222')
+  await seedSession(db, 'a', a.id)
+  await seedSession(db, 'b', b.id)
+  const send = (
+    url: string,
+    payload?: object,
+    user = 'a',
+    method: 'GET' | 'PUT' | 'POST' = payload ? 'POST' : 'GET',
+  ) =>
+    app.inject({
+      url: '/api/' + url,
+      method,
+      headers: { 'x-psique': '1' },
+      payload,
+      cookies: { psique: user },
+    })
+  const root = (await send('login', admin, '')).cookies[0].value
+  assert.equal(
+    (await send('admin/price', { version: 0, amount: '92', reason: 'Teste mensal' }, root, 'PUT'))
+      .statusCode,
+    200,
+  )
+  const info = async (user = 'a'): Promise<Membership> =>
+    (await send('subscription', undefined, user)).json().accounts[0]
+  const buy = (method = 'PIX', previous?: string, user = 'a') =>
+    send(
+      'subscription/order',
+      {
+        method,
+        document: '12345678909',
+        due: now.slice(0, 10),
+        version: 1,
+        cents: 9200,
+        consent: 'monthly-v1',
+        previous,
+      },
+      user,
+    )
+  const sync = async () => (await send('subscription/sync', {})).json().confirmed
+  const stop = (m: Membership, user = 'a') =>
+    send(
+      'subscription/cancel',
+      {
+        ticket: m.ticket,
+        kind: m.cancellable,
+        until: m.paid_until,
+        balance: m.balance,
+        cutoff: now.slice(0, 10),
+        consent: 'stop-v1',
+      },
+      user,
+    )
+  const review = (ticket: string, decision = 'recheck', user = root) =>
+    send(
+      'admin/subscriptions/' + a.psychologist_id + '/review',
+      { ticket, reason: 'Conferido em teste', decision },
+      user,
+    )
+  const event = (id: string, event: string, data: object) =>
+    app.inject({
+      method: 'POST',
+      url: '/api/webhooks/asaas/platform',
+      headers: { 'asaas-access-token': p.webhook },
+      payload: { id, event, ...data },
+    })
+  return {
+    app,
+    db,
+    fake,
+    p,
+    a,
+    root,
+    send,
+    review,
+    buy,
+    stop,
+    sync,
+    info,
+    event,
+    at: (s: string) => {
+      now = s
+    },
+  }
+}
+test('Encerramento concorrente, fim de mês, dívida, portal e recontratação em outra modalidade', async (t) => {
+  const { app, db, fake, p, a, info, send, buy, stop, sync, event, at } = await setup(t)
+  assert.equal((await buy()).statusCode, 201)
+  const bills = fake.invoices.get('sub_test1')!
+  bills[0].status = 'RECEIVED'
+  bills.push(
+    { ...bills[0], id: 'pay_feb', dueDate: '2032-02-29', status: 'OVERDUE' },
+    { ...bills[0], id: 'pay_mar', dueDate: '2032-03-31', status: 'CONFIRMED' },
+    { ...bills[0], id: 'pay_apr', dueDate: '2032-04-30', status: 'PENDING' },
+  )
+  at('2032-04-02T12:00Z')
+  assert.ok(await sync())
+  const current = await info()
+  assert.equal(current.paid_until, '2032-04-30')
+  assert.equal(current.balance, 9200)
+  assert.equal((await stop(current, 'b')).statusCode, 409)
+  assert.equal((await stop({ ...current, balance: 0 })).statusCode, 409)
+  const calls: string[] = []
+  const deactivate = p.deactivate,
+    remove = p.removePayment
+  p.deactivate = async (id) => {
+    calls.push(id)
+    await deactivate(id)
+    throw Error('Timeout')
+  }
+  p.removePayment = async (id) => {
+    calls.push(id)
+    await remove(id)
+    throw Error('Timeout')
+  }
+  const responses = await Promise.all([stop(current), stop(current)])
+  for (const r of responses) assert.ok([200, 202].includes(r.statusCode), r.body)
+  assert.deepEqual(calls, ['sub_test1', 'pay_apr'])
+  const account = await info()
+  assert.equal(account.stopping, 'stopped')
+  assert.equal(account.invoices[0].state, 'removed')
+  assert.equal((await send('subscription/invoices/' + current.invoices[0].id)).statusCode, 404)
+  assert.equal((await send('subscription/invoices/' + current.invoices[2].id)).statusCode, 302)
+  assert.equal(account.billing_blocked, true)
+  assert.equal(account.renewable, false)
+  assert.equal((await buy('PIX', account.ticket!)).statusCode, 409)
+  bills[1].status = 'RECEIVED'
+  await Promise.all(
+    [1, 2].map(() =>
+      event('duplicate', 'PAYMENT_OVERDUE', { payment: { ...bills[1], status: 'OVERDUE' } }),
+    ),
+  )
+  await syncBilling(db, p)
+  assert.equal((await info()).billing_blocked, false)
+  assert.equal((await info()).status, 'INACTIVE')
+  assert.equal((await db.query('select from platform_events')).rowCount, 1)
+  assert.equal((await db.query("select from platform_audit where action='stop-v1'")).rowCount, 1)
+  at('2032-04-30T02:59:59.999Z')
+  assert.equal((await info()).billing_blocked, false)
+  at('2032-04-30T03:00:00Z')
+  assert.equal((await info()).billing_blocked, true)
+  assert.equal((await info()).renewable, true)
+  await db.query(
+    `WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
+ VALUES($1,'Teste','p@example.test','Semanal','hash') RETURNING id)
+ INSERT INTO patient_sessions SELECT $2,$1,id,0,0,now()+interval '1 hour' FROM p`,
+    [a.psychologist_id, tokenHash('patient')],
+  )
+  assert.equal(
+    (await app.inject({ url: '/api/portal/me', cookies: { psique_patient: 'patient' } }))
+      .statusCode,
+    200,
+  )
+  assert.equal((await buy()).statusCode, 409)
+  const attempts = await Promise.all([
+    buy('BOLETO', current.ticket!),
+    buy('BOLETO', current.ticket!),
+  ])
+  assert.deepEqual(attempts.map((r) => r.statusCode).sort(), [201, 409], attempts[0].body)
+  assert.equal((await stop(current)).statusCode, 409)
+  const next = await info()
+  assert.equal(next.invoices.filter((i) => i.previous).length, 4)
+  assert.equal(next.method, 'BOLETO')
+  assert.equal(next.billing_blocked, true)
+  fake.invoices.get('sub_test2')![0].status = 'RECEIVED'
+  await sync()
+  assert.equal((await info()).billing_blocked, false)
+  await initialize(db)
+  await initialize(db)
+  assert.equal((await db.query('select from platform_conversions')).rowCount, 2)
+  assert.equal((await db.query('select from platform_subscriptions')).rowCount, 2)
+  assert.equal((await info()).invoices.length, 5)
+  assert.equal((await info('b')).invoices.length, 0)
+})
+test('Retirada recusada, consulta canônica e pagamento simultâneo sem reembolso', async (t) => {
+  const { fake, p, info, buy, stop, sync, review, send } = await setup(t)
+  await buy()
+  const list = fake.invoices.get('sub_test1')!
+  list[0].status = 'RECEIVED'
+  list.push({ ...list[0], id: 'pay_future', dueDate: '2032-02-29', status: 'PENDING' })
+  await sync()
+  const account = await info()
+  let removes = 0
+  p.removePayment = async () => {
+    removes++
+    throw new Refused()
+  }
+  assert.equal((await stop(account)).statusCode, 202)
+  assert.equal((await info()).stopping, 'review')
+  assert.equal((await info()).renewable, false)
+  assert.equal((await send('subscription/invoices/' + account.invoices[0].id)).statusCode, 404)
+  const read = p.payment
+  p.payment = async (id) => ({ ...(await read(id)), customer: 'cus_wrong' })
+  assert.equal(await sync(), false)
+  assert.equal(removes, 1)
+  p.payment = async (id) => {
+    list[1].status = 'CONFIRMED'
+    return read(id)
+  }
+  assert.equal((await review(account.ticket!, 'recheck', 'b')).statusCode, 403)
+  assert.equal((await review(account.ticket!)).json().confirmed, true)
+  assert.equal(removes, 1)
+  assert.equal((await info()).stopping, 'stopped')
+  assert.equal((await info()).paid_until, '2032-03-31')
+  assert.equal((await info()).review, null)
+})
+test('Estorno da primeira parcela e recuperação apenas pelo ciclo válido e vigente', async (t) => {
+  const { fake, buy, info, sync, at } = await setup(t)
+  await buy()
+  const bills = fake.invoices.get('sub_test1')!
+  bills[0].status = 'RECEIVED'
+  await sync()
+  bills[0].status = 'REFUNDED'
+  bills.push({ ...bills[0], id: 'pay_2', status: 'RECEIVED', dueDate: '2032-02-28' })
+  at('2032-02-29T14:00Z')
+  await sync()
+  assert.equal((await info()).billing_blocked, true)
+  bills.push({ ...bills[1], id: 'pay_3', dueDate: '2032-02-29', value: 400 })
+  await sync()
+  assert.equal((await info()).billing_blocked, true)
+  bills[2].status = 'REFUNDED'
+  bills.push({ ...bills[1], id: 'pay_4', dueDate: '2032-02-29' })
+  await sync()
+  assert.equal((await info()).billing_blocked, false)
+  at('2032-03-31T03:00Z')
+  assert.equal((await info()).billing_blocked, true)
+})
+test('Checkout sem baixa, timeout, evento terminal e revisão auditada antes de novo aceite', async (t) => {
+  const { db, p, buy, info, at, event, review, stop, send } = await setup(t)
+  await buy('CREDIT_CARD')
+  const account = await info(),
+    id = account.checkout!
+  at('2032-01-31T14:00Z')
+  assert.equal((await buy('PIX', account.ticket!)).statusCode, 409)
+  p.cancelCheckout = async () => {
+    throw Error('Timeout')
+  }
+  assert.equal((await stop(account)).statusCode, 202)
+  assert.equal((await review(account.ticket!, 'verified_terminal')).statusCode, 409)
+  await event('evt_exp', 'CHECKOUT_EXPIRED', { checkout: { id } })
+  assert.equal((await buy('PIX', account.ticket!)).statusCode, 409)
+  const read = p.checkoutPayments
+  p.checkoutPayments = async () => [{ id: 'pay_x' } as never]
+  assert.equal((await review(account.ticket!, 'verified_terminal')).statusCode, 409)
+  p.checkoutPayments = read
+  assert.equal((await review(account.ticket!, 'verified_terminal')).json().confirmed, true)
+  assert.equal((await send('subscription/checkout/' + id)).statusCode, 404)
+  assert.equal((await buy('PIX', account.ticket!)).statusCode, 201)
+  assert.equal(
+    (await db.query("SELECT FROM platform_audit WHERE action='verified_terminal'")).rowCount,
+    1,
+  )
+  assert.equal((await db.query('SELECT FROM platform_orders')).rowCount, 2)
+})
+test('Recusa definitiva e cancelamento de checkout pelo titular preservam tentativas', async (t) => {
+  const { db, p, buy, info, stop, send } = await setup(t)
+  p.subscribe = async () => {
+    throw new Refused()
+  }
+  await buy()
+  const refused = await info()
+  assert.ok(refused.renewable)
+  assert.equal((await buy('CREDIT_CARD', refused.ticket!)).statusCode, 202)
+  const account = await info()
+  assert.equal((await stop(account)).statusCode, 200)
+  assert.equal((await send('subscription/checkout/' + account.checkout)).statusCode, 404)
+  assert.ok((await info()).renewable)
+  assert.equal((await db.query('select from platform_subscriptions')).rowCount, 2)
+})
+test('Transporte local inativa apenas a assinatura e exclui somente a cobrança indicada', async () => {
+  const id = randomUUID(),
+    calls: string[] = []
+  const sub = { id: 'sub_1', customer: 'cus_1', cycle: 'MONTHLY', value: 92, status: 'INACTIVE' }
+  const payment = {
+    id: 'pay_1',
+    subscription: sub.id,
+    customer: sub.customer,
+    status: 'PENDING',
+    dueDate: '2032-02-29',
+    value: 92,
+  }
+  const responses = [
+    sub,
+    payment,
+    { id: payment.id, deleted: true },
+    { id, status: 'CANCELED', externalReference: 'order' },
+  ]
+  const provider = asaas('sandbox', 'fake', 'local', async (url, init) => {
+    calls.push(init!.method + ' ' + String(url).split('/v3/')[1])
+    if (init!.method === 'PUT')
+      assert.deepEqual(JSON.parse(String(init!.body)), { status: 'INACTIVE' })
+    return Response.json(responses.shift())
+  })
+  await provider.deactivate(sub.id)
+  assert.equal((await provider.payment(payment.id)).value, 9200)
+  await provider.removePayment(payment.id)
+  assert.equal(await provider.cancelCheckout(id, 'order'), 'CANCELED')
+  assert.deepEqual(calls, [
+    'PUT subscriptions/sub_1',
+    'GET payments/pay_1',
+    'DELETE payments/pay_1',
+    'POST checkouts/' + id + '/cancel',
+  ])
+})
+
+test('Assinatura legada conserva pagamento simultâneo e permite primeira recontratação', async (t) => {
+  const { p, db, a, info, sync, stop, at, fake, buy, send } = await setup(t)
+  const ref = 'legacy-subscription'
+  const customer = await p.customer(ref, 'Teste', '12345678909')
+  const id = await p.subscribe({ reference: ref, customer, cents: 9200, due: '2032-01-31' })
+  await db.query(
+    "INSERT INTO platform_subscriptions(psychologist_id,reference,environment,customer_id,subscription_id,cents,first_due,phase,status) VALUES ($1,$2,'sandbox',$3,$4,9200,'2032-01-31','linked','ACTIVE')",
+    [a.psychologist_id, ref, customer, id],
+  )
+  const list = fake.invoices.get(id)!
+  list.push({ ...list[0], id: 'pay_feb', dueDate: '2032-02-29', status: 'PENDING' })
+  await sync()
+  const original = await info()
+  list[0].status = 'RECEIVED'
+  assert.equal((await stop(original)).statusCode, 200)
+  assert.equal((await info()).paid_until, '2032-02-29')
+  assert.equal((await info()).billing_blocked, false)
+  at('2032-02-29T03:00Z')
+  assert.equal((await info()).billing_blocked, true)
+  list[1].deleted = false
+  assert.equal((await buy('PIX', original.ticket!)).statusCode, 409)
+  list[1].deleted = true
+  assert.equal((await buy('PIX', original.ticket!)).statusCode, 201)
+  assert.equal((await info()).invoices.length, 3)
+  assert.equal((await send('subscription/invoices/' + original.invoices[0].id)).statusCode, 404)
+})
+test('Pagamentos recebidos entre o aceite e a conciliação não são cancelados com o checkout', async (t) => {
+  const { fake, buy, info, stop, at } = await setup(t)
+  await buy('CREDIT_CARD')
+  const before = await info()
+  const bill = await fake.complete(before.checkout!)
+  bill.status = 'CONFIRMED'
+  assert.equal((await stop(before)).statusCode, 202)
+  const linked = await info()
+  assert.equal(linked.status, 'ACTIVE')
+  assert.equal(linked.cancellable, 'subscription')
+  assert.equal(linked.renewable, false)
+  assert.equal(linked.converted, true)
+  assert.equal((await stop(linked)).statusCode, 200)
+  assert.equal((await info()).converted, true)
+  at('2032-02-29T03:00Z')
+  assert.equal((await info()).billing_blocked, true)
+})
+test('A primeira baixa concorrente preserva só o seu período e a carência exige ciclo conciliado', async (t) => {
+  const { fake, buy, info, stop, sync, at } = await setup(t)
+  await buy()
+  const list = fake.invoices.get('sub_test1')!
+  const pending = await info()
+  list[0].status = 'RECEIVED'
+  assert.equal((await stop(pending)).statusCode, 200)
+  assert.equal((await info()).converted, true)
+  at('2032-02-29T03:00Z')
+  assert.equal((await info()).converted, false)
+  await buy('PIX', pending.ticket!)
+  const next = fake.invoices.get('sub_test2')!
+  next[0].status = 'RECEIVED'
+  await sync()
+  at('2032-03-30T11:00Z')
+  assert.equal((await info()).billing_blocked, true)
+  next.push({ ...next[0], id: 'pay_next', dueDate: '2032-03-29', status: 'OVERDUE' })
+  await sync()
+  assert.equal((await info()).billing_blocked, false)
+  at('2032-04-06T03:00Z')
+  assert.equal((await info()).billing_blocked, true)
+})

@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { type Profile, type Membership } from '../contracts.ts'
 import { customerId, paymentId, subscriptionId, safeInvoice, type Platform } from './asaas.ts'
 import { tokenHash } from './auth.ts'
+import { lifecycleRoutes, stopJoin, renewable, paidUntil, balance } from './lifecycle.ts'
 import { enrollmentRoutes, checkoutEvent, price } from './enrollment.ts'
 import { reconcile } from './billing.ts'
 
@@ -161,7 +162,8 @@ export async function billingRoutes(
       .code(409)
       .send({ message: 'A contratação deve ser confirmada pelo titular em Minha Assinatura.' })
   })
-  enrollmentRoutes(app, db, provider, authorize, clock, today)
+  enrollmentRoutes(app, db, provider, authorize, clock, today, zone)
+  lifecycleRoutes(app, db, provider, authorize, clock, today)
   app.post('/api/admin/subscriptions/:id/sync', limits, async (req, reply) => {
     if (!(await authorize(req, reply, 'admin'))) return
     if (!provider) return unavailable(reply)
@@ -178,21 +180,33 @@ export async function billingRoutes(
     const { rows } = await db.query<Membership>(
       `SELECT a.psychologist_id,a.name,a.crp,a.plan,a.active,
  billing_restricted(a.billing_blocked,a.billing_grace_until,$4,trial_expired(a.psychologist_id,$5)) AS billing_blocked,trial_status(a.psychologist_id,$5) AS trial,a.billing_grace_until::text AS grace_until,
- o.method, current_conversion(a.psychologist_id) AS converted,
+ o.method, has_plan_access(a.psychologist_id,$5) AS converted,
+ s.ticket,coalesce(${renewable},false) AS renewable,
+ ${paidUntil}::text AS paid_until, ${balance}::float8 AS balance,
+ x.cutoff::text AS cutoff,x.state AS stopping,x.kind AS stop_kind,
+ CASE WHEN s.environment=$3 AND s.phase='linked' AND (x.reference IS NULL OR x.kind='checkout') THEN 'subscription'
+ WHEN s.environment=$3 AND s.phase='confirming' AND x.reference IS NULL AND c.checkout_id IS NOT NULL AND c.state<>'PAID' THEN 'checkout' END AS cancellable,
+ CASE WHEN $1 AND s.environment=$3 THEN c.checkout_id END AS review_checkout,
+  CASE WHEN $1 AND s.environment=$3 THEN s.reference END AS review_reference,
+ CASE WHEN $1 THEN (SELECT json_build_object('action',h.action,'note',h.note,'date',h.recorded_at) FROM platform_audit h WHERE h.reference=s.reference AND h.actor IS NOT NULL AND h.action IN ('recheck','verified_terminal') ORDER BY h.id DESC LIMIT 1) END AS review,
  CASE WHEN s.phase='confirming' AND c.state='ACTIVE' AND c.expires_at<=$5 THEN 'EXPIRED' ELSE c.state END AS checkout_state,
- CASE WHEN NOT $1 AND $6 AND s.environment=$3 AND s.phase='confirming' AND c.state='ACTIVE' AND c.expires_at>$5 AND c.link IS NOT NULL THEN c.checkout_id END AS checkout,
+ CASE WHEN NOT $1 AND $6 AND x.reference IS NULL AND s.environment=$3 AND s.phase='confirming' AND c.state='ACTIVE' AND c.expires_at>$5 AND c.link IS NOT NULL THEN c.checkout_id END AS checkout,
  c.expires_at AS checkout_expires,
  s.first_due::text AS anchor, hist.late_count,hist.late_count>=policy.threshold AS recurring,
  s.phase,s.status,s.cents,coalesce(s.next_due,CASE WHEN s.status IS NULL THEN s.first_due END)::text AS next_due,
  coalesce(s.failed,false) AS failed,s.synced_at,
  ARRAY(SELECT json_build_object('id',i.id,'cents',i.cents,'due',i.due::text,
- 'state',CASE WHEN i.status IN ${settled} THEN 'paid' WHEN i.status='OVERDUE' THEN 'late'
+ 'previous',past.retired_at IS NOT NULL,'state',CASE WHEN i.status='DELETED' THEN 'removed'
+ WHEN px.kind='subscription' AND i.due>px.cutoff AND i.status IN ${payable} THEN 'review' WHEN i.status IN ${settled} THEN 'paid' WHEN i.status='OVERDUE' THEN 'late'
  WHEN i.status='PENDING' THEN 'open' ELSE 'other' END,
- 'payable',o.method IS DISTINCT FROM 'CREDIT_CARD' AND i.invoice_url IS NOT NULL AND i.status IN ${payable} AND coalesce(s.environment=$3,false))
- FROM platform_invoices i WHERE i.psychologist_id=a.psychologist_id AND i.subscription_id=s.subscription_id ORDER BY i.due DESC,i.id) AS invoices
- FROM office_directory a LEFT JOIN platform_subscriptions s USING(psychologist_id)
+ 'payable',po.method IS DISTINCT FROM 'CREDIT_CARD' AND i.invoice_url IS NOT NULL AND i.status IN ${payable} AND coalesce(past.environment=$3,false)
+ AND (px.kind IS DISTINCT FROM 'subscription' OR i.due<=px.cutoff))
+ FROM platform_invoices i JOIN platform_subscriptions past USING(psychologist_id,subscription_id)
+ LEFT JOIN platform_orders po ON po.reference=past.reference LEFT JOIN platform_stops px ON px.reference=past.reference
+ WHERE i.psychologist_id=a.psychologist_id ORDER BY i.due DESC,i.id) AS invoices
+ FROM office_directory a LEFT JOIN platform_subscriptions s ON s.psychologist_id=a.psychologist_id AND s.retired_at IS NULL
  LEFT JOIN platform_orders o ON o.reference=s.reference AND o.psychologist_id=a.psychologist_id
- LEFT JOIN platform_checkouts c ON c.reference=o.reference
+ ${stopJoin}
  CROSS JOIN (SELECT threshold,cycles FROM billing_policies WHERE starts_on<=$4 ORDER BY version DESC LIMIT 1) policy
  CROSS JOIN LATERAL (SELECT late_cycles(a.psychologist_id,$4::date,policy.cycles) AS late_count) hist
  WHERE ($1::boolean OR a.psychologist_id=$2) ORDER BY a.name,a.crp`,
@@ -202,7 +216,11 @@ export async function billingRoutes(
       ? rows.reduce(
           (sum, row) =>
             sum +
-            (row.status === 'ACTIVE' && (!row.method || row.converted) ? (row.cents ?? 0) : 0),
+            (row.status === 'ACTIVE' &&
+            row.stop_kind !== 'subscription' &&
+            (!row.method || row.converted)
+              ? (row.cents ?? 0)
+              : 0),
           0,
         )
       : undefined
@@ -241,7 +259,8 @@ export async function billingRoutes(
     } = await db.query(
       `SELECT invoice_url FROM platform_invoices i
  JOIN platform_subscriptions s USING(psychologist_id,subscription_id)
- WHERE i.psychologist_id=$1 AND i.id=$2 AND NOT EXISTS(SELECT FROM platform_orders o WHERE o.reference=s.reference AND o.method='CREDIT_CARD') AND i.status IN ${payable} AND s.environment=$3`,
+ LEFT JOIN platform_stops x ON x.reference=s.reference
+ WHERE (x.kind IS DISTINCT FROM 'subscription' OR i.due<=x.cutoff) AND i.psychologist_id=$1 AND i.id=$2 AND NOT EXISTS(SELECT FROM platform_orders o WHERE o.reference=s.reference AND o.method='CREDIT_CARD') AND i.status IN ${payable} AND s.environment=$3`,
       [user.organization_id, id, provider.mode],
     )
     const url = safeInvoice(provider.mode, row?.invoice_url)

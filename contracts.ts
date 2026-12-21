@@ -320,7 +320,8 @@ export type Bill = {
   id: string
   cents: number
   due: string
-  state: 'paid' | 'open' | 'late' | 'other'
+  previous: boolean
+  state: 'paid' | 'open' | 'late' | 'other' | 'removed' | 'review'
   payable: boolean
 }
 export type BillingPolicy = {
@@ -333,6 +334,17 @@ export type BillingPolicy = {
 }
 export type Price = { version: number; cents: number }
 export type Membership = {
+  ticket: string | null
+  cancellable: 'subscription' | 'checkout' | null
+  renewable: boolean
+  paid_until: string | null
+  cutoff: string | null
+  balance: number
+  stopping: 'requested' | 'stopped' | 'review' | null
+  stop_kind: 'subscription' | 'checkout' | null
+  review_reference: string | null
+  review_checkout: string | null
+  review: { action: string; note: string; date: string } | null
   method: 'PIX' | 'BOLETO' | 'CREDIT_CARD' | null
   converted: boolean
   checkout: string | null

@@ -6,6 +6,7 @@ import { subscriptionOrder, type Profile } from '../contracts.ts'
 import { tokenHash } from './auth.ts'
 import { ownerWrite, transaction } from './owner-access.ts'
 import { Refused, safeCheckout, customerId, type Platform } from './asaas.ts'
+import { retire } from './lifecycle.ts'
 import { linkCustomer, reconcile } from './billing.ts'
 
 const change = z.strictObject({
@@ -20,6 +21,7 @@ const confirm = z.strictObject({
   method: z.enum(['PIX', 'BOLETO', 'CREDIT_CARD']),
   document: subscriptionOrder.shape.document,
   consent: z.literal('monthly-v1'),
+  previous: z.uuid().optional(),
 })
 const empty = z.strictObject({})
 const limits = { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }
@@ -42,6 +44,7 @@ export function enrollmentRoutes(
   ) => Promise<Profile | undefined>,
   clock: () => Date,
   today: () => string,
+  zone: string,
 ) {
   app.put('/api/admin/price', limits, async (req, reply) => {
     if (!(await authorize(req, reply, 'admin'))) return
@@ -77,6 +80,11 @@ export function enrollmentRoutes(
       return reply.code(503).send({ message: 'Meio de pagamento indisponível.' })
     const reference = 'psique-a-' + randomUUID()
     const reserved = await ownerWrite(db, org, req, async (tx, actor) => {
+      const current = await tx.query(
+        'SELECT ticket FROM platform_subscriptions WHERE psychologist_id=$1 AND retired_at IS NULL',
+        [org],
+      )
+      if (current.rows[0]?.ticket !== data.previous) return false
       await tx.query('LOCK TABLE platform_prices IN SHARE MODE')
       const now = clock()
       if (data.due !== today()) return false
@@ -93,11 +101,13 @@ export function enrollmentRoutes(
         ).rowCount
       )
         return false
+      if (!(await retire(tx, org, provider, data.due, data.previous, actor.id))) return false
+      if (today() !== data.due)
+        throw Object.assign(new Error('Proposta vencida'), { statusCode: 409 })
       const result = await tx.query(
-        `INSERT INTO platform_subscriptions(psychologist_id,environment,reference,cents,first_due,phase,retry_at)
-       VALUES($1,$2,$3,$4,$5,'customer',now()+interval '1 minute')
-       ON CONFLICT(psychologist_id) DO NOTHING RETURNING reference`,
-        [org, provider.mode, reference, offer.cents, data.due],
+        `INSERT INTO platform_subscriptions(psychologist_id,environment,reference,cents,first_due,phase,retry_at,billing_zone)
+       VALUES($1,$2,$3,$4,$5,'customer',now()+interval '1 minute',$6) RETURNING reference`,
+        [org, provider.mode, reference, offer.cents, data.due, zone],
       )
       if (!result.rowCount) return false
       await tx.query(
@@ -138,7 +148,7 @@ export function enrollmentRoutes(
     } catch (e) {
       if (e instanceof Refused) {
         await db.query(
-          "DELETE FROM platform_subscriptions WHERE reference=$1 AND phase='customer'",
+          "UPDATE platform_subscriptions SET retired_at=now(),failed=true WHERE reference=$1 AND phase='customer'",
           [reference],
         )
         return reply
@@ -160,6 +170,12 @@ export function enrollmentRoutes(
     empty.parse(req.query)
     empty.parse(req.body)
     if (!provider) return reply.code(503).send({ message: 'Integração indisponível.' })
+    const past = await db.query(
+      "SELECT reference FROM platform_subscriptions WHERE psychologist_id=$1 AND retired_at IS NOT NULL AND environment=$2 AND phase='linked' AND EXISTS(SELECT FROM platform_invoices i WHERE i.subscription_id=platform_subscriptions.subscription_id AND i.status IN ('PENDING','OVERDUE'))",
+      [user.organization_id, provider.mode],
+    )
+    for (const p of past.rows)
+      await reconcile(db, provider, user.organization_id, 'manual', today, p.reference)
     return { confirmed: await reconcile(db, provider, user.organization_id, 'manual', today) }
   })
   app.get('/api/subscription/checkout/:id', async (req, reply) => {
@@ -171,7 +187,7 @@ export function enrollmentRoutes(
       rows: [row],
     } = await db.query(
       `SELECT c.link FROM platform_checkouts c JOIN platform_subscriptions s USING(reference)
-    WHERE s.psychologist_id=$1 AND s.environment=$2 AND s.phase='confirming' AND c.checkout_id=$3 AND c.state='ACTIVE' AND c.expires_at>$4`,
+    WHERE s.psychologist_id=$1 AND s.environment=$2 AND s.retired_at IS NULL AND NOT EXISTS(SELECT FROM platform_stops x WHERE x.reference=s.reference) AND s.phase='confirming' AND c.checkout_id=$3 AND c.state='ACTIVE' AND c.expires_at>$4`,
       [user.organization_id, provider?.mode ?? null, id, clock()],
     )
     const link = provider?.checkout && safeCheckout(provider.mode, id, row?.link)
