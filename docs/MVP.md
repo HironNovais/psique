@@ -2,6 +2,8 @@
 
 [PDF original](MVP.pdf) · Escopo de produto e execução. O PDF é a base histórica; as [decisões aprovadas de 21/12/2026](context/OWNER_SETUP.md) complementam e prevalecem quando divergirem. A retomada integral está autorizada para implementação local e testes. Nenhuma caixa abaixo foi homologada. As caixas registram o andamento conforme o [critério de aceite](ACEITE.md).
 
+**Limite de escopo:** o [planejamento Caminos ERP](expansao/CAMINOS_ERP.md) está bloqueado até conclusão confirmada do MVP e liberação expressa do proprietário. Não iniciar nenhuma tarefa ERP nem criar branch de expansão agora. As seis frentes, os 21 itens, todas as ampliações aprovadas e os estados de homologação abaixo permanecem intactos.
+
 Guia de implementação para clientes psicólogos, portal de pacientes, Google Meet e financeiro duplo no Asaas.
 
 **Resumo do modelo vigente:** o Psique é um SaaS multi-tenant de agenda e cobranças, inicialmente para psicologia e extensível a outras atividades. Profissionais/organizações se cadastram publicamente, avaliam o plano único por 30 dias e contratam pelo Asaas da plataforma. Cada consultório cadastra pacientes internamente (sem autorregistro público), envia convite de 24h, atende via Google Meet e recebe pagamentos de consultas na própria conta Asaas. A inadimplência do profissional restringe funções novas após a carência, nunca o portal do paciente por si só. As ampliações autorizadas estão indicadas abaixo como requisitos a implementar, não como evidências.

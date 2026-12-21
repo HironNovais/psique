@@ -8,6 +8,8 @@ O PDF é a base histórica; as [decisões aprovadas do proprietário](docs/conte
 
 O [roteiro de homologação](docs/HOMOLOGACAO.md) cobre os 21 casos, os responsáveis pelas configurações, a validação externa e a recuperação de banco e caixa privada.
 
+**Planejamento futuro — não executável agora:** [Caminos ERP v2.0](docs/expansao/CAMINOS_ERP.md), evolução modular multissegmento. O Coruja deve concluir apenas o MVP atual na `main`; a transição exige confirmação e liberação expressa de Hiron, sem meta de clientes. Expansão em branch separada e promoção somente após aprovação/homologação. Nenhum requisito ERP passa a integrar o checklist atual.
+
 ## Como ler o projeto
 
 - [Produto](docs/PRODUTO.md) explica quem faz o quê, da captação ao atendimento.

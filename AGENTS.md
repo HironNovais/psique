@@ -4,6 +4,8 @@
 
 Leia [o checklist](docs/MVP.md) e [a retomada](docs/context/RETOMADA.md) antes de começar. O [PDF original](docs/MVP.pdf) define a base histórica; as [decisões expressas do proprietário de 21/12/2026](docs/context/OWNER_SETUP.md) complementam e prevalecem onde houver divergência. A continuidade integral dessas decisões e do MVP foi autorizada. Considere também o mapa de telas e os três pontos de atenção. Preserve as seis frentes, o texto e a ordem dos 21 itens.
 
+**Expansão futura bloqueada:** o [plano Caminos ERP](docs/expansao/CAMINOS_ERP.md) é documentação de planejamento, não escopo de execução. Concluir exclusivamente o MVP vigente. Não criar branch de expansão, tarefa ERP, código, migração ou integração futura até Hiron confirmar a conclusão do MVP e liberar expressamente a transição. A expansão começará então em branch isolada, sem esperar uma quantidade de clientes; a main só receberá funcionalidades ERP após aprovação e homologação. A marca atual e as regras deste MVP permanecem inalteradas.
+
 - Vincule cada entrega à frente, ao item ou à tela do mapa correspondente e ao perfil que a utiliza. Execute os 21 itens e as ampliações explicitamente autorizadas, sem nova aprovação individual; não amplie o produto fora desse escopo.
 - Use o checklist como único registro de andamento. Não crie outro painel, fila, numeração de tarefas ou mapa de dependências. Somente propostas novas fora do PDF e das decisões autorizadas aguardam decisão do proprietário.
 - O profissional/organização é o cliente do Psique, com cadastro público automático; o paciente continua entrando por convite. Mantenha separados os dois fluxos: a plataforma recebe suas assinaturas e o profissional recebe consultas em sua própria conta Asaas independente. Não use conta centralizada, subcontas ou split no MVP.
@@ -14,9 +16,9 @@ Leia [o checklist](docs/MVP.md) e [a retomada](docs/context/RETOMADA.md) antes d
 
 O proprietário define prioridade, orçamento, escopo, decisões comerciais e homologação. ChatGPT auxilia nas decisões e na revisão independente. O [DOT (Coruja)](docs/context/DOT.md) é responsável pelo desenvolvimento das seis frentes. A missão integral está novamente autorizada desde 21/12/2026: avance nos itens e ampliações aprovadas sem autorização individual, reservando apenas homologação, credenciais reais e parâmetros finais configuráveis ao proprietário. Quando acionado pelo DOT, o Codex executa o incremento solicitado e apresenta o resultado para revisão.
 
-## Branch única
+## Branch única durante o MVP
 
-O DOT e o Codex devem trabalhar exclusivamente na `main` desde a primeira alteração até o commit e o push. Não crie nem use branches auxiliares, locais ou remotas, nem mesmo temporárias. Não abra pull requests nem prepare alterações em outra branch para integração posterior.
+Até a liberação formal da transição, o DOT e o Codex devem trabalhar exclusivamente na `main` desde a primeira alteração até o commit e o push. Não crie nem use branches auxiliares, locais ou remotas, nem mesmo temporárias. Não abra pull requests nem prepare alterações em outra branch para integração posterior.
 
 Antes de escrever, confira o repositório, a branch ativa, os SHAs local e remoto e as mudanças de terceiros. Mantenha um executor de escrita por vez. Se a ferramenta exigir outra branch, interrompa essa execução e informe o impedimento. Preserve o trabalho de terceiros, sem reescrever commits publicados ou forçar envio. Respeite pedidos de leitura, sem commit ou sem push.
 

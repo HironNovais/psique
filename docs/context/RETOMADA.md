@@ -7,6 +7,10 @@
 
 O [DOT](DOT.md) é o responsável pela implementação completa. Confira o registro de execução antes de retomar qualquer item.
 
+## Delimitação da expansão Caminos ERP — 21/12/2026
+
+O [plano de evolução multissegmento](../expansao/CAMINOS_ERP.md) é planejamento bloqueado. Na retomada, conferir primeiro o MVP e continuar apenas seus 21 itens e ampliações autorizadas. Manter a main como única branch de trabalho. Não iniciar expansão ou mudança de marca sem confirmação expressa de Hiron de que o MVP está concluído e liberação da transição; não exigir meta de clientes. Depois da autorização, revisar AGENTS/DOT e criar branch isolada para o ERP, sem promover funcionalidades à main sem aprovação/homologação.
+
 ## Retomada autorizada em 21/12/2026
 
 Base auditada: `4b41239f4f4fb49187e96596af12a68572fb6987` (todos os 21 itens aguardavam aceite humano; teste local e simulação não equivalem a integração real). O proprietário aprovou todas as regras do [OWNER_SETUP](OWNER_SETUP.md) e liberou desenvolvimento de todos os itens e ampliações na `main`. As correções prioritárias estão nas frentes 1–6: restrição seletiva, preservação Meet manual, deduplicação, cadastro/tenancy, disponibilidade, plano/trial/reajuste/checkout/notificações, Asaas B independente e Zoho. Não aguardar preço, credenciais ou design para desenvolver. Atualizar evidências em MVP.md, manter todas as caixas de homologação abertas e preparar roteiro de integração real para quando Hiron fornecer credenciais/autorização. Não iniciar tráfego externo ou produção agora. A autorização no Git não inicia por si uma sessão do DOT.
