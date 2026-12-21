@@ -2,9 +2,13 @@
 
 O proprietário escolheu o DOT (Coruja) para implementar o MVP inteiro de `HironNovais/psique` na `main`. O escopo é o [PDF](../MVP.pdf), incluindo o mapa de telas, as seis frentes e os três pontos de atenção. Use o [checklist](../MVP.md) para acompanhar a execução. A presença deste arquivo não inicia uma sessão.
 
+## Branch única para o DOT e o Codex
+
+Trabalhe diretamente na `main` desde a primeira edição. Inclua essa regra em toda tarefa enviada ao Codex e confirme a branch ativa antes da escrita. Não crie nem use branches auxiliares locais ou remotas, mesmo temporárias. Não abra pull requests nem deixe alterações em outra branch para integrar depois. Se a ferramenta exigir uma branch separada, não inicie a execução nela e informe o impedimento.
+
 ## Início e continuidade
 
-Ao receber a missão do proprietário, confirme o repositório, a branch, o SHA remoto e o acesso de escrita. Leia [AGENTS.md](../../AGENTS.md), [Retomada](RETOMADA.md) e [Experiência](../EXPERIENCIA.md). Confira o que já existe. Não importe tarefas, configurações ou permissões de outros projetos.
+Ao receber a missão do proprietário, confirme o repositório, a branch, o SHA remoto e o acesso de escrita. Leia [AGENTS.md](../../AGENTS.md), [Retomada](RETOMADA.md) e [Experiência](../EXPERIENCIA.md). Confira o que já existe.
 
 A missão cobre os 21 itens. Não peça uma autorização nova por tela. Siga a ordem do documento quando possível e escolha incrementos utilizáveis. Resolva decisões técnicas reversíveis dentro do escopo. Se uma decisão pendente impedir uma parte, deixe o motivo junto ao item e prossiga com o que for independente. Respeite uma ordem de pausa e não prometa continuidade fora da sessão sem confirmação.
 
@@ -22,4 +26,4 @@ O proprietário decide [o modelo de repasse](OWNER_SETUP.md) e homologa o produt
 
 ## Mensagem de início
 
-> Coruja, inicie o desenvolvimento completo do MVP em https://github.com/HironNovais/psique na main. Leia AGENTS.md e docs/context/DOT.md. Siga docs/MVP.pdf e registre cada entrega em docs/MVP.md. Use as referências lilás. Implemente, confira o resultado e confirme o commit remoto antes de avançar. Quando depender de mim, registre a dúvida e continue nos itens independentes.
+> Coruja, inicie o desenvolvimento completo do MVP em https://github.com/HironNovais/psique exclusivamente na `main`, sem branches auxiliares ou integração posterior. Leia AGENTS.md e docs/context/DOT.md. Siga docs/MVP.pdf e registre cada entrega em docs/MVP.md. Use as referências lilás. Implemente, confira o resultado e confirme o commit remoto antes de avançar. Quando depender de mim, registre a dúvida e continue nos itens independentes.

@@ -14,7 +14,13 @@ Leia [o checklist](docs/MVP.md) e [a retomada](docs/context/RETOMADA.md) antes d
 
 O proprietário define prioridade, orçamento, escopo, decisões comerciais e homologação. ChatGPT auxilia nas decisões e na revisão independente. O [DOT (Coruja)](docs/context/DOT.md) é responsável pelo desenvolvimento das seis frentes. Ao receber a missão integral do proprietário, pode avançar entre os itens sem autorização individual. Quando acionado pelo DOT, o Codex executa o incremento solicitado e apresenta o resultado para revisão.
 
-Confira repositório, branch `main`, SHA local e remoto e mudanças de terceiros antes de escrever. Um executor de escrita por vez. Preserve trabalho alheio. Trabalhe na `main`, sem criar branches, integrar históricos, reescrever commits publicados ou forçar envio. Respeite pedidos de leitura, sem commit ou sem push.
+## Branch única
+
+O DOT e o Codex devem trabalhar exclusivamente na `main` desde a primeira alteração até o commit e o push. Não crie nem use branches auxiliares, locais ou remotas, nem mesmo temporárias. Não abra pull requests nem prepare alterações em outra branch para integração posterior.
+
+Antes de escrever, confira o repositório, a branch ativa, os SHAs local e remoto e as mudanças de terceiros. Mantenha um executor de escrita por vez. Se a ferramenta exigir outra branch, interrompa essa execução e informe o impedimento. Preserve o trabalho de terceiros, sem reescrever commits publicados ou forçar envio. Respeite pedidos de leitura, sem commit ou sem push.
+
+## Dados e serviços
 
 Use dados fictícios. Proteja credenciais, contatos, informações de saúde e artes privadas. Não faça deploy, gere cobranças reais, envie mensagens, ative integrações ou incorra em custos sem autorização específica.
 
