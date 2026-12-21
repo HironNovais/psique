@@ -1,5 +1,6 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { NotPublished } from '../server/mail.ts'
 import { randomBytes } from 'node:crypto'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -23,7 +24,7 @@ async function setup(t: TestContext, offline = false) {
     {
       delivery: (local) => ({
         publish: async (id, letter) => {
-          if (offline) throw new Error('offline')
+          if (offline) throw new NotPublished()
           await local.publish(id, letter)
         },
       }),

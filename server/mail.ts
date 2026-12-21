@@ -1,3 +1,5 @@
+import { dispatcher, NotPublished } from './mail-dispatch.ts'
+export { NotPublished } from './mail-dispatch.ts'
 import type { Receiving } from './receiver.ts'
 import { payable } from './receiver-invoice.ts'
 import { noticeLetter, trialNotices } from './notifications.ts'
@@ -19,7 +21,7 @@ type Kind =
   | 'patient_reset'
   | 'patient_charge'
   | 'session_reminder'
-type Job = {
+export type Job = {
   id: string
   kind: Kind
   notice_epoch: number
@@ -32,7 +34,7 @@ type Job = {
   session_start: Date
   created_at: Date
 }
-type Letter = {
+export type Letter = {
   type: Kind
   email: string
   created_at: Date
@@ -45,9 +47,15 @@ type Letter = {
   subject: string
   text: string
 }
-// O destino precisa tratar id como chave de idempotência inclusive após uma interrupção.
-export class NotPublished extends Error {}
-export type Delivery = { idempotent?: true; publish: (id: string, letter: Letter) => Promise<void> }
+export type Delivery = {
+  channel?: 'zeptomail' | 'zoho-smtp' | 'zeptomail-smtp'
+  route?: string
+  idempotent?: true
+  publish: (
+    id: string,
+    letter: Letter,
+  ) => Promise<void | { requestId?: string; duplicate?: boolean }>
+}
 export type MailSetup = { key: Buffer; delivery: Delivery; minutes?: number }
 
 async function directory(path: string) {
@@ -67,7 +75,11 @@ async function syncDir(path: string) {
 // Publicação sem sobrescrita. Se cair depois do link e antes do COMMIT,
 // o mesmo arquivo completo comprova a entrega na próxima tentativa.
 async function publishFile(dir: string, name: string, data: Buffer) {
-  await directory(dir)
+  try {
+    await directory(dir)
+  } catch {
+    throw new NotPublished()
+  }
   const target = join(dir, name)
   const temp = join(dir, '.' + randomUUID() + '.tmp')
   const file = await open(temp, 'wx', 0o600)
@@ -85,6 +97,15 @@ async function publishFile(dir: string, name: string, data: Buffer) {
       const existing = await lstat(target)
       if (!existing.isFile() || (existing.mode & 0o777) !== 0o600 || !existing.size)
         throw new Error('Arquivo de entrega inválido.')
+      if (name !== '.mail-key') {
+        const prior = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW)
+        try {
+          if (!(await prior.readFile()).equals(data))
+            throw new Error('Publicação local divergente.')
+        } finally {
+          await prior.close()
+        }
+      }
     }
     await syncDir(dir)
   } finally {
@@ -165,8 +186,8 @@ export function createMail(
    AND NOT EXISTS(SELECT FROM mail_outbox j WHERE j.psychologist_id=ap.psychologist_id
      AND j.appointment_id=ap.id AND j.session_start=ap.starts_at AND j.state<>'discarded')
    ON CONFLICT (psychologist_id,appointment_id,session_start) DO UPDATE
-     SET state='pending',retry_at='-infinity'
-     WHERE mail_outbox.state='discarded'`,
+     SET state='pending',retry_at='-infinity',attempts=0
+     WHERE mail_outbox.state='discarded' AND mail_outbox.delivery_route=excluded.delivery_route AND mail_outbox.payload_tag IS NULL`,
         [clock(), minutes],
       )
     ).rowCount
@@ -198,6 +219,10 @@ export function createMail(
       }
     }
     if (j.kind === 'team_invite') {
+      await tx.query(
+        'SELECT FROM memberships m JOIN accounts a ON a.id=m.account_id JOIN team_invites i ON i.target_id=m.account_id AND i.organization_id=m.organization_id WHERE i.id=$1 AND m.organization_id=$2 FOR SHARE OF m,a',
+        [j.team_invite_id, j.psychologist_id],
+      )
       const {
         rows: [invite],
       } = await tx.query(
@@ -215,6 +240,20 @@ export function createMail(
       }
     }
     if (j.kind === 'account_reset') {
+      const role = (
+        await tx.query('SELECT role FROM accounts WHERE id=$1 AND active FOR SHARE', [j.account_id])
+      ).rows[0]?.role
+      if (
+        !role ||
+        (role !== 'admin' &&
+          !(
+            await tx.query(
+              'SELECT FROM memberships m JOIN organizations o ON o.id=m.organization_id WHERE m.account_id=$1 AND m.active AND o.active FOR SHARE OF m,o',
+              [j.account_id],
+            )
+          ).rowCount)
+      )
+        return
       const {
         rows: [a],
       } = await tx.query(
@@ -362,79 +401,10 @@ export function createMail(
     }
   }
 
-  async function run(id?: string) {
-    const tx = await db.connect()
-    try {
-      await tx.query('BEGIN')
-      const {
-        rows: [job],
-      } = await tx.query<Job>(
-        `SELECT * FROM mail_outbox
-   WHERE state='pending' AND retry_at<=clock_timestamp() AND ($1::uuid IS NULL OR id=$1)
-   ORDER BY retry_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,
-        [id ?? null],
-      )
-      if (!job) {
-        await tx.query('COMMIT')
-        return false
-      }
-      // Sem idempotência comprovada, reservar antes de publicar. Se o processo
-      // cair, uma nova execução não pode presumir que nada foi enviado.
-      const guarded = job.kind === 'account_notice' && !setup.delivery.idempotent
-      if (guarded) {
-        await tx.query("UPDATE mail_outbox SET state='uncertain',attempts=attempts+1 WHERE id=$1", [
-          job.id,
-        ])
-        await tx.query('COMMIT')
-        await tx.query('BEGIN')
-        await tx.query('SELECT FROM mail_outbox WHERE id=$1 FOR UPDATE', [job.id])
-      }
-      let letter
-      try {
-        letter = await render(tx, job)
-      } catch (error) {
-        if (job.kind !== 'patient_charge' || simulation) throw error
-        // Uma falha temporária na consulta ao Asaas não bloqueia o restante da fila.
-        await tx.query(
-          "UPDATE mail_outbox SET attempts=attempts+1,retry_at=clock_timestamp()+interval '5 minutes',state=CASE WHEN attempts>=11 THEN 'discarded' ELSE 'pending' END WHERE id=$1",
-          [job.id],
-        )
-        await tx.query('COMMIT')
-        return true
-      }
-      if (letter) {
-        try {
-          await setup.delivery.publish(job.id, letter)
-        } catch (error) {
-          if (!guarded || error instanceof NotPublished)
-            await tx.query(
-              `UPDATE mail_outbox SET state='pending',attempts=attempts+$2,retry_at=clock_timestamp()+interval '15 seconds' WHERE id=$1`,
-              [job.id, guarded ? 0 : 1],
-            )
-          await tx.query('COMMIT')
-          return true
-        }
-        if (job.kind === 'patient_charge')
-          await tx.query(
-            `UPDATE patient_charges SET sent=sent+1 WHERE psychologist_id=$1 AND patient_id=$2 AND id=$3`,
-            [job.psychologist_id, job.patient_id, job.charge_id],
-          )
-      }
-      await tx.query(
-        'UPDATE mail_outbox SET state=$2,attempts=attempts+$3,published_at=$4 WHERE id=$1',
-        [job.id, letter ? 'sent' : 'discarded', guarded ? 0 : 1, letter ? clock() : null],
-      )
-      await tx.query('COMMIT')
-      return true
-    } catch (e) {
-      await tx.query('ROLLBACK')
-      throw e
-    } finally {
-      tx.release()
-    }
-  }
+  const run = dispatcher(db, setup, clock, render)
+  const local = !setup.delivery.channel
   async function flush(id?: string) {
-    if (id)
+    if (local && id)
       try {
         await run(id)
       } catch {
@@ -451,7 +421,7 @@ export function createMail(
         await notices()
         for (let n = 0; !stopped && n < 50; n++) if (!(await run())) break
       } catch {
-        console.error('Falha ao processar a fila local.')
+        console.error('Falha ao processar a fila de mensagens.')
       }
       if (!stopped) timer = setTimeout(tick, 5000)
     }
@@ -462,6 +432,7 @@ export function createMail(
     }
   }
   return {
+    local,
     issue,
     run,
     flush,

@@ -238,7 +238,7 @@ test('Publicação local idempotente e revogação entre a fila e a entrega', as
   at('2032-01-24')
   await mail.notices()
   await mail.run()
-  assert.equal((await jobs())[0].state, 'pending')
+  assert.equal((await jobs())[0].state, 'uncertain')
   await db.query("UPDATE mail_outbox SET retry_at='-infinity'")
   await Promise.all([mail.run(), mail.run()])
   assert.ok((await jobs())[0].published_at)

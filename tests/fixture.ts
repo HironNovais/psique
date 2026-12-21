@@ -30,8 +30,9 @@ export async function fixture(
   } = {},
 ) {
   const schema = 'test_' + randomBytes(10).toString('hex')
-  const db = database('-c search_path=' + schema)
   const outbox = await mkdtemp(join(tmpdir(), 'psique-test-'))
+  const delivery = settings.delivery?.(localDelivery(outbox)) ?? localDelivery(outbox)
+  const db = database('-c search_path=' + schema, delivery.route)
   t.after(() => rm(outbox, { recursive: true, force: true }))
   const localSecret = randomBytes(32).toString('hex')
   const app = await createApp(
@@ -39,7 +40,7 @@ export async function fixture(
     serveWeb,
     {
       key: randomBytes(32),
-      delivery: settings.delivery?.(localDelivery(outbox)) ?? localDelivery(outbox),
+      delivery,
       minutes: settings.minutes ?? 1440,
     },
     clock,

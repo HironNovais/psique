@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type SubmitEvent, type ReactNode } from 'r
 import type { Appearance } from '../contracts.ts'
 import { Leaf, X } from 'lucide-react'
 
+export const localMail = document.documentElement.dataset.mail !== 'remote'
 export function useLinkToken() {
   const [token] = useState(() => location.hash.slice(1))
   useEffect(() => {
@@ -61,7 +62,11 @@ export async function api<T>(
   const active = response.headers.get('X-Psique-Context')
   if (response.ok && active) contexts.set(area, active)
   if (response.status === 401 && location.pathname.startsWith('/painel'))
-    location.replace('/entrar?expirada')
+    location.replace(
+      location.pathname === '/painel/assinatura'
+        ? '/entrar?destino=assinatura'
+        : '/entrar?expirada',
+    )
   if (
     response.status === 401 &&
     (path === 'portal/me' ||
@@ -70,8 +75,11 @@ export async function api<T>(
       path.startsWith('portal/charges/'))
   )
     location.replace(
-      '/portal/entrar?expirada' +
-        (location.pathname === '/portal/financeiro' ? chargeFragment() : ''),
+      location.pathname === '/portal/financeiro'
+        ? '/portal/entrar?destino=financeiro' + chargeFragment()
+        : location.pathname === '/portal/sessoes'
+          ? '/portal/entrar?destino=sessoes'
+          : '/portal/entrar?expirada',
     )
   const data = await response.json()
   if (!response.ok) {

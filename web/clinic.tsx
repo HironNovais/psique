@@ -11,7 +11,7 @@ import {
   ArrowRight,
 } from 'lucide-react'
 import type { Patient, Summary, CalendarData } from '../contracts.ts'
-import { api, message, Feedback, useForm, initials, Modal } from './common.tsx'
+import { api, message, Feedback, useForm, initials, Modal, localMail } from './common.tsx'
 
 import { SessionCard, type ScheduleAction } from './agenda.tsx'
 
@@ -327,7 +327,9 @@ export function Patients({
                 ? 'Dados de contato para agendamento.'
                 : limited
                   ? 'Pacientes sob sua responsabilidade.'
-                  : 'Convites ficam na caixa local privada. Nenhum e-mail real é enviado.'}
+                  : !localMail
+                    ? 'Convide o paciente pelo e-mail de acesso ao portal.'
+                    : 'Convites ficam na caixa local privada. Nenhum e-mail real é enviado.'}
           </p>
         </div>
         {!limited && (

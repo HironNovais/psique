@@ -14,6 +14,7 @@ import cookie from '@fastify/cookie'
 import rateLimit from '@fastify/rate-limit'
 import files from '@fastify/static'
 import { resolve } from 'node:path'
+import { readFile } from 'node:fs/promises'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { credentials, psychologist, lead, status } from '../contracts.ts'
@@ -371,6 +372,10 @@ export async function createApp(
       const { name } = z.object({ name: z.string().regex(/^[\w.-]+$/) }).parse(req.params)
       return reply.sendFile('assets/' + name)
     })
+    const html = (await readFile(resolve('dist/index.html'), 'utf8')).replace(
+      '<html ',
+      mail.local ? '<html data-mail="local" ' : '<html data-mail="remote" ',
+    )
     for (const path of [
       '/',
       '/cadastro',
@@ -400,7 +405,7 @@ export async function createApp(
       '/painel/contatos',
       '/painel/disponibilidade',
     ])
-      app.get(path, async (_, reply) => reply.sendFile('index.html'))
+      app.get(path, async (_, reply) => reply.type('text/html; charset=utf-8').send(html))
   }
   return app.decorate('mail', mail)
 }

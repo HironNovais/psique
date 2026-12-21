@@ -69,7 +69,7 @@ export async function accessRoutes(
     const { id } = z.strictObject({ id: z.uuid() }).parse(req.params)
     if (!(await issue(clinic.org, id, req, clinic)))
       return reply.code(409).send({ message: 'Paciente indisponível ou com acesso já ativado.' })
-    return reply.code(202).send({ local: true })
+    return reply.code(202).send({ local: mail.local })
   })
   app.post(scope + '/password/request', limit(5), async (req, reply) => {
     const { email, psychologist_id } = portalRecovery.parse(req.body)
@@ -77,7 +77,7 @@ export async function accessRoutes(
     try {
       await issue(psychologist_id, email)
     } catch {
-      console.error('Falha na caixa local de recuperação do portal.')
+      console.error('Falha na fila de recuperação do portal.')
     }
     await minimum
     return reply.code(202).send({ accepted: true })

@@ -12,6 +12,7 @@ import {
   useData,
   useForm,
   initials,
+  localMail,
 } from './common.tsx'
 
 const roles = { professional: 'Profissional', manager: 'Gestão', secretary: 'Secretaria' }
@@ -85,7 +86,9 @@ function TeamDialog({
           ? 'Acesso revogado e sessões encerradas.'
           : kind === 'cancel'
             ? 'Convite cancelado.'
-            : 'Convite na fila local. Nenhum e-mail real será enviado.',
+            : !localMail
+              ? 'Convite na fila de e-mail.'
+              : 'Convite na fila local. Nenhum e-mail real será enviado.',
       ),
     'POST',
     person ? { revision: person.revision } : {},
@@ -94,7 +97,11 @@ function TeamDialog({
     <Modal
       title={changing ? 'Alterar função' : actions[kind]}
       subtitle={
-        person ? person.name + ' · ' + person.email : 'Confirmação por link na caixa local.'
+        person
+          ? person.name + ' · ' + person.email
+          : localMail
+            ? 'Confirmação por link na caixa local.'
+            : 'Confirmação por link no e-mail.'
       }
       pending={form.pending}
       close={close}
@@ -173,8 +180,8 @@ function TeamDialog({
         )}
         {kind === 'resend' && (
           <p>
-            O link anterior perderá a validade. Um novo convite para {roles[person.role]} ficará na
-            caixa local.
+            O link anterior perderá a validade. Um novo convite para {roles[person.role]}{' '}
+            {localMail ? 'ficará na caixa local.' : 'entrará na fila de e-mail.'}
           </p>
         )}
         {kind === 'cancel' && (

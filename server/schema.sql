@@ -1425,3 +1425,26 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER preserve_receiver_order BEFORE UPDATE ON receiver_orders
  FOR EACH ROW EXECUTE FUNCTION protect_receiver_order();
+
+-- O destino é fixado pela conexão de escrita, inclusive nos avisos enfileirados
+-- por gatilho. Nenhuma mensagem legada sai da caixa local na troca de transporte.
+ALTER TABLE mail_outbox
+ ADD COLUMN IF NOT EXISTS delivery_route text NOT NULL DEFAULT 'local',
+ ADD COLUMN IF NOT EXISTS channel text,
+ ADD COLUMN IF NOT EXISTS payload_tag text,
+ ADD COLUMN IF NOT EXISTS reserved_at timestamptz,
+ ADD COLUMN IF NOT EXISTS provider_request text,
+ ADD COLUMN IF NOT EXISTS deduplicated boolean NOT NULL DEFAULT false;
+ALTER TABLE mail_outbox ALTER COLUMN delivery_route SET DEFAULT
+ coalesce(nullif(current_setting('psique.mail_route',true),''),'local');
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='mail_outbox'::regclass AND conname='mail_dispatch') THEN
+  ALTER TABLE mail_outbox DROP CONSTRAINT mail_status,
+   ADD CONSTRAINT mail_dispatch CHECK (state IN ('pending','sent','accepted','discarded','uncertain','failed')
+    AND (state<>'accepted' OR (published_at IS NOT NULL AND channel IS NOT NULL AND channel<>'local' AND payload_tag IS NOT NULL))
+    AND (NOT deduplicated OR state='accepted'));
+  UPDATE mail_outbox SET retry_at='infinity' WHERE state='uncertain';
+ END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS mail_retry ON mail_outbox(delivery_route,retry_at,created_at)
+ WHERE state IN ('pending','uncertain');

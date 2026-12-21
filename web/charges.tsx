@@ -1,7 +1,17 @@
 import { useState, useEffect } from 'react'
 import { Plus, QrCode, Barcode, CreditCard } from 'lucide-react'
 import type { Charge, ChargeList, ClinicCharge } from '../contracts.ts'
-import { api, Feedback, Load, message, Modal, useData, useForm, chargeFragment } from './common.tsx'
+import {
+  api,
+  Feedback,
+  Load,
+  message,
+  Modal,
+  useData,
+  useForm,
+  chargeFragment,
+  localMail,
+} from './common.tsx'
 
 export const money = (cents: number) =>
   (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -277,7 +287,9 @@ export function Charges({
         ? result.pending
           ? 'Confirmação pendente. Confira a conta e retome a reserva.'
           : result.queued
-            ? 'Fatura verificada. Aviso do extrato registrado na fila local.'
+            ? localMail
+              ? 'Fatura verificada. Aviso do extrato registrado na fila local.'
+              : 'Fatura verificada. Aviso do extrato na fila de e-mail.'
             : 'Situação consultada no Asaas.'
         : result.manual
           ? result.paid

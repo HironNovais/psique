@@ -3,10 +3,12 @@ import { startCalendar } from './calendar.ts'
 import { googleFromEnv } from './google.ts'
 import { platformFromEnv } from './asaas.ts'
 import { startBilling } from './billing.ts'
-import type { Mail } from './mail.ts'
+import { localSetup, type Mail } from './mail.ts'
+import { remoteDelivery } from './zoho.ts'
 import { createApp } from './app.ts'
 
-const db = database()
+const delivery = remoteDelivery(process.env)
+const db = database(undefined, delivery?.route)
 await initialize(db)
 if (process.argv.includes('--bootstrap')) {
   try {
@@ -16,7 +18,9 @@ if (process.argv.includes('--bootstrap')) {
     await db.end()
   }
 } else {
-  const app = await createApp(db)
+  const setup = await localSetup('private/outbox')
+  if (delivery) setup.delivery = delivery
+  const app = await createApp(db, true, setup)
   const url = await app.listen({
     host: process.env.HOST ?? '127.0.0.1',
     port: Number(process.env.PORT ?? 3000),

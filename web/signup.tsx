@@ -11,6 +11,7 @@ import {
   useData,
   useForm,
   useLinkToken,
+  localMail,
 } from './common.tsx'
 
 export function Signup() {
@@ -44,8 +45,15 @@ export function Signup() {
               <h1>{sent ? 'Confira seu e-mail' : 'Crie seu consultório'}</h1>
               {sent ? (
                 <p role="status">
-                  Confira a caixa local de mensagens para {email}. Use o último link recebido.
-                  Nenhum e-mail real será enviado.
+                  {localMail ? (
+                    <>
+                      Confira a caixa local de mensagens para {email}. Nenhum e-mail real será
+                      enviado.
+                    </>
+                  ) : (
+                    <>Procure a confirmação em {email}.</>
+                  )}{' '}
+                  Use o último link recebido.
                 </p>
               ) : (
                 <p>
@@ -90,8 +98,11 @@ export function Signup() {
                 </button>
               ) : (
                 <p className="notice">
-                  <MailCheck />A confirmação ficará na caixa local de mensagens. Já faz parte de uma
-                  equipe? Use o convite do titular.
+                  <MailCheck />
+                  {localMail
+                    ? 'A confirmação ficará na caixa local de mensagens.'
+                    : 'Confirme o endereço pelo link no e-mail.'}{' '}
+                  Já faz parte de uma equipe? Use o convite do titular.
                 </p>
               )}
             </form>

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { NotPublished } from '../server/mail.ts'
 import test, { type TestContext } from 'node:test'
 import { randomBytes } from 'node:crypto'
 import { readdir, readFile, stat } from 'node:fs/promises'
@@ -404,7 +405,7 @@ test('Fila do cadastro descarta link substituído após falha. O limite diário 
     {
       delivery: (local) => ({
         publish: async (id, letter) => {
-          if (offline) throw new Error('Falha simulada')
+          if (offline) throw new NotPublished()
           return local.publish(id, letter)
         },
       }),

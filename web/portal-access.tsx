@@ -11,6 +11,7 @@ import {
   message,
   useData,
   useForm,
+  localMail,
 } from './common.tsx'
 
 export function PortalLogin({ recover = false }: { recover?: boolean }) {
@@ -18,7 +19,14 @@ export function PortalLogin({ recover = false }: { recover?: boolean }) {
   const directory = useData<Professional[]>('portal/professionals')
   const form = useForm(recover ? 'portal/password/request' : 'portal/login', () => {
     if (recover) setDone(true)
-    else location.replace(chargeFragment() ? '/portal/financeiro' + chargeFragment() : '/portal')
+    else
+      location.replace(
+        chargeFragment() || location.search === '?destino=financeiro'
+          ? '/portal/financeiro' + chargeFragment()
+          : location.search === '?destino=sessoes'
+            ? '/portal/sessoes'
+            : '/portal',
+      )
   })
   const chosen = new URLSearchParams(location.search).get('consultorio')
   return (
@@ -27,18 +35,21 @@ export function PortalLogin({ recover = false }: { recover?: boolean }) {
         <Brand subtitle="Área do Paciente" />
         <div>
           <h1>{recover ? 'Recuperar senha' : 'Portal do Paciente'}</h1>
-          <p>Selecione o consultório que fez seu cadastro.</p>
+          {!done && <p>Selecione o consultório que fez seu cadastro.</p>}
         </div>
-        {location.search === '?expirada' && (
+        {(location.search === '?expirada' || location.search.startsWith('?destino=')) && (
           <p role="status" className="notice">
             <LockKeyhole />
-            Sessão encerrada. Entre novamente.
+            {location.search === '?expirada'
+              ? 'Sessão encerrada. Entre novamente.'
+              : 'Entre para continuar.'}
           </p>
         )}
         {done ? (
           <p role="status">
-            Se houver acesso ativo neste consultório, o link ficará na caixa local privada. Nenhum
-            e-mail real será enviado.
+            {localMail
+              ? 'Se houver acesso ativo neste consultório, o link ficará na caixa local privada. Nenhum e-mail real será enviado.'
+              : 'Se houver acesso ativo neste consultório, confira seu e-mail para redefinir a senha.'}
           </p>
         ) : !directory.data ? (
           <Load error={directory.error} />

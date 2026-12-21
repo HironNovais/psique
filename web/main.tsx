@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import { Signup, ActivateSignup } from './signup.tsx'
 import type { Appearance, Professional, SignupInfo } from '../contracts.ts'
-import { Brand, Feedback, Load, useData, useForm } from './common.tsx'
+import { Brand, Feedback, Load, useData, useForm, localMail } from './common.tsx'
 import { PortalLogin, PortalLink } from './portal-access.tsx'
 import { GoogleReturn } from './google.tsx'
 import { Portal } from './portal.tsx'
@@ -298,7 +298,9 @@ function Landing() {
 }
 
 function Login() {
-  const form = useForm('login', () => location.replace('/painel'))
+  const form = useForm('login', () =>
+    location.replace(location.search === '?destino=assinatura' ? '/painel/assinatura' : '/painel'),
+  )
   return (
     <main className="center public">
       <div className="card login">
@@ -307,10 +309,12 @@ function Login() {
           <h1>Área profissional</h1>
           <p>Acesso para profissionais, equipe e Super Admin.</p>
         </div>
-        {location.search === '?expirada' && (
+        {(location.search === '?expirada' || location.search === '?destino=assinatura') && (
           <p role="status" className="notice">
             <LockKeyhole />
-            Sessão encerrada. Entre novamente.
+            {location.search === '?expirada'
+              ? 'Sessão encerrada. Entre novamente.'
+              : 'Entre para continuar.'}
           </p>
         )}
         <form noValidate onSubmit={form.submit}>
@@ -352,7 +356,9 @@ function Recovery({ reset = false }: { reset?: boolean }) {
           <p role="status">
             {reset
               ? 'Senha alterada. Entre com a nova senha.'
-              : 'Se a conta estiver ativa, o link ficará na caixa de saída local. Nenhum e-mail real será enviado.'}
+              : !localMail
+                ? 'Se a conta estiver ativa, confira seu e-mail para redefinir a senha.'
+                : 'Se a conta estiver ativa, o link ficará na caixa de saída local. Nenhum e-mail real será enviado.'}
           </p>
         ) : reset && !valid ? (
           <p role="alert">Este link está incompleto. Solicite um novo link.</p>

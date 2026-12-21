@@ -138,7 +138,7 @@ export function teamRoutes(
   async function sent(reply: FastifyReply, id?: string) {
     if (!id) return conflict(reply)
     await mail.flush(id)
-    return reply.code(202).send({ local: true })
+    return reply.code(202).send({ local: mail.local })
   }
 
   app.post(invitations, limits, async (req, reply) => {

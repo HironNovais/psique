@@ -10,7 +10,7 @@ import {
   Mail,
 } from 'lucide-react'
 import type { Appearance, OfficeSettings } from '../contracts.ts'
-import { api, Brand, Feedback, Load, message, useData } from './common.tsx'
+import { api, Brand, Feedback, Load, message, useData, localMail } from './common.tsx'
 
 const colors = { lilac: 'Lilás', ocean: 'Oceano', forest: 'Floresta' }
 const palettes = Object.keys(colors) as Appearance['palette'][]
@@ -218,7 +218,10 @@ function Editor({
         <section className="card practiceCard">
           <h2>Comunicações</h2>
           <p>
-            <Mail /> E-mail · Caixa local privada. Nenhum envio externo.
+            <Mail /> E-mail ·{' '}
+            {localMail
+              ? 'Caixa local privada. Nenhum envio externo.'
+              : 'Os lembretes usam o e-mail de acesso ao portal.'}
           </p>
           <label className="preference">
             <input type="checkbox" checked={reminders} onChange={(e) => toggle(e.target.checked)} />
@@ -352,7 +355,10 @@ export function PatientReminders({
           {busy ? 'Salvando…' : 'Salvar alterações'}
         </button>
       </div>
-      <p>Caixa local privada, sem envio externo. Os avisos de acesso à conta continuam ativos.</p>
+      <p>
+        {localMail && 'Caixa local privada, sem envio externo. '}Os avisos de acesso à conta
+        continuam ativos.
+      </p>
       {!allowed && (
         <p>O consultório pausou os lembretes. Sua escolha será mantida quando voltarem.</p>
       )}

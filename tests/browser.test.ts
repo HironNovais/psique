@@ -14,6 +14,7 @@ import { fakePlatform } from './platform-fake.ts'
 import { syncBilling } from '../server/billing.ts'
 import { createApp } from '../server/app.ts'
 import { localDelivery } from '../server/mail.ts'
+import { remoteDelivery } from '../server/zoho.ts'
 import { fixture, seedOffice, seedMember } from './fixture.ts'
 import { hashPassword } from '../server/auth.ts'
 
@@ -246,7 +247,8 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await visitor.getByText('Revogado', { exact: true }).waitFor()
   await capture(visitor, 'equipe-revogada')
   await team.reload()
-  await team.waitForURL(url + '/entrar?expirada')
+  await team.waitForURL(url + '/entrar?destino=assinatura')
+  await team.getByRole('heading', { name: 'Área profissional' }).waitFor()
   await button(visitor, 'Convidar novamente').click()
   await visitor.getByLabel('Função', { exact: true }).selectOption('professional')
   await visitor.getByLabel('Atividade', { exact: true }).selectOption('other')
@@ -757,7 +759,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await button(recovery, 'Salvar nova senha').click()
   await recovery.getByText('Entrar no portal').click()
   await portal.reload()
-  await portal.waitForURL(url + '/portal/entrar?expirada')
+  await portal.waitForURL(url + '/portal/entrar?destino=sessoes')
   await recovery.getByLabel('E-mail de acesso').fill(accountEmail)
   await recovery.getByLabel('Senha', { exact: true }).fill(renewed)
   await button(recovery, 'Entrar').click()
@@ -1723,4 +1725,86 @@ test('Conta independente do consultório, verificação, recebimento manual e ex
   await portal.getByText('Pago', { exact: true }).nth(1).waitFor()
   await capture(portal, 'receber-pago')
   assert.equal(fake.control.unexpected, false)
+})
+
+test('Mensagens externas com transporte injetado • convite, ativação e recuperação pelo portal', async (t) => {
+  const links: URL[] = []
+  const remote = remoteDelivery(
+    {
+      MAIL_TRANSPORT: 'zeptomail',
+      MAIL_FROM: 'equipe@example.test',
+      MAIL_ORIGIN: 'https://psique.example.test',
+      ZOHO_REGION: 'us',
+      ZOHO_SEND_KEY: randomBytes(32).toString('hex'),
+    },
+    {
+      request: async (_, init) => {
+        const { textbody } = JSON.parse(String(init!.body))
+        links.push(new URL(textbody.split('\n').at(-1)))
+        return Response.json(
+          { message: 'OK', data: [{ code: 'EM_104', message: 'OK' }] },
+          { status: 201 },
+        )
+      },
+    },
+  )!
+  const { app, db, mail, outbox } = await fixture(t, true, undefined, null, null, undefined, {
+    delivery: () => remote,
+  })
+  const owner = await seedOffice(db, 'conta@example.test', '11/3344', 'Profissional Exemplo')
+  const email = 'receber@example.test'
+  await db.query(
+    "INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Paciente Exemplo',$2,'Semanal')",
+    [owner.psychologist_id, email],
+  )
+  const session = randomBytes(32).toString('hex')
+  await seedSession(db, session, owner.id)
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const office = await browser.newPage({ locale: 'pt-BR' })
+  const portal = await browser.newPage({ locale: 'pt-BR' })
+  for (const p of [portal, office]) p.setDefaultTimeout(6500)
+  await office.context().addCookies([{ url, name: 'psique', value: session }])
+  await office.goto(url + '/painel/pacientes')
+  await office.getByRole('button', { name: 'Enviar convite', exact: true }).click()
+  await office.getByText(/O envio por e-mail foi solicitado/).waitFor()
+  assert.equal(links.length, 0)
+  await capture(office, 'zoho-convite')
+  const open = async (path: string) => {
+    assert.equal(await mail.run(), true)
+    const dest = links.at(-1)!
+    assert.equal(dest.origin, 'https://psique.example.test')
+    assert.equal(dest.pathname, path)
+    assert.equal(dest.search, '')
+    assert.ok(/^#[a-f0-9]{64}$/.test(dest.hash))
+    await portal.goto(url + path + dest.hash)
+    await portal.getByLabel('Nova senha').waitFor()
+    assert.equal(portal.url(), url + path)
+  }
+  await open('/portal/ativar')
+  await capture(portal, 'zoho-ativacao')
+  const password = randomBytes(25).toString('hex')
+  await portal.getByLabel('Nova senha').fill(password)
+  await portal.getByLabel('Confirmar senha').fill(password)
+  await portal.getByRole('button', { name: 'Ativar minha conta' }).click()
+  await portal.getByText('Entrar no portal').waitFor()
+  await portal.goto(url + '/portal/recuperar')
+  await portal.getByLabel('Consultório').selectOption(owner.psychologist_id)
+  await portal.getByLabel('E-mail de acesso').fill(email)
+  await portal.getByRole('button', { name: 'Solicitar link' }).click()
+  await portal.getByText(/confira seu e-mail para redefinir/).waitFor()
+  await capture(portal, 'zoho-recuperacao')
+  await open('/portal/redefinir')
+  await portal.goto(url + '/portal/financeiro')
+  await portal.waitForURL(url + '/portal/entrar?destino=financeiro')
+  await portal.getByLabel('Consultório').selectOption(owner.psychologist_id)
+  await portal.getByLabel('E-mail de acesso').fill(email)
+  await portal.getByLabel('Senha', { exact: true }).fill(password)
+  await portal.getByRole('button', { name: 'Entrar', exact: true }).click()
+  await portal.waitForURL(url + '/portal/financeiro')
+  await portal.getByRole('heading', { name: 'Financeiro', exact: true }).waitFor()
+  assert.equal(links.length, 2)
+  assert.deepEqual(await readdir(outbox), [])
+  assert.equal((await db.query("SELECT FROM mail_outbox WHERE state='accepted'")).rowCount, 2)
 })

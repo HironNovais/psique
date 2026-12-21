@@ -32,6 +32,7 @@ import {
   selected,
   useForm,
   initials,
+  localMail,
 } from './common.tsx'
 import type { Profile, Contact, LeadReview, Account } from '../contracts.ts'
 
@@ -965,7 +966,9 @@ export function Panel() {
                         (person.access !== 'inactive' ? 'Convite substituído' : 'Convite gerado') +
                           ' para ' +
                           person.email +
-                          '. A entrega fica na fila local privada.',
+                          (localMail
+                            ? '. A entrega fica na fila local privada.'
+                            : '. O envio por e-mail foi solicitado.'),
                       )
                     }}
                     query={query}

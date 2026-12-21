@@ -44,7 +44,7 @@ async function letters(dir: string) {
   )
 }
 const due = (db: Pool) =>
-  db.query("UPDATE mail_outbox SET retry_at='-infinity' WHERE state='pending'")
+  db.query("UPDATE mail_outbox SET retry_at='-infinity' WHERE state IN ('pending','uncertain')")
 
 test('Lembretes por horário, revalidação, duas clínicas e concorrência', async (t) => {
   let now = new Date('2032-02-29T12:00Z')
@@ -108,6 +108,7 @@ test('Fila transacional, link substituído e vencido, falha de disco e retomada 
     undefined,
     {
       delivery: (local) => ({
+        ...local,
         async publish(id, data) {
           await local.publish(id, data)
           if (interrupted) throw new Error('interrupção após publicação')
