@@ -192,14 +192,16 @@ function Overview({
               <Receipt />
             </span>
           </div>
-          <strong>{data.simulation ? total(due) : 'Indisponível'}</strong>
+          <strong>{total(due)}</strong>
           <small>
             {data.simulation ? (
               <>
                 {due.length} em aberto · <a href="/portal/financeiro">Ver extrato simulado</a>
               </>
             ) : (
-              'Pagamentos pelo portal indisponíveis'
+              <>
+                {due.length} em aberto · <a href="/portal/financeiro">Ver extrato manual</a>
+              </>
             )}
           </small>
         </div>

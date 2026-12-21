@@ -4,7 +4,7 @@ import { queueCharge, type Mail } from './mail.ts'
 import { z } from 'zod'
 import type { Pool, PoolClient } from 'pg'
 import type { FastifyInstance, FastifyReply } from 'fastify'
-import { chargeOrder, type Charge } from '../contracts.ts'
+import { chargeOrder, manualCharge, type Charge } from '../contracts.ts'
 import { tokenHash } from './auth.ts'
 import { portalToken, viewer, type Owner } from './portal-access.ts'
 import type { ChargeProvider, ChargeRequest } from './charge-provider.ts'
@@ -30,12 +30,12 @@ type Stored = ChargeRequest & {
 }
 const linked = `JOIN appointments ap ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id`
 const session = `to_char(ap.starts_at AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=ap.psychologist_id),$2),'YYYY-MM-DD HH24:MI')`
-const projection = `c.id,c.due::text,c.cents,c.method,ap.mode,${session} AS session,
+const projection = `c.id,c.source,c.due::text,c.cents,c.method,ap.mode,${session} AS session,
  CASE WHEN c.state='paid' THEN 'paid' WHEN ap.status='cancelled' THEN 'cancelled'
- WHEN c.state='open' AND c.due<($3::timestamptz AT TIME ZONE $2)::date THEN 'late' ELSE c.state END AS state`
-export const statement = `ARRAY(SELECT row_to_json(item) FROM (
+ WHEN c.state='open' AND c.due<($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date THEN 'late' ELSE c.state END AS state`
+export const statement = (simulation: boolean) => `ARRAY(SELECT row_to_json(item) FROM (
  SELECT ${projection} FROM patient_charges c ${linked}
- WHERE c.psychologist_id=v.psychologist_id AND c.patient_id=v.id AND c.state<>'confirming'
+ WHERE c.source='${simulation ? 'simulation' : 'manual'}' AND c.psychologist_id=v.psychologist_id AND c.patient_id=v.id AND c.state<>'confirming'
  ORDER BY c.due DESC,c.id) item) AS charges`
 
 async function locked(tx: PoolClient, owner: string, key: string, byReference = false) {
@@ -44,7 +44,7 @@ async function locked(tx: PoolClient, owner: string, key: string, byReference = 
       `SELECT c.*,c.due::text FROM patient_charges c
  ${linked} JOIN patients p ON p.psychologist_id=c.psychologist_id AND p.id=c.patient_id
  JOIN clinics a ON a.psychologist_id=c.psychologist_id
- WHERE c.psychologist_id=$1 AND c.${byReference ? 'reference' : 'id'}=$2 AND ap.status<>'cancelled'
+ WHERE c.source='simulation' AND c.psychologist_id=$1 AND c.${byReference ? 'reference' : 'id'}=$2 AND ap.status<>'cancelled'
  AND a.active FOR UPDATE OF c FOR SHARE OF ap,a,p`,
       [owner, key],
     )
@@ -108,12 +108,151 @@ export function chargeRoutes(
   zone: string,
   secret?: string,
 ) {
+  const missing = (reply: FastifyReply) =>
+    reply.code(404).send({ message: 'Cobrança indisponível.' })
+  const pending = (reply: FastifyReply) => reply.code(202).send({ pending: true })
+  app.get('/api/charges', async (req, reply) => {
+    const owner = await authorize(req, reply)
+    if (!owner) return
+    empty.parse(req.query)
+    const data = await ownerWrite(db, owner, req, (tx) =>
+      tx.query(
+        `SELECT to_char($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=$1),$2),'YYYY-MM-DD') AS today,
+ ARRAY(SELECT row_to_json(item) FROM (
+ SELECT ${projection},p.name,c.sent,
+ ARRAY(SELECT json_build_object('state',r.state,'author',a.name,'at',r.recorded_at)
+ FROM manual_receipts r JOIN accounts a ON a.id=r.actor
+ WHERE r.organization_id=c.psychologist_id AND r.patient_id=c.patient_id AND r.charge_id=c.id
+ ORDER BY r.recorded_at,r.state) AS history FROM patient_charges c ${linked}
+ JOIN patients p ON p.id=c.patient_id AND p.psychologist_id=c.psychologist_id
+ WHERE c.psychologist_id=$1 AND c.source=$4 ORDER BY c.due,c.id) item) AS items,
+ ARRAY(SELECT row_to_json(choice) FROM (
+ SELECT ap.id AS appointment_id,ap.patient_id,ap.revision,p.name,${session} AS session,coalesce(p.fee_cents,av.fee_cents) AS fee_cents
+ FROM appointments ap JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id
+ LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id AND av.professional_id=ap.professional_id
+ WHERE ap.psychologist_id=$1 AND ap.status<>'cancelled' AND NOT EXISTS
+ (SELECT FROM patient_charges c WHERE c.psychologist_id=$1 AND c.appointment_id=ap.id)
+ ORDER BY ap.starts_at DESC,ap.id) choice) AS choices`,
+        [owner, zone, clock(), mail.simulation ? 'simulation' : 'manual'],
+      ),
+    )
+    return { ...data.rows[0], simulation: mail.simulation }
+  })
+
+  async function record(tx: PoolClient, org: string, actor: string, id: string) {
+    await tx.query(
+      `INSERT INTO manual_receipts(organization_id,patient_id,charge_id,state,actor,recorded_at,cents,method,due)
+ SELECT psychologist_id,patient_id,id,state,$3,$4,cents,method,due FROM patient_charges WHERE psychologist_id=$1 AND id=$2 AND source='manual'`,
+      [org, id, actor, clock()],
+    )
+  }
+  const unavailable = (reply: FastifyReply) =>
+    reply
+      .code(409)
+      .send({ message: 'Consulta indisponível, alterada ou já cobrada. Atualize a lista.' })
+  if (!mail.simulation)
+    app.post('/api/charges/:id/receive', changes, async (req, reply) => {
+      const owner = await authorize(req, reply)
+      if (!owner) return
+      const { id } = param.parse(req.params)
+      empty.parse(req.query)
+      const input = z
+        .strictObject({ cents: z.int().positive(), consent: z.literal('received') })
+        .parse(req.body)
+      const status = await ownerWrite(db, owner, req, async (tx, actor) => {
+        const row = (
+          await tx.query(
+            `SELECT c.state,ap.status FROM patient_charges c ${linked}
+ WHERE c.psychologist_id=$1 AND c.id=$2 AND c.source='manual' AND c.cents=$3
+ FOR UPDATE OF c FOR SHARE OF ap`,
+            [owner, id, input.cents],
+          )
+        ).rows[0]
+        if (!row) return false
+        if (row.state === 'paid') return true
+        if (row.status === 'cancelled' || row.state !== 'open') return false
+        await tx.query(
+          "UPDATE patient_charges SET state='paid' WHERE psychologist_id=$1 AND id=$2 AND source='manual' AND state='open'",
+          [owner, id],
+        )
+        await record(tx, owner, actor.id, id)
+        return true
+      })
+      return status ? { paid: true, manual: true } : missing(reply)
+    })
+
+  // Todos os meios disputam a mesma reserva. Nunca transformar uma reserva em baixa manual.
+  app.post(
+    mail.simulation ? '/api/charges' : '/api/charges/manual',
+    changes,
+    async (req, reply) => {
+      const owner = await authorize(req, reply)
+      if (!owner) return
+      empty.parse(req.query)
+      const input = mail.simulation ? chargeOrder.parse(req.body) : manualCharge.parse(req.body)
+      const manual = 'state' in input
+      const row = await ownerWrite(db, owner, req, async (tx, actor) => {
+        if (!manual) {
+          const local = (
+            await tx.query('SELECT calendar_zone FROM organizations WHERE id=$1', [owner])
+          ).rows[0]
+          const today = new Intl.DateTimeFormat('sv-SE', {
+            timeZone: local.calendar_zone ?? zone,
+          }).format(clock())
+          if (input.due < today) return 'past'
+        }
+        const {
+          rows: [saved],
+        } = await tx.query<ChargeRequest & { id: string }>(
+          `INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,source,state,reference)
+ SELECT ap.psychologist_id,ap.patient_id,ap.id,$4,$5,$6,$8,$9,$10 FROM appointments ap
+ WHERE ap.psychologist_id=$1 AND ap.patient_id=$2 AND ap.id=$3 AND ap.revision=$7 AND ap.status<>'cancelled'
+ FOR SHARE OF ap
+ ON CONFLICT(psychologist_id,appointment_id) DO NOTHING RETURNING id,psychologist_id,patient_id,appointment_id,reference,cents,method,due::text`,
+          [
+            owner,
+            input.patient_id,
+            input.appointment_id,
+            input.amount,
+            input.method,
+            input.due,
+            input.revision,
+            manual ? 'manual' : 'simulation',
+            manual ? input.state : 'confirming',
+            (manual ? 'manual-b-' : 'local-b-') + randomUUID(),
+          ],
+        )
+        if (saved && manual) await record(tx, owner, actor.id, saved.id)
+        return saved
+      })
+      if (row === 'past')
+        return reply.code(400).send({
+          message: 'Revise os campos.',
+          fields: { due: ['Escolha hoje ou uma data futura.'] },
+        })
+      if (!row) return unavailable(reply)
+      if (manual) return reply.code(201).send({ manual: true, paid: input.state === 'paid' })
+      try {
+        const { id, ...order } = row
+        await provider.create(order)
+        const ok = await transaction(db, async (tx) => {
+          const charge = await locked(tx, owner, id)
+          if (!charge || !(await reconcile(tx, provider, charge))) return false
+          return { id: charge.messageId }
+        })
+        if (ok) {
+          await mail.flush(ok.id)
+          return reply.code(201).send({ pending: false })
+        }
+      } catch {
+        /* A reserva persiste. Só permitimos conciliar a referência. */
+      }
+      return pending(reply)
+    },
+  )
   if (!mail.simulation) {
     const disabled = async (_req: unknown, reply: FastifyReply) =>
       reply.code(503).send({ message: 'Cobranças de pacientes indisponíveis.' })
-    app.get('/api/charges', async (req, reply) => {
-      if (await authorize(req, reply)) return { simulation: false, items: [], choices: [] }
-    })
     for (const path of [
       '/api/charges',
       '/api/charges/:id/resend',
@@ -125,84 +264,6 @@ export function chargeRoutes(
     app.get('/api/portal/charges/:id', disabled)
     return
   }
-  const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
-  const missing = (reply: FastifyReply) =>
-    reply.code(404).send({ message: 'Cobrança indisponível.' })
-  const pending = (reply: FastifyReply) => reply.code(202).send({ pending: true })
-  app.get('/api/charges', async (req, reply) => {
-    const owner = await authorize(req, reply)
-    if (!owner) return
-    empty.parse(req.query)
-    const data = await db.query(
-      `SELECT
- ARRAY(SELECT row_to_json(item) FROM (
- SELECT ${projection},p.name,c.sent FROM patient_charges c ${linked}
- JOIN patients p ON p.id=c.patient_id AND p.psychologist_id=c.psychologist_id
- WHERE c.psychologist_id=$1 ORDER BY c.due,c.id) item) AS items,
- ARRAY(SELECT row_to_json(choice) FROM (
- SELECT ap.id AS appointment_id,ap.patient_id,ap.revision,p.name,${session} AS session,coalesce(p.fee_cents,av.fee_cents) AS fee_cents
- FROM appointments ap JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id
- LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id AND av.professional_id=ap.professional_id
- WHERE ap.psychologist_id=$1 AND ap.status<>'cancelled' AND NOT EXISTS
- (SELECT FROM patient_charges c WHERE c.psychologist_id=$1 AND c.appointment_id=ap.id)
- ORDER BY ap.starts_at DESC,ap.id) choice) AS choices`,
-      [owner, zone, clock()],
-    )
-    return { ...data.rows[0], today: today(), simulation: true }
-  })
-
-  app.post('/api/charges', changes, async (req, reply) => {
-    const owner = await authorize(req, reply)
-    if (!owner) return
-    empty.parse(req.query)
-    const input = chargeOrder.parse(req.body)
-    if (input.due < today())
-      return reply.code(400).send({
-        message: 'Revise os campos.',
-        fields: { due: ['Escolha hoje ou uma data futura.'] },
-      })
-    // A reserva é confirmada antes do envio. Só o vencedor da restrição única pode criar.
-    const {
-      rows: [row],
-    } = await ownerWrite(db, owner, req, (tx) =>
-      tx.query<ChargeRequest & { id: string }>(
-        `INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due)
- SELECT ap.psychologist_id,ap.patient_id,ap.id,$4,$5,$6 FROM appointments ap JOIN clinics a USING(psychologist_id)
- WHERE ap.psychologist_id=$1 AND ap.patient_id=$2 AND ap.id=$3 AND ap.revision=$7 AND ap.status<>'cancelled'
- AND a.active FOR SHARE OF ap,a
- ON CONFLICT(psychologist_id,appointment_id) DO NOTHING RETURNING id,psychologist_id,patient_id,appointment_id,reference,cents,method,due::text`,
-        [
-          owner,
-          input.patient_id,
-          input.appointment_id,
-          input.amount,
-          input.method,
-          input.due,
-          input.revision,
-        ],
-      ),
-    )
-    if (!row)
-      return reply
-        .code(409)
-        .send({ message: 'Consulta indisponível, alterada ou já cobrada. Atualize a lista.' })
-    try {
-      const { id, ...order } = row
-      await provider.create(order)
-      const ok = await transaction(db, async (tx) => {
-        const charge = await locked(tx, owner, id)
-        if (!charge || !(await reconcile(tx, provider, charge))) return false
-        return { id: charge.messageId }
-      })
-      if (ok) {
-        await mail.flush(ok.id)
-        return reply.code(201).send({ pending: false })
-      }
-    } catch {
-      /* A reserva persiste. Só permitimos conciliar a referência. */
-    }
-    return pending(reply)
-  })
   for (const action of ['resend', 'reconcile']) {
     app.post('/api/charges/:id/' + action, changes, async (req, reply) => {
       const owner = await authorize(req, reply)
@@ -269,7 +330,7 @@ export function chargeRoutes(
           } = await tx.query(
             `WITH viewer AS (${viewer} FOR SHARE OF a,p,s)
  SELECT ${projection},c.psychologist_id FROM viewer v JOIN patient_charges c ON c.psychologist_id=v.psychologist_id AND c.patient_id=v.id
- ${linked} WHERE c.id=$4 AND c.state IN ('open','late') AND ap.status<>'cancelled' FOR UPDATE OF c FOR SHARE OF ap`,
+ ${linked} WHERE c.source='simulation' AND c.id=$4 AND c.state IN ('open','late') AND ap.status<>'cancelled' FOR UPDATE OF c FOR SHARE OF ap`,
             [portalToken(req), zone, clock(), id],
           )
           if (!item) return

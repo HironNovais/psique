@@ -21,6 +21,7 @@ export async function fixture(
   platform: Platform | null = null,
   chargeSetup?: (db: ReturnType<typeof database>) => ChargeProvider,
   settings: {
+    receiver?: import('../server/receiver.ts').ReceiverConfig
     simulation?: string
     delivery?: (local: Delivery) => Delivery
     minutes?: number
@@ -49,6 +50,7 @@ export async function fixture(
     localSecret,
     settings.simulation ?? 'false',
     settings.signup ?? {},
+    settings.receiver ?? null,
   )
   await db.query('CREATE SCHEMA ' + schema)
   t.after(async () => {

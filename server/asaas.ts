@@ -48,6 +48,7 @@ export type Plan = {
 export type Subscriber = z.output<typeof subscription>
 export type Invoice = z.output<typeof invoice>
 export type Platform = {
+  walletForSeparation?: (candidate: string) => Promise<unknown>
   updateSubscription: (id: string, cents: number) => Promise<void>
   updatePayment: (i: Invoice, cents: number) => Promise<void>
   deactivate: (id: string) => Promise<string>
@@ -152,6 +153,10 @@ export function asaas(
   return {
     mode,
     webhook,
+    async walletForSeparation(candidate) {
+      if (candidate === key || candidate === webhook) throw new Error('Credencial reservada')
+      return request('wallets/')
+    },
     async updateSubscription(id, cents) {
       const key = subscriptionId.parse(id)
       const result = subscription.parse(

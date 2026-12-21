@@ -51,7 +51,7 @@ export async function portalRoutes(
     coalesce((SELECT minutes FROM office_preferences WHERE organization_id=v.psychologist_id),$6::integer) AS reminder_minutes,
     coalesce((SELECT reminders FROM office_preferences WHERE organization_id=v.psychologist_id),true) AS office_reminders,
     coalesce((SELECT reminders FROM patient_preferences WHERE psychologist_id=v.psychologist_id AND patient_id=v.id),true) AS reminders,
-    coalesce(v.calendar_zone,$2) AS zone,v.name,v.email,v.frequency,v.professional,v.professional_active,v.crp,${mail.simulation ? statement : "'[]'::json AS charges"},
+    coalesce(v.calendar_zone,$2) AS zone,v.name,v.email,v.frequency,v.professional,v.professional_active,v.crp,${statement(mail.simulation)},
       to_char($3::timestamptz AT TIME ZONE coalesce(v.calendar_zone,$2),'YYYY-MM-DD') AS today,
       ARRAY(SELECT row_to_json(item) FROM (
         SELECT ap.id,mode,status,revision,request_status,${callAccess} AS call_access,

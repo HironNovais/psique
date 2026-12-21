@@ -1,3 +1,4 @@
+import { receiverRoutes, receiverFromEnv, type ReceiverConfig } from './receiver.ts'
 import { notificationRoutes } from './notifications.ts'
 import { appearance, preferenceRoutes } from './preferences.ts'
 import { careAccess } from './care.ts'
@@ -45,10 +46,12 @@ export async function createApp(
     SIGNUP_HOURS: process.env.SIGNUP_HOURS,
     SIGNUP_HMAC_KEY: process.env.SIGNUP_HMAC_KEY,
   },
+  receiver: ReceiverConfig | null = receiverFromEnv(),
 ) {
   const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
   const simulation =
     simulator === 'true' &&
+    receiver?.mode !== 'production' &&
     platform?.mode !== 'production' &&
     (!process.env.ASAAS_PLATFORM_ENV || process.env.ASAAS_PLATFORM_ENV === 'sandbox')
   const delivery = setup ?? (await localSetup(resolve('private/outbox')))
@@ -219,6 +222,15 @@ export async function createApp(
     async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
     mail,
     clock,
+  )
+  receiverRoutes(
+    app,
+    db,
+    async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
+    clock,
+    receiver,
+    platform,
+    simulation,
   )
   chargeRoutes(
     app,

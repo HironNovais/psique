@@ -1249,3 +1249,84 @@ CREATE OR REPLACE VIEW notice_invoices AS
  WHERE s.phase='linked' AND NOT s.failed AND i.notice_verified
  AND i.cents=coalesce(contract_cents(s.reference,i.due,i.payment_id),s.cents)
  AND ((x.kind='subscription' AND i.due<=x.cutoff) OR (x.reference IS NULL AND s.status='ACTIVE'));
+
+-- Fluxo B. Identidade fixada por ambiente, inclusive após a revogação local.
+CREATE TABLE IF NOT EXISTS receiver_platforms (
+ environment text PRIMARY KEY CHECK(environment IN ('sandbox','production')),
+ wallet text NOT NULL,
+ key_check text NOT NULL,
+ UNIQUE(environment,wallet)
+);
+CREATE TABLE IF NOT EXISTS receiver_accounts (
+ organization_id uuid NOT NULL REFERENCES organizations(id),
+ environment text NOT NULL REFERENCES receiver_platforms(environment),
+ wallet text NOT NULL,
+ holder_tag text NOT NULL,
+ version integer NOT NULL CHECK(version>0),
+ state text NOT NULL CHECK(state IN ('connected','revoked','review')),
+ sealed bytea,
+ checked_at timestamptz NOT NULL,
+ PRIMARY KEY(organization_id,environment),
+ UNIQUE(environment,wallet),
+ UNIQUE(organization_id,environment,wallet),
+ CHECK((state='revoked')=(sealed IS NULL))
+);
+CREATE TABLE IF NOT EXISTS receiver_log (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ organization_id uuid NOT NULL,
+ environment text NOT NULL CHECK(environment IN ('sandbox','production')),
+ actor uuid NOT NULL,
+ recorded_at timestamptz NOT NULL,
+ action text NOT NULL CHECK(action IN ('connect','verify','rotate','revoke')),
+ outcome text NOT NULL CHECK(outcome IN ('accepted','refused')),
+ version integer NOT NULL,
+ credential_tag text UNIQUE,
+ hook_tag text UNIQUE,
+ FOREIGN KEY(organization_id,actor) REFERENCES memberships(organization_id,account_id)
+);
+CREATE OR REPLACE TRIGGER protect_receiver_log BEFORE UPDATE OR DELETE ON receiver_log
+ FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+CREATE OR REPLACE TRIGGER protect_receiver_platforms BEFORE UPDATE OR DELETE ON receiver_platforms
+ FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+
+-- Registros legados vieram exclusivamente do simulador. O mesmo índice único
+-- de consulta protege todos os meios, inclusive reservas ainda em confirmação.
+ALTER TABLE patient_charges ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'simulation';
+DO $$ DECLARE rule record; BEGIN
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='patient_charges'::regclass AND conname='charge_origin') THEN
+ FOR rule IN SELECT conname FROM pg_constraint WHERE conrelid='patient_charges'::regclass AND contype='c'
+ AND (pg_get_constraintdef(oid) LIKE '%payment_id IS NULL%' OR conname='patient_charges_method_check')
+ LOOP EXECUTE format('ALTER TABLE patient_charges DROP CONSTRAINT %I',rule.conname); END LOOP;
+ ALTER TABLE patient_charges ADD CONSTRAINT charge_origin CHECK(
+ (source='manual' AND payment_id IS NULL AND state IN ('open','paid') AND sent=0
+    AND reference LIKE 'manual-b-%' AND method IN ('Pix','Boleto','Cartão','Dinheiro','Transferência'))
+ OR (source='simulation' AND (state='confirming')=(payment_id IS NULL)
+    AND method IN ('Pix','Boleto','Cartão')));
+ END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS manual_receipts (
+ organization_id uuid NOT NULL,
+ patient_id uuid NOT NULL,
+ charge_id uuid NOT NULL,
+ state text NOT NULL CHECK(state IN ('open','paid')),
+ actor uuid NOT NULL,
+ recorded_at timestamptz NOT NULL,
+ cents integer NOT NULL CHECK(cents>0),
+ method text NOT NULL,
+ due date NOT NULL,
+ PRIMARY KEY(organization_id,charge_id,state),
+ FOREIGN KEY(organization_id,actor) REFERENCES memberships(organization_id,account_id),
+ FOREIGN KEY(organization_id,patient_id,charge_id) REFERENCES patient_charges(psychologist_id,patient_id,id)
+);
+CREATE OR REPLACE TRIGGER protect_receipts BEFORE UPDATE OR DELETE ON manual_receipts
+ FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+CREATE OR REPLACE FUNCTION protect_charge_source() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF OLD.source<>NEW.source OR (OLD.source='manual' AND (OLD.state<>'open' OR NEW.state<>'paid'
+ OR to_jsonb(OLD)-'state'<>to_jsonb(NEW)-'state')) THEN
+ RAISE EXCEPTION 'Origem ou lançamento manual imutável';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER keep_charge_source BEFORE UPDATE ON patient_charges
+ FOR EACH ROW EXECUTE FUNCTION protect_charge_source();

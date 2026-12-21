@@ -732,3 +732,23 @@ test('Recuperação tardia de cliente não cria recorrência com vencimento pass
   )
   assert.equal(fake.control.customers, 1)
 })
+
+test('CNPJ alfanumérico formatado e sem máscara produzem uma única identidade de avaliação', async (t) => {
+  const { db, issue, activate } = await setup(t)
+  const first = await issue()
+  const second = await issue('segunda@example.test')
+  assert.equal(
+    (await activate(first, { document: '12.abc.345/01de-35' })).json().result,
+    'activated',
+  )
+  assert.equal(
+    (await activate(second, { document: '12ABC34501DE35', crp: '11/909' })).json().result,
+    'review',
+  )
+  const review = (
+    await db.query(
+      'SELECT reason,signup_reviews.document_tag=organization_trials.document_tag AS same FROM signup_reviews CROSS JOIN organization_trials',
+    )
+  ).rows[0]
+  assert.deepEqual(review, { reason: 'document', same: true })
+})

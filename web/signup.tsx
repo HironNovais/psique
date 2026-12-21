@@ -179,7 +179,7 @@ export function ActivateSignup() {
               </div>
               {form.field('document', 'CPF ou CNPJ do responsável', {
                 autoComplete: 'off',
-                placeholder: 'Somente números',
+                placeholder: 'Ex. 12.ABC.345/01DE-35',
               })}
               <div className="pair">
                 {form.field('password', 'Criar senha', {

@@ -493,7 +493,7 @@ function Order({
         )}
         {form.field('document', 'CPF ou CNPJ do titular', {
           autoComplete: 'off',
-          inputMode: 'numeric',
+          placeholder: 'Ex. 12.ABC.345/01DE-35',
         })}
         <p>
           O documento é enviado ao Asaas para criar o cadastro de cobrança. O Psique não guarda o

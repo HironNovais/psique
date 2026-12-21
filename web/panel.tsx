@@ -765,10 +765,7 @@ export function Panel() {
               </button>
             ) : (
               <div className="clinicalActions">
-                {(title === 'Visão Geral' ||
-                  title === 'Pacientes' ||
-                  (onCharges && profile.simulation) ||
-                  onAgenda) && (
+                {(title === 'Visão Geral' || title === 'Pacientes' || onCharges || onAgenda) && (
                   <div className="search">
                     <Search size={16} />
                     <input

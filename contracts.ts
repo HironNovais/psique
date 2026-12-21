@@ -290,9 +290,10 @@ export type CallAccess = 'open' | 'early' | 'closed' | 'unavailable'
 export type CalendarState =
   'none' | 'manual' | 'queued' | 'pending' | 'failed' | 'expired' | 'ready'
 
-// CPF ou CNPJ numérico. No cadastro público, somente o HMAC é persistido.
+// CPF numérico ou CNPJ alfanumérico. No cadastro público, somente o HMAC é persistido.
 function validTaxId(value: string) {
-  const digits = value.split('').map(Number)
+  if (!/^(?:[0-9]{11}|[A-Z0-9]{12}[0-9]{2})$/.test(value)) return false
+  const digits = Array.from(value, (char) => char.charCodeAt(0) - 48)
   if (![11, 14].includes(digits.length) || new Set(digits).size === 1) return false
   return [digits.length - 2, digits.length - 1].every((end) => {
     const sum = digits
@@ -305,14 +306,15 @@ function validTaxId(value: string) {
     return digits[end] === (mod < 2 ? 0 : 11 - mod)
   })
 }
+export const taxId = z
+  .string()
+  .trim()
+  .max(20)
+  .regex(/^[A-Za-z0-9.\/-]+$/, 'Use números no CPF e letras ou números no CNPJ.')
+  .transform((s) => s.replace(/[.\/-]/g, '').toUpperCase())
+  .refine(validTaxId, 'Confira o CPF ou CNPJ.')
 export const subscriptionOrder = z.strictObject({
-  document: z
-    .string()
-    .trim()
-    .max(20)
-    .regex(/^[\d.\/-]+$/, 'Use CPF ou CNPJ numérico.')
-    .transform((s) => s.replace(/[.\/-]/g, ''))
-    .refine(validTaxId, 'Confira o CPF ou CNPJ.'),
+  document: taxId,
   amount: fee.refine((c) => c > 0, 'Informe um valor maior que zero.'),
   due: z.iso.date('Informe o primeiro vencimento.'),
 })
@@ -421,17 +423,27 @@ export const chargeOrder = z.strictObject({
   amount: fee.refine((c) => c > 0, 'Informe um valor maior que zero.'),
   due: z.iso.date('Informe o vencimento.'),
 })
+export const manualCharge = chargeOrder.extend({
+  due: chargeOrder.shape.due.refine((d) => !d.startsWith('0000-'), 'Confira a data de vencimento.'),
+  method: z.enum(['Pix', 'Boleto', 'Cartão', 'Dinheiro', 'Transferência']),
+  state: z.enum(['open', 'paid']),
+})
 export type ChargeMethod = z.infer<typeof chargeOrder>['method']
 export type Charge = {
   id: string
-  method: ChargeMethod
+  source: 'manual' | 'simulation'
+  method: z.infer<typeof manualCharge>['method']
   cents: number
   due: string
   session: string
   mode: string
   state: 'open' | 'late' | 'paid' | 'cancelled' | 'confirming'
 }
-export type ClinicCharge = Charge & { name: string; sent: number }
+export type ClinicCharge = Charge & {
+  name: string
+  sent: number
+  history: { state: 'open' | 'paid'; author: string; at: string }[]
+}
 export type ChargeList = {
   simulation: boolean
   today: string

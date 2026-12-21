@@ -1660,3 +1660,29 @@ nav .button[aria-current] {
     grid-column: 2;
   }
 }
+
+.receiver .check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  line-height: 1.5;
+}
+.receiver .check input {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  accent-color: #6543e8;
+}
+.receiver .integrationBody p {
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.receiver .badge + p {
+  margin-top: 8px;
+}
+@media (max-width: 480px) {
+  .receiver .actions > * {
+    width: 100%;
+  }
+}

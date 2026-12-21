@@ -31,7 +31,7 @@ function Status({ state, portal = false }: { state: Charge['state']; portal?: bo
   )
 }
 
-type Result = { pending: boolean; paid?: boolean }
+type Result = { pending?: boolean; paid?: boolean; manual?: boolean }
 function NewCharge({
   data,
   close,
@@ -43,15 +43,20 @@ function NewCharge({
 }) {
   const [selected, select] = useState(data.choices[0]?.appointment_id)
   const item = data.choices.find((c) => c.appointment_id === selected)
-  const form = useForm<Result>('charges', saved, 'POST', {
+  const manual = !data.simulation
+  const form = useForm<Result>(manual ? 'charges/manual' : 'charges', saved, 'POST', {
     appointment_id: selected,
     patient_id: item?.patient_id,
     revision: item?.revision,
   })
   return (
     <Modal
-      title="Nova cobrança"
-      subtitle="Simulação local · Sem envio externo ou movimentação de dinheiro."
+      title={manual ? 'Lançamento manual' : 'Nova cobrança'}
+      subtitle={
+        manual
+          ? 'Registre um valor a receber ou já recebido fora do Psique. O paciente verá o lançamento no extrato.'
+          : 'Simulação local · Sem envio externo ou movimentação de dinheiro.'
+      }
       close={close}
       pending={form.pending}
     >
@@ -94,7 +99,7 @@ function NewCharge({
             </div>
             {form.field('due', 'Vencimento', {
               type: 'date',
-              min: data.today,
+              min: manual ? undefined : data.today,
               defaultValue: data.today,
             })}
           </div>
@@ -104,20 +109,40 @@ function NewCharge({
                 <option>Pix</option>
                 <option>Boleto</option>
                 <option>Cartão</option>
+                {manual && (
+                  <>
+                    <option>Dinheiro</option>
+                    <option>Transferência</option>
+                  </>
+                )}
               </>
             ),
           })}
-          <small>
-            O link do extrato ficará na caixa local privada. O checkout de cartão é simulado e não
-            solicita dados.
-          </small>
+          {manual ? (
+            <>
+              {form.field('state', 'Situação', {
+                choices: (
+                  <>
+                    <option value="open">A receber</option>
+                    <option value="paid">Já recebi o valor integral</option>
+                  </>
+                ),
+              })}
+              <small>O registro é definitivo. Não gera boleto, link ou transação no Asaas.</small>
+            </>
+          ) : (
+            <small>
+              O link do extrato ficará na caixa local privada. O checkout de cartão é simulado e não
+              solicita dados.
+            </small>
+          )}
           <Feedback error={form.error} />
           <div className="actions">
             <button type="button" className="secondary" onClick={close} disabled={form.pending}>
               Cancelar
             </button>
             <button className="primary" disabled={!item || form.pending}>
-              {form.pending ? 'Gerando…' : 'Gerar cobrança'}
+              {form.pending ? 'Salvando…' : manual ? 'Salvar lançamento' : 'Gerar cobrança'}
             </button>
           </div>
         </form>
@@ -126,6 +151,60 @@ function NewCharge({
   )
 }
 
+function ManualHistory({
+  item,
+  close,
+  saved,
+}: {
+  item: ClinicCharge
+  close: () => void
+  saved: (res: Result) => void
+}) {
+  const form = useForm<Result>('charges/' + item.id + '/receive', saved, 'POST', {
+    cents: item.cents,
+    consent: 'received',
+  })
+  return (
+    <Modal
+      title="Registro manual"
+      subtitle={item.name + ' · ' + session(item.session)}
+      pending={form.pending}
+      close={close}
+    >
+      <form onSubmit={form.submit}>
+        <h2>
+          {money(item.cents)} · {item.method}
+        </h2>
+        <p>Vencimento em {day(item.due)}</p>
+        {item.history.map((h) => (
+          <div className="bookingHelp" key={h.state}>
+            <b>{h.state === 'paid' ? 'Recebimento registrado' : 'Valor a receber'}</b>
+            <p>
+              {h.author} · {new Date(h.at).toLocaleString('pt-BR')}
+            </p>
+          </div>
+        ))}
+        {unpaid(item) && (
+          <p>
+            Confirme somente se já recebeu o valor integral. A baixa é definitiva e não movimenta
+            dinheiro.
+          </p>
+        )}
+        <Feedback error={form.error} />
+        <div className="actions">
+          <button type="button" className="secondary" onClick={close} disabled={form.pending}>
+            Voltar
+          </button>
+          {unpaid(item) && (
+            <button className="primary" disabled={form.pending}>
+              Confirmar recebimento
+            </button>
+          )}
+        </div>
+      </form>
+    </Modal>
+  )
+}
 export type ChargeFeed = { data?: ChargeList; error: string }
 export function Charges({
   feed,
@@ -138,20 +217,26 @@ export function Charges({
 }) {
   const { data, error } = feed
   const [filter, setFilter] = useState<Charge['state']>()
+  const [detail, show] = useState<ClinicCharge>()
   const [creating, create] = useState(false)
   const [pending, setPending] = useState('')
   const [failure, fail] = useState('')
   const [notice, notify] = useState('')
   function saved(result: Result) {
+    show(undefined)
     create(false)
     if (creating) setFilter(undefined)
     fail('')
     notify(
-      result.pending
-        ? 'Aguardando confirmação. Use Conciliar para consultar a reserva sem gerar outra cobrança.'
-        : result.paid
-          ? 'Pagamento simulado confirmado.'
-          : 'Link do extrato registrado para entrega na caixa local privada.',
+      result.manual
+        ? result.paid
+          ? 'Recebimento manual registrado.'
+          : 'Lançamento manual registrado.'
+        : result.pending
+          ? 'Aguardando confirmação. Use Conciliar para consultar a reserva sem gerar outra cobrança.'
+          : result.paid
+            ? 'Pagamento simulado confirmado.'
+            : 'Link do extrato registrado para entrega na caixa local privada.',
     )
     refresh()
   }
@@ -173,20 +258,6 @@ export function Charges({
     }
   }
   if (!data) return <Load error={error} />
-  if (!data.simulation)
-    return (
-      <section className="card integration">
-        <div className="sectionTitle">
-          <h2>Controle Financeiro</h2>
-          <p>Cobranças de pacientes indisponíveis.</p>
-        </div>
-        <div className="integrationBody">
-          <p>
-            O simulador local está desativado. O recebimento pelo Asaas ainda não está disponível.
-          </p>
-        </div>
-      </section>
-    )
   const rows = data.items.filter(
     (c) =>
       (!filter || c.state === filter) &&
@@ -197,7 +268,11 @@ export function Charges({
       <div className="row billHead chargeHead">
         <div>
           <h2>Controle Financeiro</h2>
-          <p>Simulação local · Cobranças de consultas sem pagamentos reais.</p>
+          <p>
+            {data.simulation
+              ? 'Simulação local · Cobranças de consultas sem pagamentos reais.'
+              : 'Registros manuais · Sem emissão pelo Asaas.'}
+          </p>
         </div>
         <div className="agendaTabs" role="group" aria-label="Filtrar cobranças">
           {[undefined, ...filters].map((f) => (
@@ -208,7 +283,7 @@ export function Charges({
         </div>
         <button className="primary" onClick={() => create(true)}>
           <Plus />
-          Nova cobrança
+          {data.simulation ? 'Nova cobrança' : 'Novo lançamento'}
         </button>
       </div>
       <Feedback error={failure || error} />
@@ -217,7 +292,10 @@ export function Charges({
           {notice}
         </p>
       )}
-      <section className="indicators billTotals chargeTotals" aria-label="Totais simulados">
+      <section
+        className="indicators billTotals chargeTotals"
+        aria-label={data.simulation ? 'Totais simulados' : 'Totais manuais'}
+      >
         {filters.map((f) => (
           <div
             key={f}
@@ -260,7 +338,11 @@ export function Charges({
                     <Status state={c.state} />
                   </td>
                   <td>
-                    {unpaid(c) || c.state === 'confirming' ? (
+                    {c.source === 'manual' ? (
+                      <button className="secondary" onClick={() => show(c)}>
+                        {unpaid(c) ? 'Dar baixa' : 'Histórico'}
+                      </button>
+                    ) : unpaid(c) || c.state === 'confirming' ? (
                       <button className="secondary" disabled={!!pending} onClick={() => act(c)}>
                         {pending === c.id
                           ? 'Aguarde…'
@@ -280,6 +362,7 @@ export function Charges({
           </table>
         )}
       </section>
+      {detail && <ManualHistory item={detail} close={() => show(undefined)} saved={saved} />}
       {creating && <NewCharge data={data} saved={saved} close={() => create(false)} />}
     </>
   )
@@ -345,23 +428,15 @@ export function Statement({
   useEffect(() => {
     if (chargeFragment()) history.replaceState(null, '', location.pathname)
   }, [])
-  if (!simulation)
-    return (
-      <>
-        <div className="portalTitle">
-          <h1>Financeiro</h1>
-          <p>Extrato de cobranças e pagamentos</p>
-        </div>
-        <p className="card empty">
-          Financeiro indisponível. Nenhum pagamento pode ser feito pelo portal.
-        </p>
-      </>
-    )
   return (
     <>
       <div className="portalTitle">
         <h1>Financeiro</h1>
-        <p>Extrato e segunda via · Simulação local, sem pagamentos reais.</p>
+        <p>
+          {simulation
+            ? 'Extrato e segunda via · Simulação local, sem pagamentos reais.'
+            : 'Extrato manual · Combine o pagamento diretamente com o consultório.'}
+        </p>
       </div>
       <section className="card billTable statement">
         {!charges.length ? (
@@ -377,7 +452,8 @@ export function Statement({
             </thead>
             <tbody>
               {charges.map((c) => {
-                const Icon = { Pix: QrCode, Boleto: Barcode, Cartão: CreditCard }[c.method]
+                const Icon =
+                  c.method === 'Pix' ? QrCode : c.method === 'Boleto' ? Barcode : CreditCard
                 return (
                   <tr key={c.id}>
                     <td>
@@ -394,7 +470,9 @@ export function Statement({
                       <Status state={c.state} portal />
                     </td>
                     <td>
-                      {unpaid(c) ? (
+                      {c.source === 'manual' ? (
+                        <small>Registro manual</small>
+                      ) : unpaid(c) ? (
                         <button className="primary" onClick={() => select(c.id)}>
                           <Icon />
                           {c.method === 'Cartão' ? 'Checkout simulado' : '2ª via ' + c.method}
@@ -410,7 +488,7 @@ export function Statement({
           </table>
         )}
       </section>
-      {selected && <Checkout id={selected} close={() => select('')} paid={paid} />}
+      {simulation && selected && <Checkout id={selected} close={() => select('')} paid={paid} />}
     </>
   )
 }

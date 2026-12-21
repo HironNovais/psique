@@ -197,7 +197,7 @@ test('Cobranças ficam fechadas por padrão e com Asaas de produção', async (t
     const { app, db, mail, outbox, localSecret } = await fixture(
       t,
       false,
-      undefined,
+      () => new Date('2032-03-02T12:00Z'),
       null,
       platform,
       undefined,
@@ -222,7 +222,12 @@ test('Cobranças ficam fechadas por padrão e com Asaas de produção', async (t
     await mail.run()
     assert.deepEqual(await letters(outbox), [])
     const get = (path: string) => app.inject({ url: '/api/' + path, cookies: { psique: a.staff } })
-    assert.deepEqual((await get('charges')).json(), { simulation: false, items: [], choices: [] })
+    assert.deepEqual((await get('charges')).json(), {
+      simulation: false,
+      items: [],
+      choices: [],
+      today: '2032-03-02',
+    })
     assert.equal((await get('summary')).json().outstanding, 0)
     for (const path of [
       'charges',

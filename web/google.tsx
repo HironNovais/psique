@@ -1,5 +1,6 @@
+import { Receiver } from './receiver.tsx'
 import { useEffect, useState } from 'react'
-import { CalendarDays, Link2, Plug, Video, Wallet } from 'lucide-react'
+import { CalendarDays, Link2, Plug, Video } from 'lucide-react'
 import type { Appointment, Connection, CalendarState } from '../contracts.ts'
 import { api, Feedback, Load, message, Modal, useData, useForm } from './common.tsx'
 
@@ -162,24 +163,7 @@ export function Integrations({
           </div>
         </div>
       </section>
-      {!personalOnly && (
-        <section className="card integration">
-          <div className="sectionTitle person">
-            <span className="icon">
-              <Wallet />
-            </span>
-            <div>
-              <h2>Asaas</h2>
-              <p>
-                {simulation
-                  ? 'Cobranças de pacientes em simulação local.'
-                  : 'Cobranças de pacientes indisponíveis.'}{' '}
-                Integração Asaas indisponível para pacientes.
-              </p>
-            </div>
-          </div>
-        </section>
-      )}
+      {!personalOnly && <Receiver simulation={simulation} />}
       {confirm && (
         <Modal
           title="Desconectar Google?"

@@ -1,3 +1,6 @@
+import { fakeReceiver } from './receiver-fake.ts'
+import { tokenHash } from '../server/auth.ts'
+import { seedSession } from './fixture.ts'
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
@@ -979,11 +982,11 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   try {
     const origin = await disabled.listen({ host: '127.0.0.1', port: 0 })
     await visitor.goto(origin + '/painel/cobrancas')
-    await visitor.getByText('Cobranças de pacientes indisponíveis.').waitFor()
+    await visitor.getByText(/Registros manuais/).waitFor()
     assert.equal(await button(visitor, 'Nova cobrança').count(), 0)
     await capture(visitor, 'cobrancas-desativadas')
     await recovery.goto(origin + pix.slice(url.length))
-    await recovery.getByText(/Financeiro indisponível/).waitFor()
+    await recovery.getByText(/Nenhuma cobrança no extrato/).waitFor()
     assert.equal(await recovery.getByRole('dialog').count(), 0)
     assert.deepEqual(
       (await (await recovery.request.get(origin + '/api/portal/me')).json()).charges,
@@ -1068,7 +1071,7 @@ test('Site, ativação profissional, fim da avaliação e análise administrativ
       await field('CRP público').fill('01/4567')
       await capture(page, 'cadastro-ativacao')
     } else assert.equal(await field('CRP público').count(), 0)
-    await field('CPF ou CNPJ do responsável').fill('12345678909')
+    await field('CPF ou CNPJ do responsável').fill('12.abc.345/01de-35')
     await field('Criar senha').fill(account.password)
     await field('Confirmar senha').fill(account.password)
     await page.getByRole('checkbox').check()
@@ -1120,7 +1123,7 @@ test('Site, ativação profissional, fim da avaliação e análise administrativ
   await button('Contratar plano').click()
   await page.getByLabel('Forma de pagamento').selectOption('CREDIT_CARD')
   await capture(page, 'plano-cartao')
-  await field('CPF ou CNPJ do titular').fill('12345678909')
+  await field('CPF ou CNPJ do titular').fill('12ABC34501DE35')
   await page.getByRole('checkbox', { name: /Confirmo a contratação/ }).check()
   await button('Confirmar contratação').click()
   const checkout = link('Abrir checkout do Asaas')
@@ -1176,7 +1179,7 @@ test('Site, ativação profissional, fim da avaliação e análise administrativ
   await capture(page, 'ciclo-retomada')
   await button('Contratar plano').click()
   await page.getByLabel('Forma de pagamento').selectOption('BOLETO')
-  await field('CPF ou CNPJ do titular').fill('12345678909')
+  await field('CPF ou CNPJ do titular').fill('12ABC34501DE35')
   await page.getByRole('checkbox', { name: /Confirmo a contratação/ }).check()
   await button('Confirmar contratação').click()
   await link('Abrir fatura').waitFor()
@@ -1599,4 +1602,84 @@ test('Aparência do consultório, contato público, portal e preferência de lem
   await page.waitForURL(url + '/entrar')
   assert.equal(await page.locator('[data-palette]').count(), 0)
   assert.deepEqual(errors, [])
+})
+
+test('Conta independente do consultório, verificação, recebimento manual e extrato do paciente', async (t) => {
+  const fake = fakeReceiver()
+  const { db, app } = await fixture(
+    t,
+    true,
+    () => new Date('2032-03-05T15:00:00Z'),
+    null,
+    fake.platform,
+    undefined,
+    { receiver: fake.receiver },
+  )
+  const org = await seedOffice(db, 'titular@example.test', '15/300', 'Titular Exemplo')
+  const cookie = randomBytes(24).toString('hex')
+  const patient = randomBytes(24).toString('hex')
+  await seedSession(db, cookie, org.id)
+  await db.query(
+    `WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,fee_cents,portal_password)
+ VALUES($1,'Paciente Exemplo','paciente@example.test','Semanal',13200,'x') RETURNING id),
+ a AS (INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status)
+ SELECT $1,id,'2032-03-04T14:00Z','2032-03-04T14:50Z','Presencial','completed' FROM p)
+ INSERT INTO patient_sessions SELECT $2,$1,id,0,0,now()+interval '1 hour' FROM p`,
+    [org.psychologist_id, tokenHash(patient)],
+  )
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: 'pt-BR' }),
+    portal = await browser.newPage({ locale: 'pt-BR' })
+  for (const p of [page, portal]) p.setDefaultTimeout(5500)
+  await page.context().addCookies([{ url, name: 'psique', value: cookie }])
+  await portal.context().addCookies([{ url, name: 'psique_patient', value: patient }])
+  const btn = (name: string) => page.getByRole('button', { name, exact: true })
+  const modal = page.getByRole('dialog')
+  const submit = (name: string) => modal.getByRole('button', { name, exact: true }).click()
+  await page.goto(url + '/painel/integracoes')
+  await btn('Conectar Asaas').press('Enter')
+  await capture(page, 'receber-conectar')
+  await submit('Conectar Asaas')
+  await page.getByText('Confirme a titularidade e as permissões.').waitFor()
+  await capture(page, 'receber-erro')
+  await modal.getByLabel('CPF ou CNPJ do titular no Asaas').fill('12.abc.345/01de-35')
+  await modal.getByLabel('Chave de API dedicada').fill(fake.issue())
+  await modal.getByRole('checkbox').check()
+  await submit('Conectar Asaas')
+  await page.getByText('Conta verificada', { exact: true }).waitFor()
+  assert.equal(await page.locator('input[type=password]').count(), 0)
+  await capture(page, 'receber-conta')
+  await btn('Verificar conexão').click()
+  await submit('Verificar conexão')
+  await page.getByText('Conta verificada no Asaas.').waitFor()
+  await page.getByRole('link', { name: 'Ver lançamentos' }).click()
+  await btn('Novo lançamento').click()
+  await modal.getByLabel('Forma de pagamento').selectOption('Dinheiro')
+  await modal.getByLabel('Vencimento').fill('2032-03-04')
+  await capture(page, 'receber-novo')
+  await submit('Salvar lançamento')
+  await btn('Dar baixa').waitFor()
+  await capture(page, 'receber-lista')
+  await portal.goto(url + '/portal/financeiro')
+  await portal.getByText('Vencido', { exact: true }).waitFor()
+  await portal.getByText('Registro manual').waitFor()
+  assert.equal(await portal.locator('table button').count(), 0)
+  await capture(portal, 'receber-extrato')
+  await btn('Dar baixa').click()
+  await capture(page, 'receber-baixa')
+  await submit('Confirmar recebimento')
+  await btn('Histórico').click()
+  await modal.getByText('Recebimento registrado').waitFor()
+  await capture(page, 'receber-historico')
+  await page.keyboard.press('Escape')
+  await page.goto(url + '/painel/integracoes')
+  await btn('Desconectar Asaas').click()
+  await submit('Desconectar Asaas')
+  await page.getByText('Acesso removido', { exact: true }).waitFor()
+  await portal.reload()
+  await portal.getByText('Pago', { exact: true }).waitFor()
+  await capture(portal, 'receber-pago')
+  assert.equal(fake.control.unexpected, false)
 })

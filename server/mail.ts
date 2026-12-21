@@ -266,7 +266,7 @@ export function createMail(
       } = await tx.query(
         `SELECT c.id FROM patient_charges c JOIN appointments ap
      ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id
-     WHERE c.psychologist_id=$1 AND c.patient_id=$2 AND c.id=$3 AND c.state IN ('open','late')
+     WHERE c.psychologist_id=$1 AND c.patient_id=$2 AND c.id=$3 AND c.source='simulation' AND c.state IN ('open','late')
      AND ap.status<>'cancelled' FOR UPDATE OF c FOR SHARE OF ap`,
         [...keys, j.charge_id],
       )
