@@ -768,9 +768,9 @@ nav .button[aria-current] {
   border: 1px solid #fde68a;
 }
 .patientTable th:last-child {
-  width: 144px;
+  width: 192px;
 }
-.patientTable td:last-child button {
+.patientTable td:last-child .actions > button {
   margin: 0;
   width: 44px;
 }
@@ -1488,7 +1488,7 @@ nav .button[aria-current] {
   overflow-wrap: anywhere;
 }
 .patientTable.limitedPatients th:last-child {
-  width: 96px;
+  width: 144px;
 }
 @media (max-width: 950px) {
   .patientTable.limitedPatients table {

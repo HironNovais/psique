@@ -97,6 +97,8 @@ npm run test:browser
 
 O teste de navegador compila o cliente, abre um servidor HTTP local em porta livre e salva as capturas em `private/evidence/`. Não versionar capturas, credenciais nem dados locais.
 
+O servidor carrega no início apenas os arquivos JS, CSS e fontes WOFF/WOFF2 públicos gerados pelo Vite em `dist/assets`. Reinicie após uma nova compilação. Em cada atualização confira `npm audit --omit=dev` contra o registro público, o processamento de imagens com `sharp` e o carregamento das telas em instalação limpa.
+
 ### Prontidão e recuperação
 
 Com o servidor em execução, use `curl -fsS http://127.0.0.1:3000/api/ready`. A rota responde 200 com `{"ready":true}` após consultar o esquema do PostgreSQL e 503 com `{"ready":false}` em falha. O Compose usa essa rota para avaliar a aplicação. A disponibilidade do processo ou do banco isolado não comprova funcionamento de workers e provedores.
@@ -210,6 +212,10 @@ Na atualização do esquema, horários antigos passam a um período por dia sele
 5. Com dois psicólogos, repita o cadastro com o mesmo e-mail de paciente e senhas diferentes. Confira a separação de contatos, agenda e extrato. Teste a recuperação pela opção **Esqueci minha senha** do perfil correto e verifique que a senha anterior deixa de funcionar.
 
 O fuso inicial segue `CLINIC_TIMEZONE` (padrão `America/Sao_Paulo`) até o titular escolher outro em **Disponibilidade**. A troca muda o horário exibido na agenda, no portal, nos dados de sessão do extrato e em novos lembretes. Os instantes das consultas, links manuais e valores registrados permanecem intactos. Vencimentos e regras financeiras continuam na referência da instalação, independente da edição do calendário.
+
+### Baixar uma cópia dos dados
+
+No portal, use **Meu Perfil → Baixar meus dados**. No painel, abra **Pacientes** e escolha o ícone de download na linha de uma pessoa. Para o conjunto completo, o titular usa **Exportar consultório** e o profissional adicional usa **Exportar meus pacientes**. Confira o escopo, informe a senha atual e confirme. A cópia JSON UTF-8 contém dados sensíveis. Use apenas dispositivo privado. O [formato v1, permissões e atendimento durante suspensão](docs/PRIVACIDADE.md) detalham os limites da cópia. O acesso continua disponível em atraso e após a avaliação.
 
 ### Recuperar a senha em ambiente local
 

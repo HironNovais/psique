@@ -12,9 +12,10 @@ import { withCreationAccess } from './db.ts'
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify'
 import cookie from '@fastify/cookie'
 import rateLimit from '@fastify/rate-limit'
-import files from '@fastify/static'
+import { exportRoutes } from './export.ts'
+import type { Socket } from 'node:net'
 import { resolve } from 'node:path'
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { credentials, psychologist, lead, status } from '../contracts.ts'
@@ -68,6 +69,28 @@ export async function createApp(
       : null
   const mail = createMail(db, delivery, clock, zone, simulation, platform?.mode ?? null, receiving)
   const app = Fastify({ bodyLimit: 8192 })
+  // No Node 24, closeIdleConnections não alcança pré-conexões TCP sem
+  // primeiro pedido. Preserve inclusive cabeçalhos parcialmente recebidos.
+  const fresh = new Set<Socket>()
+  let stopping = false
+  app.server.on('connection', (socket) => {
+    if (stopping && socket.bytesRead === 0) return socket.destroy()
+    fresh.add(socket)
+    socket.once('close', () => fresh.delete(socket))
+  })
+  app.server.on('request', (request, response) => {
+    fresh.delete(request.socket)
+    // Um pedido ativo no início da parada pode voltar a ficar ocioso
+    // depois da varredura de server.close(). Aguarde o fim da resposta.
+    response.once('finish', () => {
+      if (stopping) setImmediate(() => app.server.closeIdleConnections())
+    })
+  })
+  app.addHook('preClose', async () => {
+    stopping = true
+    for (const socket of fresh) if (socket.bytesRead === 0) socket.destroy()
+  })
+
   await app.register(cookie)
   await app.register(rateLimit, { global: false })
   app.addHook('onRequest', async (request, reply) => {
@@ -286,6 +309,7 @@ export async function createApp(
   const care = careAccess(app, db, (req, reply) => authorize(req, reply, 'profile'), clock, zone)
   await googleRoutes(app, db, care, google, clock)
   await portalRoutes(app, db, mail, clock, zone, care)
+  exportRoutes(app, db, clock, zone, mail)
   await clinicRoutes(app, db, care, clock, zone, simulation, mail.receiverMode)
   app.get('/api/me', async (req, reply) => {
     const user = await authorize(req, reply, 'profile')
@@ -376,11 +400,19 @@ export async function createApp(
   )
 
   if (serveWeb) {
-    await app.register(files, { root: resolve('dist'), serve: false })
-    app.get('/assets/:name', async (req, reply) => {
-      const { name } = z.object({ name: z.string().regex(/^[\w.-]+$/) }).parse(req.params)
-      return reply.sendFile('assets/' + name)
-    })
+    // Só os arquivos públicos gerados pelo Vite. Nenhum caminho vem da requisição.
+    const types = new Map([
+      ['js', 'text/javascript; charset=utf-8'],
+      ['css', 'text/css; charset=utf-8'],
+      ['woff', 'font/woff'],
+      ['woff2', 'font/woff2'],
+    ])
+    for (const asset of await readdir(resolve('dist/assets'), { withFileTypes: true })) {
+      const type = types.get(asset.name.split('.').at(-1)!)
+      if (!asset.isFile() || !type || !/^[-\w]+\.[a-z0-9]+$/.test(asset.name)) continue
+      const bytes = await readFile(resolve('dist/assets', asset.name))
+      app.get('/assets/' + asset.name, async (_, reply) => reply.type(type).send(bytes))
+    }
     const html = (await readFile(resolve('dist/index.html'), 'utf8')).replace(
       '<html ',
       mail.local ? '<html data-mail="local" ' : '<html data-mail="remote" ',

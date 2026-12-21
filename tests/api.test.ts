@@ -1,3 +1,6 @@
+import { createConnection } from 'node:net'
+import { once } from 'node:events'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { checkEnvironment } from '../server/installation.ts'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -678,5 +681,47 @@ test('Inicialização exige configuração coerente por provedor e cookies segur
     { ASAAS_PLATFORM_CHECKOUT_RETURN: 'https://example.test' },
   ]) {
     assert.throws(() => checkEnvironment(env))
+  }
+})
+
+test('encerramento HTTP libera pré-conexão ociosa e conclui resposta ativa com keep-alive', async (t) => {
+  const { app } = await fixture(t)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  app.get('/em-andamento', async () => {
+    await gate
+    return 'resposta completa'
+  })
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const port = Number(new URL(url).port)
+  const signal = AbortSignal.timeout(5000)
+  const accepted = once(app.server, 'connection', { signal })
+  const spare = createConnection(port, '127.0.0.1').resume()
+  await accepted
+  const active = createConnection(port, '127.0.0.1')
+  let response = ''
+  active.setEncoding('utf8').on('data', (part) => (response += part))
+  try {
+    const started = once(app.server, 'request', { signal })
+    active.write('GET /em-andamento HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n')
+    await started
+    const finished = Promise.all([
+      once(spare, 'end', { signal }),
+      once(active, 'end', { signal }),
+      app.close(),
+    ])
+    await nextTurn()
+    assert.equal(app.server.listening, false)
+    release()
+    await finished
+    assert.equal(spare.bytesRead, 0)
+    assert.match(response, /^HTTP\/1.1 200 /)
+    assert.ok(response.endsWith('resposta completa'))
+  } finally {
+    release()
+    active.destroy()
+    spare.destroy()
   }
 })

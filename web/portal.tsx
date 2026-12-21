@@ -1,3 +1,4 @@
+import { ExportButton } from './export.tsx'
 import { PatientReminders } from './preferences.tsx'
 import { Statement, unpaid, total } from './charges.tsx'
 import { useRef, useState } from 'react'
@@ -351,6 +352,9 @@ function Profile({ data, update }: { data: PortalData; update: (reminders: boole
           allowed={data.office_reminders}
           update={update}
         />
+        <div className="profileDownload">
+          <ExportButton personal />
+        </div>
       </section>
     </>
   )

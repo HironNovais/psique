@@ -118,6 +118,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   const root = await open()
   await root.getByText(/não há profissionais/).waitFor()
   await root.getByText('Área profissional').click()
+  await root.getByLabel('Senha', { exact: true }).waitFor()
   await capture(root, 'login')
   await enter(root, admin)
   await root.getByText(/Nenhum registro/).waitFor()
@@ -1835,4 +1836,82 @@ test('Mensagens externas com transporte injetado • convite, ativação e recup
   assert.equal(links.length, 2)
   assert.deepEqual(await readdir(outbox), [])
   assert.equal((await db.query("SELECT FROM mail_outbox WHERE state='accepted'")).rowCount, 2)
+})
+
+test('Exportação de JSON pelo titular, profissional e portal na restrição', async (t) => {
+  const { db, app } = await fixture(t, true)
+  const clinic = await seedOffice(db, 'titular@example.test', '03/7780', 'Titular Exemplo')
+  const org = clinic.psychologist_id
+  const password = randomBytes(23).toString('hex')
+  const hash = await hashPassword(password)
+  const pro = await seedMember(db, org, 'professional', 'membro@example.test', password)
+  await db.query('UPDATE accounts SET password_hash=$1 WHERE id=$2', [hash, clinic.id])
+  await db.query(
+    "UPDATE organizations SET billing_blocked=true,billing_grace_until='2025-01-01' WHERE id=$1",
+    [org],
+  )
+  await db.query(
+    `INSERT INTO patients(psychologist_id,professional_id,name,email,frequency,portal_password,fee_cents)
+ VALUES($1,$2,'João Exemplo','joao@example.test','Semanal',$3,15000),($1,$4,'Outra Pessoa','outra@example.test','Avulsa',$3,17000)`,
+    [org, clinic.id, hash, pro.id],
+  )
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: 'pt-BR' })
+  page.setDefaultTimeout(8000)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const check = async (name: string, scope: string, expected: number) => {
+    await button(name).press('Enter')
+    const submit = button('Confirmar e baixar')
+    const field = page.getByLabel('Senha atual')
+    await field.waitFor()
+    await capture(page, 'exportar-' + scope)
+    if (scope === 'patient') {
+      await field.fill(randomBytes(20).toString('hex'))
+      await submit.click()
+      await page.getByText('Confira sua senha e seu acesso aos dados.').waitFor()
+      assert.equal(await field.inputValue(), '')
+      await capture(page, 'exportar-erro')
+    }
+    await field.fill(password)
+    const [file] = await Promise.all([page.waitForEvent('download'), submit.click()])
+    assert.equal(file.suggestedFilename(), 'psique-' + scope + '-v1.json')
+    const data = await readFile(await file.path(), 'utf8')
+    assert.equal(JSON.parse(data).registros.length, expected)
+    assert.equal(JSON.parse(data).escopo, scope)
+    assert.doesNotMatch(data, /https:|portal_password|token|hash/)
+    if (scope === 'practice') assert.doesNotMatch(data, /João|centavos/)
+    else assert.match(data, /João/)
+    if (scope === 'self') assert.doesNotMatch(data, /Outra Pessoa|centavos/)
+    await file.delete()
+    await submit.waitFor({ state: 'hidden' })
+  }
+  for (const [id, scope] of [
+    [clinic.id, 'office'],
+    [pro.id, 'practice'],
+  ]) {
+    const key = randomBytes(20).toString('hex')
+    await seedSession(db, key, id)
+    await page.context().addCookies([{ url, name: 'psique', value: key }])
+    await page.goto(
+      url + '/painel/pacientes' + (scope === 'practice' ? '?professional_id=self' : ''),
+    )
+    const label = scope === 'office' ? 'Exportar consultório' : 'Exportar meus pacientes'
+    await button(label).waitFor()
+    await capture(page, 'exportar-lista-' + scope)
+    if (scope === 'office') await check('Exportar dados de João Exemplo', 'patient', 1)
+    await check(label, scope, scope === 'office' ? 2 : 1)
+  }
+  await page.goto(url + '/portal/entrar')
+  await page.getByLabel('Consultório').selectOption(org)
+  await page.getByLabel('E-mail de acesso').fill('joao@example.test')
+  await page.getByLabel('Senha', { exact: true }).fill(password)
+  await button('Entrar').click()
+  await page.waitForURL(url + '/portal')
+  await page.goto(url + '/portal/perfil')
+  await button('Baixar meus dados').waitFor()
+  await capture(page, 'exportar-perfil')
+  await check('Baixar meus dados', 'self', 1)
+  assert.equal((await db.query('SELECT FROM export_audit')).rowCount, 4)
 })

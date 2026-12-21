@@ -1477,3 +1477,20 @@ DO $$ BEGIN
 END $$;
 CREATE INDEX IF NOT EXISTS mail_retry ON mail_outbox(delivery_route,retry_at,created_at)
  WHERE state IN ('pending','uncertain');
+
+-- Apenas a autorização da cópia, sem arquivo, senha, sessão ou conteúdo.
+CREATE TABLE IF NOT EXISTS export_audit (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ organization_id uuid NOT NULL REFERENCES organizations(id),
+ actor_id uuid NOT NULL,
+ actor_role text NOT NULL CHECK(actor_role IN ('patient','owner','professional')),
+ scope text NOT NULL CHECK(scope IN ('self','patient','office','practice')),
+ patient_id uuid,
+ authorized_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ CHECK ((scope IN ('patient','self'))=(patient_id IS NOT NULL)),
+ CHECK ((actor_role='patient' AND scope='self' AND actor_id=patient_id)
+     OR (actor_role='owner' AND scope IN ('office','patient'))
+     OR (actor_role='professional' AND scope IN ('practice','patient')))
+);
+CREATE OR REPLACE TRIGGER preserve_export_audit BEFORE UPDATE OR DELETE ON export_audit
+ FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();

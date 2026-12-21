@@ -29,21 +29,22 @@ type Stored = ChargeRequest & {
   state: Charge['state']
   messageId?: string
 }
-const linked = `JOIN appointments ap ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id
+export const chargeJoins = `JOIN appointments ap ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id
  LEFT JOIN receiver_orders ro ON ro.organization_id=c.psychologist_id AND ro.charge_id=c.id
  LEFT JOIN receiver_accounts ra ON ra.organization_id=ro.organization_id AND ra.environment=ro.environment AND ra.wallet=ro.wallet`
 const session = `to_char(ap.starts_at AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=ap.psychologist_id),$2),'YYYY-MM-DD HH24:MI')`
-const projection = `c.id,c.source,CASE WHEN c.source='asaas' THEN invoice_shared(c.id) END AS shared,c.due::text,c.cents,c.method,coalesce(ro.mode,ap.mode) AS mode,ro.environment,
- ${session.replace('ap.starts_at', 'coalesce(ro.starts_at,ap.starts_at)')} AS session,
- CASE WHEN c.source='asaas' AND c.state IN ('open','late') AND (ra.state IS DISTINCT FROM 'connected' OR ro.environment IS DISTINCT FROM $4::text) THEN 'review'
+export const chargeState = ` CASE WHEN c.source='asaas' AND c.state IN ('open','late') AND (ra.state IS DISTINCT FROM 'connected' OR ro.environment IS DISTINCT FROM $4::text) THEN 'review'
  WHEN c.source='asaas' AND c.state NOT IN ('open','late') THEN c.state
  WHEN c.state='paid' THEN 'paid' WHEN ap.status='cancelled' THEN 'cancelled'
- WHEN c.state='open' AND c.due<($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date THEN 'late' ELSE c.state END AS state`
+ WHEN c.state='open' AND c.due<($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date THEN 'late' ELSE c.state END`
+const projection = `c.id,c.source,CASE WHEN c.source='asaas' THEN invoice_shared(c.id) END AS shared,c.due::text,c.cents,c.method,coalesce(ro.mode,ap.mode) AS mode,ro.environment,
+ ${session.replace('ap.starts_at', 'coalesce(ro.starts_at,ap.starts_at)')} AS session,
+ ${chargeState} AS state`
 export const statement = (
   simulation: boolean,
   mode: 'sandbox' | 'production' | null,
 ) => `ARRAY(SELECT row_to_json(item) FROM (
- SELECT ${projection.replace('$4::text', mode == null ? 'NULL' : mode === 'production' ? "'production'" : "'sandbox'")} FROM patient_charges c ${linked}
+ SELECT ${projection.replace('$4::text', mode == null ? 'NULL' : mode === 'production' ? "'production'" : "'sandbox'")} FROM patient_charges c ${chargeJoins}
  WHERE c.source${simulation ? "='simulation'" : "<>'simulation'"} AND c.psychologist_id=v.psychologist_id AND c.patient_id=v.id AND c.state<>'confirming'
  ORDER BY c.due DESC,c.id) item) AS charges`
 
@@ -51,7 +52,7 @@ async function locked(tx: PoolClient, owner: string, key: string, byReference = 
   return (
     await tx.query<Stored>(
       `SELECT c.*,c.due::text FROM patient_charges c
- ${linked} JOIN patients p ON p.psychologist_id=c.psychologist_id AND p.id=c.patient_id
+ ${chargeJoins} JOIN patients p ON p.psychologist_id=c.psychologist_id AND p.id=c.patient_id
  JOIN clinics a ON a.psychologist_id=c.psychologist_id
  WHERE c.source='simulation' AND c.psychologist_id=$1 AND c.${byReference ? 'reference' : 'id'}=$2 AND ap.status<>'cancelled'
  AND a.active FOR UPDATE OF c FOR SHARE OF ap,a,p`,
@@ -135,7 +136,7 @@ export function chargeRoutes(
  ARRAY(SELECT json_build_object('state',r.state,'author',a.name,'at',r.recorded_at)
  FROM manual_receipts r JOIN accounts a ON a.id=r.actor
  WHERE r.organization_id=c.psychologist_id AND r.patient_id=c.patient_id AND r.charge_id=c.id
- ORDER BY r.recorded_at,r.state) AS history FROM patient_charges c ${linked}
+ ORDER BY r.recorded_at,r.state) AS history FROM patient_charges c ${chargeJoins}
  JOIN patients p ON p.id=c.patient_id AND p.psychologist_id=c.psychologist_id
  WHERE c.psychologist_id=$1 AND c.source${mail.simulation ? "='simulation'" : "<>'simulation'"} ORDER BY c.due,c.id) item) AS items,
  ARRAY(SELECT row_to_json(choice) FROM (
@@ -178,7 +179,7 @@ export function chargeRoutes(
       const status = await ownerWrite(db, owner, req, async (tx, actor) => {
         const row = (
           await tx.query(
-            `SELECT c.state,ap.status FROM patient_charges c ${linked}
+            `SELECT c.state,ap.status FROM patient_charges c ${chargeJoins}
  WHERE c.psychologist_id=$1 AND c.id=$2 AND c.source='manual' AND c.cents=$3
  FOR UPDATE OF c FOR SHARE OF ap`,
             [owner, id, input.cents],
@@ -346,7 +347,7 @@ export function chargeRoutes(
           } = await tx.query(
             `WITH viewer AS (${viewer} FOR SHARE OF a,p,s)
  SELECT ${projection.replace('$4::text', 'NULL')},c.psychologist_id FROM viewer v JOIN patient_charges c ON c.psychologist_id=v.psychologist_id AND c.patient_id=v.id
- ${linked} WHERE c.source='simulation' AND c.id=$4 AND c.state IN ('open','late') AND ap.status<>'cancelled' FOR UPDATE OF c FOR SHARE OF ap`,
+ ${chargeJoins} WHERE c.source='simulation' AND c.id=$4 AND c.state IN ('open','late') AND ap.status<>'cancelled' FOR UPDATE OF c FOR SHARE OF ap`,
             [portalToken(req), zone, clock(), id],
           )
           if (!item) return

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ExportButton } from './export.tsx'
 import {
   CalendarCheck,
   Users,
@@ -345,6 +346,7 @@ export function Patients({
             ))}
           </div>
         )}
+        {!coordinator && <ExportButton limited={limited} />}
         {!readOnly && !coordinator && (
           <button className="primary" disabled={!create} onClick={create}>
             <UserPlus />
@@ -376,7 +378,7 @@ export function Patients({
                     <th>Portal</th>
                   </>
                 )}
-                {!coordinator && !readOnly && <th>Ações</th>}
+                {!coordinator && <th>Ações</th>}
               </tr>
             </thead>
             <tbody>
@@ -418,18 +420,21 @@ export function Patients({
                       </td>
                     </>
                   )}
-                  {!coordinator && !readOnly && (
+                  {!coordinator && (
                     <td>
                       <div className="actions">
-                        <button
-                          className="secondary"
-                          title="Editar"
-                          aria-label={'Editar ' + person.name}
-                          onClick={() => edit(person)}
-                        >
-                          <Pencil />
-                        </button>
-                        {!limited && (
+                        <ExportButton person={person} limited={limited} />
+                        {!readOnly && (
+                          <button
+                            className="secondary"
+                            title="Editar"
+                            aria-label={'Editar ' + person.name}
+                            onClick={() => edit(person)}
+                          >
+                            <Pencil />
+                          </button>
+                        )}
+                        {!limited && !readOnly && (
                           <button
                             className="error"
                             title="Excluir"

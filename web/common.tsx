@@ -38,11 +38,11 @@ if (/^\/(painel|portal)(\/|$)/.test(location.pathname))
     if (e.persisted) location.reload()
   })
 const contexts = new Map<string, string>()
-export async function api<T>(
+async function request(
   path: string,
   body?: object,
   method = body ? 'POST' : 'GET',
-): Promise<T> {
+): Promise<Response> {
   if (/^(patients|appointments|availability|summary)(\/|$)/.test(path)) path += scopeSuffix
   if (/^google(\/|$)/.test(path)) path += '?professional_id=self'
   const area = path.startsWith('portal/') ? 'portal' : 'staff'
@@ -71,6 +71,7 @@ export async function api<T>(
     response.status === 401 &&
     (path === 'portal/me' ||
       path === 'portal/reminders' ||
+      path === 'portal/export' ||
       path.startsWith('portal/appointments/') ||
       path.startsWith('portal/charges/'))
   )
@@ -81,13 +82,41 @@ export async function api<T>(
           ? '/portal/entrar?destino=sessoes'
           : '/portal/entrar?expirada',
     )
-  const data = await response.json()
   if (!response.ok) {
+    const data = await response.json()
     const error = new RequestError(data.message)
     error.fields = data.fields ?? {}
     throw error
   }
-  return data
+  return response
+}
+export async function api<T>(path: string, body?: object, method?: string): Promise<T> {
+  return (await request(path, body, method)).json()
+}
+export async function downloadExport(
+  scope: 'office' | 'practice' | 'patient' | 'self',
+  password: string,
+  patient_id?: string,
+) {
+  const response = await request(scope === 'self' ? 'portal/export' : 'export', {
+    scope,
+    password,
+    patient_id,
+    confirm: 'export-v1',
+  })
+  const name = 'psique-' + scope + '-v1.json'
+  if (response.headers.get('content-disposition') !== 'attachment; filename="' + name + '"')
+    throw new Error()
+  const file = await response.blob()
+  if (!file.size) throw new Error()
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(file)
+  link.download = name
+  try {
+    link.click()
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+  }
 }
 export function message(error: unknown) {
   return error instanceof RequestError ? error.message : 'Falha na conexão. Tente novamente.'
