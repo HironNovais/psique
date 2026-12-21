@@ -38,6 +38,14 @@ async function audit(
   )
 }
 
+async function share(tx: PoolClient, id: string, revision: number, actor: string, now: Date) {
+  await tx.query(
+    `INSERT INTO receiver_sharing(charge_id,contact_revision,actor,recorded_at,consent)
+ VALUES($1,$2,$3,$4,'share-v1') ON CONFLICT DO NOTHING`,
+    [id, revision, actor, now],
+  )
+}
+
 async function reserve({ db, b, clock, zone }: Context, org: string, req: FastifyRequest) {
   const input = hostedOrder.parse(req.body)
   if (input.environment !== b.config.mode || !b.config.webhook) return
@@ -56,9 +64,9 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
     const row = (
       await tx.query(
         `WITH visit AS (
- SELECT ap.* FROM appointments ap JOIN organizations a ON a.id=ap.psychologist_id WHERE ap.psychologist_id=$1
+ SELECT ap.* FROM appointments ap JOIN organizations a ON a.id=ap.psychologist_id JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id WHERE ap.psychologist_id=$1 AND p.contact_revision=$16
  AND ap.patient_id=$2 AND ap.id=$3 AND ap.revision=$4 AND ap.status<>'cancelled'
- AND $7::date>=($9::timestamptz AT TIME ZONE coalesce(a.calendar_zone,$10))::date FOR SHARE OF ap),
+ AND $7::date>=($9::timestamptz AT TIME ZONE coalesce(a.calendar_zone,$10))::date FOR SHARE OF ap,p),
  saved AS (INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,reference,source)
  SELECT psychologist_id,patient_id,id,$5,$6,$7,$8,'asaas' FROM visit
  ON CONFLICT(psychologist_id,appointment_id) DO NOTHING RETURNING id)
@@ -80,10 +88,12 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
           input.version,
           payerTag(b.config.master, ref, input.payer, input.document),
           actor.id,
+          input.contact_revision,
         ],
       )
     ).rows[0]
     if (!row) return
+    await share(tx, row.charge_id, input.contact_revision, actor.id, clock())
     await audit(tx, row.charge_id, 'reserve', 'confirming', clock(), actor.id)
     return { id: row.charge_id as string, input }
   })
@@ -106,6 +116,10 @@ async function drive(
       const actor = req ? await requireOwner(tx, org, req) : undefined
       const row = await readOrder(tx, org, id, b, clock, zone)
       if (!row) return { missing: true }
+      if (!row.shared && ['resend', 'resume'].includes(step)) return { missing: true }
+      if (!row.shared && ['customer', 'issue'].includes(step)) return { pending: true }
+      const inTime = () =>
+        new Intl.DateTimeFormat('sv-SE', { timeZone: row.timezone }).format(clock()) <= row.due
       const keys = [org, id]
       if (step === 'resume' && row.issuing_at) return { missing: true }
       if (step === 'resend' && (row.state !== 'open' || row.stop_at || row.today > row.due))
@@ -170,7 +184,7 @@ async function drive(
         if (
           !req ||
           !['resume', 'customer'].includes(step) ||
-          row.today > row.due ||
+          !inTime() ||
           row.version !== client.version
         )
           return failure()
@@ -188,6 +202,7 @@ async function drive(
         if (issue && req) {
           await requireHook(tx, b, org, client)
           await requireOwner(tx, org, req)
+          if (!inTime()) return failure()
         }
         result = await inspectInvoice(client, row, issue, pin('payment_id'))
         if (step === 'remove' && row.delete_at && result.state === 'stopping') {
@@ -212,6 +227,8 @@ async function drive(
       await save(state, remove ? 'reserve-delete' : step, state === 'review' ? undefined : remote)
       const message =
         url &&
+        row.shared &&
+        inTime() &&
         (step === 'resend' || !['open', 'late'].includes(row.state)) &&
         (
           await tx.query(
@@ -276,6 +293,31 @@ export function receivingRoutes(app: FastifyInstance, ctx: Context, owner: Owner
       state: result.state,
       queued: !!result.message,
     })
+  })
+  app.post(path + '/:id/share', limits, async (req, reply) => {
+    const org = await owner(req, reply)
+    if (!org) return
+    z.strictObject({}).parse(req.query)
+    const { id } = param.parse(req.params)
+    const input = z
+      .strictObject({ contact_revision: z.int().positive(), consent: z.literal('share-v1') })
+      .parse(req.body)
+    const granted = await ownerWrite(db, org, req, async (tx, actor) => {
+      const row = await readOrder(tx, org, id, b, clock, zone)
+      if (
+        !row ||
+        row.stop_at ||
+        row.contact_revision !== input.contact_revision ||
+        row.today > row.due ||
+        !(row.state === 'open' || (!row.issuing_at && ['confirming', 'review'].includes(row.state)))
+      )
+        return false
+      await share(tx, id, input.contact_revision, actor.id, clock())
+      return true
+    })
+    if (!granted)
+      return reply.code(409).send({ message: 'Confira a cobrança e o cadastro atual do paciente.' })
+    return { shared: true }
   })
   for (const action of ['resend', 'reconcile', 'resume'] as const) {
     app.post(path + '/:id/' + action, limits, async (req, reply) => {

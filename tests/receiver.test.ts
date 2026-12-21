@@ -481,7 +481,8 @@ async function billing(t: TestContext, offline = false) {
       document: '12.abc.345/01de-35',
       version: 1,
       environment: 'sandbox',
-      consent: 'issue',
+      consent: 'issue-and-share-v1',
+      contact_revision: 1,
     }
   }
   const emit = (data: object, user = 'a') => f.call('receiver/charges', data, user)
@@ -746,7 +747,7 @@ test('B • segunda via e fila revalidam conta, vencimento e pagabilidade mesmo 
   const enqueue = async () =>
     (
       await f.db.query(
-        "INSERT INTO mail_outbox(kind,psychologist_id,patient_id,charge_id,resend) SELECT 'patient_charge',psychologist_id,patient_id,id,true FROM patient_charges WHERE id=$1 RETURNING id",
+        "INSERT INTO mail_outbox(kind,psychologist_id,patient_id,charge_id,resend,contact_revision) SELECT 'patient_charge',psychologist_id,patient_id,id,true,1 FROM patient_charges WHERE id=$1 RETURNING id",
         [item.id],
       )
     ).rows[0].id
@@ -815,6 +816,78 @@ test('B • rotação e revogação sob lock impedem uso da chave antiga durante
   assert.equal((await f.action(item.id, 'resend')).statusCode, 202)
   assert.equal((await f.items())[0].sent, 1)
 })
+
+test('B • autorização vinculada ao contato e à fatura, fila antiga bloqueada após reconfirmação', async (t) => {
+  const f = await billing(t)
+  const input = await f.create()
+  assert.equal((await f.emit({ ...input, consent: 'issue' })).statusCode, 400)
+  assert.equal((await f.emit({ ...input, contact_revision: 2 })).statusCode, 409)
+  assert.equal((await f.emit(input)).statusCode, 201)
+  const [item] = await f.items()
+  const job = (
+    await f.db
+      .query(`INSERT INTO mail_outbox(kind,psychologist_id,patient_id,charge_id,resend,contact_revision)
+ SELECT 'patient_charge',psychologist_id,patient_id,id,true,1 FROM patient_charges RETURNING id`)
+  ).rows[0]
+  await f.db.query("UPDATE patients SET email='outro@example.test' WHERE id=$1", [input.patient_id])
+  assert.equal((await f.portal())[0].shared, false)
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  assert.equal((await f.action(item.id, 'resend')).statusCode, 404)
+  const confirm = (revision: number, user = 'a') =>
+    f.call(
+      'receiver/charges/' + item.id + '/share',
+      { contact_revision: revision, consent: 'share-v1' },
+      user,
+    )
+  assert.equal((await confirm(1)).statusCode, 409)
+  assert.equal((await confirm(2, 'b')).statusCode, 409)
+  assert.deepEqual(
+    (await Promise.all([confirm(2), confirm(2)])).map((x) => x.statusCode),
+    [200, 200],
+  )
+  assert.equal((await f.db.query('SELECT FROM receiver_sharing')).rowCount, 2)
+  await f.app.getDecorator<import('../server/mail.ts').Mail>('mail').run(job.id)
+  assert.equal(
+    (await f.db.query('SELECT state FROM mail_outbox WHERE id=$1', [job.id])).rows[0].state,
+    'discarded',
+  )
+  assert.equal((await f.via(item.id)).statusCode, 302)
+  await f.db.query("UPDATE patients SET name='Outro' WHERE id=$1", [input.patient_id])
+  await initialize(f.db)
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  assert.equal((await f.items())[0].sent, 1)
+  assert.deepEqual(f.settings.posts, ['webhooks', 'customers', 'payments'])
+})
+
+for (const method of ['Pix', 'Boleto', 'Cartão']) {
+  test(
+    'B • vencimento local ou remoto encerra segunda via, preserva baixa posterior e reserva de ' +
+      method,
+    async (t) => {
+      const f = await billing(t)
+      const input = await f.create('a', method)
+      await f.emit(input)
+      const [item] = await f.items()
+      const remote = f.resource()
+      remote.status = 'OVERDUE'
+      assert.equal((await f.via(item.id)).statusCode, 404)
+      await f.action(item.id)
+      assert.equal((await f.portal())[0].state, 'late')
+      assert.equal((await f.action(item.id, 'resend')).statusCode, 404)
+      f.advance()
+      remote.status = 'PENDING'
+      assert.equal((await f.via(item.id)).statusCode, 404)
+      await f.action(item.id)
+      assert.equal((await f.portal())[0].state, 'late')
+      assert.equal((await f.emit({ ...input, due: '2032-03-07' })).statusCode, 409)
+      remote.status = 'RECEIVED'
+      await f.action(item.id)
+      assert.equal((await f.portal())[0].state, 'paid')
+      assert.deepEqual(f.settings.posts, ['webhooks', 'customers', 'payments'])
+      assert.equal((await f.items())[0].sent, 1)
+    },
+  )
+}
 
 test('B • primeira leitura indisponível fixa IDs e impede substituição por outra fatura', async (t) => {
   const f = await billing(t)

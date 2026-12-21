@@ -639,6 +639,10 @@ CREATE OR REPLACE VIEW eligible_team_invites AS
  ));
 
 -- Cadastro do titular. Solicitar um link não cria usuário nem reserva um e-mail.
+CREATE TABLE IF NOT EXISTS mail_identity (
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+ fingerprint text NOT NULL
+);
 CREATE TABLE IF NOT EXISTS signup_key (
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
  fingerprint text NOT NULL
@@ -1390,6 +1394,31 @@ CREATE OR REPLACE TRIGGER protect_receiver_history BEFORE UPDATE OR DELETE ON re
  FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
 CREATE OR REPLACE TRIGGER protect_receiver_events BEFORE UPDATE OR DELETE ON receiver_events
  FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+
+-- Uma emissão anterior não comprova autorização para o contato atual.
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS contact_revision integer NOT NULL DEFAULT 1;
+ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS contact_revision integer;
+CREATE OR REPLACE FUNCTION track_patient_contact() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ NEW.contact_revision:=OLD.contact_revision+CASE WHEN (NEW.name,NEW.email) IS DISTINCT FROM (OLD.name,OLD.email) THEN 1 ELSE 0 END;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER track_patient_contact BEFORE UPDATE ON patients
+ FOR EACH ROW EXECUTE FUNCTION track_patient_contact();
+CREATE TABLE IF NOT EXISTS receiver_sharing (
+ charge_id uuid NOT NULL REFERENCES receiver_orders(charge_id),
+ contact_revision integer NOT NULL,
+ actor uuid NOT NULL, recorded_at timestamptz NOT NULL,
+ consent text NOT NULL CHECK(consent='share-v1'),
+ PRIMARY KEY(charge_id,contact_revision)
+);
+CREATE OR REPLACE TRIGGER preserve_receiver_sharing BEFORE UPDATE OR DELETE ON receiver_sharing
+ FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+CREATE OR REPLACE FUNCTION invoice_shared(charge uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT EXISTS(SELECT FROM receiver_sharing s JOIN receiver_orders o ON o.charge_id=s.charge_id
+ JOIN patients p ON p.psychologist_id=o.organization_id AND p.id=o.patient_id
+ WHERE s.charge_id=charge AND p.contact_revision=s.contact_revision)
+$$;
 
 -- Mudança de consulta retira a segunda via na mesma transação. Conclusão
 -- isolada preserva a dívida. Nunca desfazer o pedido ao voltar ao horário.

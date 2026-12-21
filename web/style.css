@@ -1170,6 +1170,11 @@ nav .button[aria-current] {
 .statement b {
   color: #1e1b2e;
 }
+.invoiceHint {
+  max-width: 24ch;
+  white-space: normal;
+  line-height: 1.45;
+}
 .invoiceActions {
   justify-content: flex-end;
   display: flex;

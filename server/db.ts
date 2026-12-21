@@ -6,10 +6,13 @@ import { hashPassword } from './auth.ts'
 export function database(options?: string, mailRoute = 'local') {
   if (!process.env.DATABASE_URL) throw new Error('Defina DATABASE_URL.')
   if (!/^(local|[0-9a-f]{64})$/.test(mailRoute)) throw new Error('Destino de e-mail inválido.')
-  return new Pool({
+  const pool = new Pool({
+    connectionTimeoutMillis: 5000,
     connectionString: process.env.DATABASE_URL,
     options: ((options ?? '') + ' -c psique.mail_route=' + mailRoute).trim(),
   })
+  pool.on('error', () => console.error('Conexão ociosa do banco interrompida.'))
+  return pool
 }
 
 export async function initialize(db: Pool) {

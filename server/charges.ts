@@ -33,7 +33,7 @@ const linked = `JOIN appointments ap ON ap.psychologist_id=c.psychologist_id AND
  LEFT JOIN receiver_orders ro ON ro.organization_id=c.psychologist_id AND ro.charge_id=c.id
  LEFT JOIN receiver_accounts ra ON ra.organization_id=ro.organization_id AND ra.environment=ro.environment AND ra.wallet=ro.wallet`
 const session = `to_char(ap.starts_at AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=ap.psychologist_id),$2),'YYYY-MM-DD HH24:MI')`
-const projection = `c.id,c.source,c.due::text,c.cents,c.method,coalesce(ro.mode,ap.mode) AS mode,ro.environment,
+const projection = `c.id,c.source,CASE WHEN c.source='asaas' THEN invoice_shared(c.id) END AS shared,c.due::text,c.cents,c.method,coalesce(ro.mode,ap.mode) AS mode,ro.environment,
  ${session.replace('ap.starts_at', 'coalesce(ro.starts_at,ap.starts_at)')} AS session,
  CASE WHEN c.source='asaas' AND c.state IN ('open','late') AND (ra.state IS DISTINCT FROM 'connected' OR ro.environment IS DISTINCT FROM $4::text) THEN 'review'
  WHEN c.source='asaas' AND c.state NOT IN ('open','late') THEN c.state
@@ -131,7 +131,7 @@ export function chargeRoutes(
       const data = await tx.query(
         `SELECT to_char($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=$1),$2),'YYYY-MM-DD') AS today,
  ARRAY(SELECT row_to_json(item) FROM (
- SELECT ${projection},p.name,c.sent,p.portal_password IS NOT NULL AS activated, (ro.environment=$4::text AND ra.state='connected') AS connected,(c.source='asaas' AND ro.issuing_at IS NULL AND ro.stop_at IS NULL AND ro.version=ra.version AND ra.state='connected' AND ro.environment=$4::text AND c.due>=($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date) AS resume,
+ SELECT ${projection},p.name,p.contact_revision,c.sent,p.portal_password IS NOT NULL AS activated, (ro.environment=$4::text AND ra.state='connected') AS connected,(c.source='asaas' AND ro.issuing_at IS NULL AND ro.stop_at IS NULL AND ro.version=ra.version AND ra.state='connected' AND ro.environment=$4::text AND c.due>=($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date) AS resume,
  ARRAY(SELECT json_build_object('state',r.state,'author',a.name,'at',r.recorded_at)
  FROM manual_receipts r JOIN accounts a ON a.id=r.actor
  WHERE r.organization_id=c.psychologist_id AND r.patient_id=c.patient_id AND r.charge_id=c.id
@@ -139,7 +139,7 @@ export function chargeRoutes(
  JOIN patients p ON p.id=c.patient_id AND p.psychologist_id=c.psychologist_id
  WHERE c.psychologist_id=$1 AND c.source${mail.simulation ? "='simulation'" : "<>'simulation'"} ORDER BY c.due,c.id) item) AS items,
  ARRAY(SELECT row_to_json(choice) FROM (
- SELECT ap.id AS appointment_id,ap.patient_id,ap.revision,p.name,${session} AS session,coalesce(p.fee_cents,av.fee_cents) AS fee_cents
+ SELECT ap.id AS appointment_id,ap.patient_id,ap.revision,p.name,p.contact_revision,${session} AS session,coalesce(p.fee_cents,av.fee_cents) AS fee_cents
  FROM appointments ap JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id
  LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id AND av.professional_id=ap.professional_id
  WHERE ap.psychologist_id=$1 AND ap.status<>'cancelled' AND NOT EXISTS

@@ -67,12 +67,13 @@ function NewCharge({
   const [selected, select] = useState(data.choices[0]?.appointment_id)
   const item = data.choices.find((c) => c.appointment_id === selected)
   const manual = !data.simulation && !hosted
+  const [approved, approve] = useState(false)
   const form = useForm<Result>(
     hosted ? 'receiver/charges' : manual ? 'charges/manual' : 'charges',
     saved,
     'POST',
     {
-      ...(hosted ? data.receiver : {}),
+      ...(hosted ? { ...data.receiver, contact_revision: item?.contact_revision } : {}),
       appointment_id: selected,
       patient_id: item?.patient_id,
       revision: item?.revision,
@@ -99,7 +100,13 @@ function NewCharge({
           <a href="/painel/agenda">Ver agenda</a>
         </div>
       ) : (
-        <form onSubmit={form.submit} noValidate>
+        <form
+          onSubmit={form.submit}
+          noValidate
+          onChange={(e) => {
+            if (hosted && e.target.getAttribute('name') !== 'consent') approve(false)
+          }}
+        >
           <div className="field">
             <label htmlFor="appointment">Paciente e consulta</label>
             <select
@@ -153,7 +160,7 @@ function NewCharge({
           })}
           {hosted ? (
             <>
-              <div className="pair">
+              <div className="pair" key={selected}>
                 {form.field('payer', 'Nome do pagador', { autoComplete: 'off' })}
                 {form.field('document', 'CPF ou CNPJ do pagador', { autoComplete: 'off' })}
               </div>
@@ -162,8 +169,15 @@ function NewCharge({
                 Asaas e a fatura com o paciente. Cartão somente no Asaas.
               </small>
               <label className="invoiceConsent">
-                <input type="checkbox" name="consent" value="issue" />
-                Confiro o pagador, a consulta e o valor e autorizo a emissão.
+                <input
+                  type="checkbox"
+                  name="consent"
+                  checked={approved}
+                  onChange={(e) => approve(e.target.checked)}
+                  value="issue-and-share-v1"
+                />
+                Conferi o pagador, a consulta e o valor. Tenho autorização para emitir no Asaas e
+                compartilhar a fatura, inclusive dados do pagador, com este paciente.
               </label>
               {form.errors.consent && <span className="error">Confirme para emitir a fatura.</span>}
             </>
@@ -255,6 +269,50 @@ function ManualHistory({
               Confirmar recebimento
             </button>
           )}
+        </div>
+      </form>
+    </Modal>
+  )
+}
+function Sharing({
+  item,
+  close,
+  saved,
+}: {
+  item: ClinicCharge
+  close: () => void
+  saved: () => void
+}) {
+  const form = useForm('receiver/charges/' + item.id + '/share', saved, 'POST', {
+    contact_revision: item.contact_revision,
+  })
+  return (
+    <Modal
+      title="Compartilhar fatura"
+      subtitle={item.name + ' · ' + session(item.session)}
+      pending={form.pending}
+      close={close}
+    >
+      <form onSubmit={form.submit}>
+        <h2>
+          {money(item.cents)} · {item.method}
+        </h2>
+        <p>
+          Confira o cadastro atual do paciente e os dados da fatura no Asaas. O compartilhamento
+          permite abrir a fatura original no portal enquanto disponível.
+        </p>
+        <label className="invoiceConsent">
+          <input type="checkbox" required name="consent" value="share-v1" />
+          Tenho autorização para compartilhar a fatura e os dados do pagador com este paciente.
+        </label>
+        <Feedback error={form.error} />
+        <div className="actions">
+          <button type="button" className="secondary" onClick={close} disabled={form.pending}>
+            Voltar
+          </button>
+          <button className="primary" disabled={form.pending}>
+            Confirmar autorização
+          </button>
         </div>
       </form>
     </Modal>
@@ -432,10 +490,25 @@ export function Charges({
                         <small>Confira Integrações</small>
                       ) : (
                         <div className="invoiceActions">
-                          {!c.activated && c.state === 'open' && (
+                          {c.state === 'late' && (
+                            <small className="invoiceHint">
+                              Confira a fatura original no Asaas antes de orientar o paciente. O
+                              pagamento após o vencimento pode estar bloqueado.
+                            </small>
+                          )}
+                          {!c.shared && (c.state === 'open' || c.resume) && (
+                            <button
+                              className="secondary"
+                              disabled={!!pending}
+                              onClick={() => show(c)}
+                            >
+                              Compartilhar fatura
+                            </button>
+                          )}
+                          {c.shared && !c.activated && c.state === 'open' && (
                             <small>Ative o portal para enviar</small>
                           )}
-                          {c.activated && c.state === 'open' && (
+                          {c.shared && c.activated && c.state === 'open' && (
                             <button
                               className="secondary"
                               disabled={!!pending}
@@ -444,17 +517,19 @@ export function Charges({
                               Reenviar link
                             </button>
                           )}
-                          <button
-                            className="secondary"
-                            disabled={!!pending}
-                            onClick={() => act(c, true)}
-                          >
-                            {pending === c.id
-                              ? 'Aguarde…'
-                              : c.resume
-                                ? 'Retomar emissão'
-                                : 'Conciliar'}
-                          </button>
+                          {(!c.resume || c.shared) && (
+                            <button
+                              className="secondary"
+                              disabled={!!pending}
+                              onClick={() => act(c, true)}
+                            >
+                              {pending === c.id
+                                ? 'Aguarde…'
+                                : c.resume
+                                  ? 'Retomar emissão'
+                                  : 'Conciliar'}
+                            </button>
+                          )}
                         </div>
                       )
                     ) : c.source === 'manual' ? (
@@ -481,7 +556,21 @@ export function Charges({
           </table>
         )}
       </section>
-      {detail && <ManualHistory item={detail} close={() => show(undefined)} saved={saved} />}
+      {detail?.source === 'asaas' && (
+        <Sharing
+          item={detail}
+          close={() => show(undefined)}
+          saved={() => {
+            show(undefined)
+            fail('')
+            notify('Autorização registrada para o cadastro atual.')
+            refresh()
+          }}
+        />
+      )}
+      {detail?.source === 'manual' && (
+        <ManualHistory item={detail} close={() => show(undefined)} saved={saved} />
+      )}
       {creating && (
         <NewCharge
           hosted={creating === 'hosted'}
@@ -606,7 +695,7 @@ export function Statement({
                       {c.source === 'manual' ? (
                         <small>Registro manual</small>
                       ) : c.source === 'asaas' ? (
-                        c.state === 'open' ? (
+                        c.shared && c.state === 'open' ? (
                           <a
                             className="button primary"
                             href={'/api/portal/invoices/' + c.id}
@@ -617,8 +706,12 @@ export function Statement({
                             2ª via {c.method}
                           </a>
                         ) : (
-                          <small>
-                            {c.state === 'late' ? 'Fale com o consultório' : 'Sem ações'}
+                          <small className="invoiceHint">
+                            {c.state === 'late'
+                              ? 'Consulte o consultório sobre a validade da fatura original antes de pagar.'
+                              : c.state === 'open'
+                                ? 'Solicite acesso ao consultório.'
+                                : 'Sem ações'}
                           </small>
                         )
                       ) : unpaid(c) ? (

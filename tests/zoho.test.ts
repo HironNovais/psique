@@ -259,6 +259,19 @@ test('REST • timeout, outra origem, mudança de endereço, substituição e li
   const id = await f.enqueue()
   await f.mail.run()
   f.advance()
+  const rotated = remoteDelivery(
+    { ...api, ZOHO_SEND_KEY: randomBytes(32).toString('hex') },
+    { request },
+  )!
+  const before = await f.job(id)
+  assert.equal(
+    await createMail(f.db, { key: randomBytes(32), delivery: rotated }, f.clock, 'UTC', false).run(
+      id,
+    ),
+    false,
+  )
+  assert.deepEqual(await f.job(id), before)
+  assert.equal(n, 1)
   const other = remoteDelivery({ ...api, MAIL_ORIGIN: 'https://outra.example.test' }, { request })!
   assert.equal(
     await createMail(f.db, { key: randomBytes(32), delivery: other }, f.clock, 'UTC', false).run(),

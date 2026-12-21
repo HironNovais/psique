@@ -9,7 +9,6 @@
 !server/schema.sql
 !web/
 !web/*.tsx
-!web/style.css
-!web/portal.css
+!web/*.css
 !tests/
 !tests/*.ts

@@ -7,6 +7,8 @@ Use somente o [checklist do MVP](MVP.md) para registrar andamento. Preserve o te
 - **Testado** exige o cenário verificado, o ambiente, o resultado e as limitações. Diferencie simulação, sandbox e serviço real.
 - **Homologado** exige aceite explícito do proprietário. Só então marque a caixa. Para a decisão do Asaas, registre a escolha expressa do proprietário.
 
+O [roteiro de homologação](HOMOLOGACAO.md) reúne pré-requisitos, procedimentos e limites das 21 linhas. Guardar as evidências privadas por versão e perfil. Para a base técnica, demonstrar prontidão com o banco disponível e indisponível, migração e restauração com a caixa original. Em B, repetir a tentativa de abrir ou reenviar após mudança de contato, nova autorização do titular, vencimento e baixa posterior. Conferir o conteúdo da fatura de terceiros no ambiente autorizado.
+
 ## O que demonstrar por frente
 
 | Frente | Exemplo de verificação vinculada ao PDF |

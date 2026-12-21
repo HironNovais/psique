@@ -23,6 +23,18 @@ export type SignupSettings = {
   SIGNUP_HOURS?: string
   SIGNUP_HMAC_KEY?: string
 }
+export function signupTag(localKey: Buffer, configured?: string) {
+  const key = configured
+    ? Buffer.from(
+        z
+          .string()
+          .regex(/^[0-9a-f]{64}$/i)
+          .parse(configured),
+        'hex',
+      )
+    : createHmac('sha256', localKey).update('psique/signup/local/v1').digest()
+  return (text: string) => createHmac('sha256', key).update(text).digest('hex')
+}
 export function signupRoutes(
   app: FastifyInstance,
   db: Pool,
@@ -48,17 +60,7 @@ export function signupRoutes(
     .parse((settings.TRIAL_NOTICE_DAYS ?? '7,3').split(',').filter(Boolean))
   const notices = [...new Set([...offsets.filter((n) => n < days), 0])].sort((a, b) => b - a)
   const info = { days, hours, cooldown: 60 }
-  const configured = settings.SIGNUP_HMAC_KEY
-  const key = configured
-    ? Buffer.from(
-        z
-          .string()
-          .regex(/^[0-9a-f]{64}$/i)
-          .parse(configured),
-        'hex',
-      )
-    : createHmac('sha256', localKey).update('psique/signup/local/v1').digest()
-  const tag = (text: string) => createHmac('sha256', key).update(text).digest('hex')
+  const tag = signupTag(localKey, settings.SIGNUP_HMAC_KEY)
   async function protectKey(tx: PoolClient) {
     const fingerprint = tag('psique/signup/version/1')
     await tx.query('INSERT INTO signup_key(fingerprint) VALUES($1) ON CONFLICT DO NOTHING', [

@@ -31,6 +31,7 @@ export type Job = {
   account_id: string
   appointment_id: string
   charge_id: string
+  contact_revision: number | null
   session_start: Date
   created_at: Date
 }
@@ -118,10 +119,14 @@ export function localDelivery(dir: string): Delivery {
     publish: (id, letter) => publishFile(dir, id + '.json', Buffer.from(JSON.stringify(letter))),
   }
 }
-export async function localSetup(dir: string): Promise<MailSetup> {
-  await publishFile(dir, '.mail-key', randomBytes(32))
+export async function localSetup(dir: string, create = true): Promise<MailSetup> {
+  if (!create) await directory(dir)
+  if (create) await publishFile(dir, '.mail-key', randomBytes(32))
   const file = await open(join(dir, '.mail-key'), constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
+    const info = await file.stat()
+    if (!info.isFile() || info.size !== 32 || (info.mode & 0o777) !== 0o600)
+      throw new Error('Chave da caixa local inválida.')
     const key = await file.readFile()
     if (key.length !== 32) throw new Error('Chave da caixa local inválida.')
     return { key, delivery: localDelivery(dir) }
@@ -136,8 +141,8 @@ export async function queueCharge(
   resend: boolean,
 ) {
   const result = await tx.query<{ id: string }>(
-    `INSERT INTO mail_outbox(kind,psychologist_id,patient_id,charge_id,resend)
- VALUES('patient_charge',$1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id`,
+    `INSERT INTO mail_outbox(kind,psychologist_id,patient_id,charge_id,resend,contact_revision)
+ SELECT 'patient_charge',$1,$2,$3,$4,p.contact_revision FROM patients p WHERE p.psychologist_id=$1 AND p.id=$2 ON CONFLICT DO NOTHING RETURNING id`,
     [row.psychologist_id, row.patient_id, row.id, resend],
   )
   return result.rows[0]?.id
@@ -311,8 +316,10 @@ export function createMail(
           return
         const who = (
           await tx.query(
-            'SELECT p.email ' + recipient + ' AND p.portal_password IS NOT NULL FOR SHARE OF p,a',
-            keys,
+            'SELECT p.email ' +
+              recipient +
+              ' AND p.portal_password IS NOT NULL AND p.contact_revision=$3 FOR SHARE OF p,a',
+            [...keys, j.contact_revision],
           )
         ).rows[0]
         if (!who) return

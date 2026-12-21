@@ -25,6 +25,9 @@ export type Order = {
   issuing_at: Date | null
   delete_at: Date | null
   today: string
+  timezone: string
+  shared: boolean
+  contact_revision: number
 }
 export type Payer = { payer: string; document: string }
 const types = { Pix: 'PIX', Boleto: 'BOLETO', Cartão: 'CREDIT_CARD' }
@@ -214,12 +217,12 @@ export async function readOrder(
 ) {
   return (
     await tx.query<Order>(
-      `SELECT o.*,c.id,c.psychologist_id,c.reference,c.cents,c.method,c.due::text,c.state,
+      `SELECT o.*,invoice_shared(c.id) AS shared,p.contact_revision,coalesce(a.calendar_zone,$5) AS timezone,c.id,c.psychologist_id,c.reference,c.cents,c.method,c.due::text,c.state,
  to_char($4::timestamptz AT TIME ZONE coalesce(a.calendar_zone,$5),'YYYY-MM-DD') AS today
  FROM receiver_orders o JOIN patient_charges c ON c.id=o.charge_id AND c.psychologist_id=o.organization_id AND c.patient_id=o.patient_id
- JOIN organizations a ON a.id=o.organization_id JOIN appointments ap ON ap.psychologist_id=o.organization_id AND ap.id=c.appointment_id AND ap.patient_id=o.patient_id
+ JOIN patients p ON p.id=o.patient_id AND p.psychologist_id=o.organization_id JOIN organizations a ON a.id=o.organization_id JOIN appointments ap ON ap.psychologist_id=o.organization_id AND ap.id=c.appointment_id AND ap.patient_id=o.patient_id
  WHERE o.organization_id=$1 AND o.charge_id=$2 AND o.environment=$3 AND c.source='asaas' AND a.active
- AND (o.stop_at IS NOT NULL OR ap.status<>'cancelled') FOR UPDATE OF o,c FOR SHARE OF ap`,
+ AND (o.stop_at IS NOT NULL OR ap.status<>'cancelled') FOR UPDATE OF o,c FOR SHARE OF ap,p`,
       [org, id, b.config.mode, clock(), zone],
     )
   ).rows[0]
@@ -240,13 +243,16 @@ export async function payable(
   const row = await readOrder(tx, org, id, b, clock, zone)
   if (
     !row ||
+    !row.shared ||
     row.patient_id !== patient ||
-    !['open', 'late'].includes(row.state) ||
+    row.state !== 'open' ||
     row.stop_at ||
     !row.payment_id
   )
     return
   const client = await receiverClient(tx, b, org, row.wallet)
   await confirmPayer(client, b, row)
-  return (await inspectInvoice(client, row)).url
+  const { url } = await inspectInvoice(client, row)
+  if (new Intl.DateTimeFormat('sv-SE', { timeZone: row.timezone }).format(clock()) <= row.due)
+    return url
 }

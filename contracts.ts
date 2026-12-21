@@ -430,6 +430,7 @@ export const manualCharge = chargeOrder.extend({
 })
 export type ChargeMethod = z.infer<typeof chargeOrder>['method']
 export type Charge = {
+  shared?: boolean
   id: string
   source: 'manual' | 'simulation' | 'asaas'
   environment?: 'sandbox' | 'production'
@@ -451,6 +452,7 @@ export type Charge = {
     | 'confirmed'
 }
 export type ClinicCharge = Charge & {
+  contact_revision: number
   resume?: boolean
   activated?: boolean
   connected?: boolean
@@ -463,7 +465,8 @@ export const hostedOrder = chargeOrder.extend({
   document: taxId,
   version: z.int().positive(),
   environment: z.enum(['sandbox', 'production']),
-  consent: z.literal('issue'),
+  contact_revision: revision,
+  consent: z.literal('issue-and-share-v1'),
 })
 export type ChargeList = {
   receiver?: { version: number; environment: 'sandbox' | 'production' }
@@ -473,6 +476,7 @@ export type ChargeList = {
   choices: {
     appointment_id: string
     patient_id: string
+    contact_revision: number
     revision: number
     name: string
     session: string

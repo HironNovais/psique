@@ -121,10 +121,12 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
   }
   const before = await snapshot(tables)
   for (const { record } of before[tables.indexOf('patient_charges')]) record.source = 'simulation'
+  for (const { record } of before[tables.indexOf('patients')]) record.contact_revision = 1
   // As novas colunas não podem atestar publicação ou conciliação retroativas.
   for (const { record } of before[tables.indexOf('mail_outbox')]) {
     Object.assign(record, {
       delivery_route: 'local',
+      contact_revision: null,
       channel: null,
       payload_tag: null,
       reserved_at: null,

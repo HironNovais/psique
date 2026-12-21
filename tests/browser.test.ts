@@ -1684,7 +1684,7 @@ test('Conta independente do consultório, verificação, recebimento manual e ex
   await capture(page, 'emitir-conta')
   await db.query(
     `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
- SELECT psychologist_id,id,'2032-03-09T14:00Z','2032-03-09T14:50Z','Online' FROM patients WHERE psychologist_id=$1`,
+ SELECT psychologist_id,id,'2032-03-09T14:00Z'::timestamptz+offset_days,'2032-03-09T14:50Z'::timestamptz+offset_days,'Online' FROM patients CROSS JOIN (VALUES (interval '0 days'),(interval '1 day')) v(offset_days) WHERE psychologist_id=$1`,
     [org.psychologist_id],
   )
   await page.getByRole('link', { name: 'Ver lançamentos' }).click()
@@ -1693,6 +1693,16 @@ test('Conta independente do consultório, verificação, recebimento manual e ex
   await submit('Emitir fatura')
   await modal.getByText('Confirme para emitir a fatura.').waitFor()
   await capture(page, 'emitir-erro')
+  const consent = modal.getByRole('checkbox')
+  await modal.getByLabel('Nome do pagador').fill('Primeiro Exemplo')
+  await consent.check()
+  await modal.getByLabel('CPF ou CNPJ do pagador').fill('12.abc.345/01de-35')
+  assert.equal(await consent.isChecked(), false)
+  await consent.check()
+  await modal.getByLabel('Paciente e consulta').selectOption({ index: 1 })
+  assert.equal(await consent.isChecked(), false)
+  assert.equal(await modal.getByLabel('Nome do pagador').inputValue(), '')
+  assert.equal(await modal.getByLabel('CPF ou CNPJ do pagador').inputValue(), '')
   await modal.getByLabel('Nome do pagador').fill('Responsável Exemplo')
   await modal.getByLabel('CPF ou CNPJ do pagador').fill('12.abc.345/01de-35')
   await modal.getByRole('checkbox').check()
@@ -1711,9 +1721,27 @@ test('Conta independente do consultório, verificação, recebimento manual e ex
   assert.equal(response.status(), 302)
   assert.match(response.headers().location, /^https:\/\/sandbox\.asaas\.com\/i\//)
   const row = (await db.query('SELECT wallet,payment_id FROM receiver_orders')).rows[0]
+  await db.query("UPDATE patients SET name=name||' Atual' WHERE psychologist_id=$1", [
+    org.psychologist_id,
+  ])
+  await page.reload()
+  await btn('Compartilhar fatura').click()
+  await capture(page, 'emitir-autorizacao')
+  await modal.getByRole('checkbox').check()
+  await submit('Confirmar autorização')
+  await btn('Reenviar link').waitFor()
+  provider.records(row.wallet).get('payments/' + row.payment_id)!.status = 'OVERDUE'
+  await btn('Conciliar').click()
+  await page.getByText(/Confira a fatura original/).waitFor()
+  await capture(page, 'emitir-vencida')
+  await portal.reload()
+  await portal.getByText(/validade da fatura original/).waitFor()
+  assert.equal(await via.count(), 0)
+  await capture(portal, 'extrato-vencida')
   provider.records(row.wallet).get('payments/' + row.payment_id)!.status = 'RECEIVED'
   await btn('Conciliar').click()
   await page.getByText('Situação consultada no Asaas.').waitFor()
+  await page.getByText(/Confira a fatura original/).waitFor({ state: 'hidden' })
   await portal.reload()
   await portal.getByText('Pago', { exact: true }).nth(1).waitFor()
   await capture(portal, 'emitir-pago')

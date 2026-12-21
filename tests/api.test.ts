@@ -1,3 +1,4 @@
+import { checkEnvironment } from '../server/installation.ts'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { bootstrap } from '../server/db.ts'
@@ -663,4 +664,19 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
     (await call('portal/login', '', { ...z.creds, email: 'another@example.test' })).statusCode,
     401,
   )
+})
+
+test('Inicialização exige configuração coerente por provedor e cookies seguros em HTTPS', () => {
+  checkEnvironment({})
+  checkEnvironment({ COOKIE_SECURE: 'true', MAIL_ORIGIN: 'https://example.test' })
+  for (const env of [
+    { GOOGLE_TOKEN_KEY: 'incompleta' },
+    { ASAAS_PLATFORM_ENV: 'sandbox' },
+    { ASAAS_RECEIVER_ENV: 'production' },
+    { COOKIE_SECURE: 'sim' },
+    { MAIL_ORIGIN: 'https://example.test' },
+    { ASAAS_PLATFORM_CHECKOUT_RETURN: 'https://example.test' },
+  ]) {
+    assert.throws(() => checkEnvironment(env))
+  }
 })

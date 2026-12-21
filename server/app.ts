@@ -106,6 +106,15 @@ export async function createApp(
       return reply.code(403).send({ message: 'Origem não autorizada.' })
     }
   })
+  app.get('/api/ready', async (_, reply) => {
+    try {
+      const probe = { text: 'SELECT id FROM mail_outbox LIMIT 0', query_timeout: 2000 }
+      await db.query(probe)
+      return { ready: true }
+    } catch {
+      return reply.code(503).send({ ready: false })
+    }
+  })
   app.setErrorHandler(
     (error: Error & { statusCode?: number; code?: string; constraint?: string }, _, reply) => {
       if (error instanceof z.ZodError) {

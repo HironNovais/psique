@@ -208,7 +208,8 @@ test('Encerramento concorrente, fim de mês, dívida, portal e recontratação e
         due: '2032-05-01',
         version: 1,
         environment: mode,
-        consent: 'issue',
+        consent: 'issue-and-share-v1',
+        contact_revision: 1,
       })
     ).statusCode,
     201,
