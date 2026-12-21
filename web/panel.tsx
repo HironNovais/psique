@@ -863,7 +863,10 @@ export function Panel() {
                 >
                   <div>
                     {profile.billing_blocked
-                      ? 'Assinatura em atraso. Novos pacientes, agendamentos e contatos estão suspensos. Os atendimentos existentes e o portal continuam disponíveis.'
+                      ? (profile.grace_until
+                          ? 'Assinatura em atraso. '
+                          : 'Assinatura sem confirmação vigente. ') +
+                        'Novos pacientes, agendamentos e contatos estão suspensos. Os atendimentos existentes e o portal continuam disponíveis.'
                       : 'Mensalidade vencida. Acesso integral até ' +
                         profile.grace_until?.split('-').reverse().join('/') +
                         '. Regularize para continuar recebendo novos pacientes, agendamentos e contatos.'}{' '}
@@ -884,7 +887,21 @@ export function Panel() {
                 <Feedback error={'Não foi possível atualizar a agenda. ' + schedule.error} />
               )}
               {finance ? (
-                <Billing admin={false} />
+                <Billing
+                  admin={false}
+                  onAccount={(a) =>
+                    updateProfile((p) =>
+                      p && p.organization_id === a.psychologist_id
+                        ? {
+                            ...p,
+                            trial: a.trial,
+                            billing_blocked: a.billing_blocked,
+                            grace_until: a.grace_until,
+                          }
+                        : p,
+                    )
+                  }
+                />
               ) : title === 'Cobranças' ? (
                 <Charges
                   feed={charges}

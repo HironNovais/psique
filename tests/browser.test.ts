@@ -780,7 +780,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await visitor.goto(url + '/entrar')
   await enter(visitor, updated)
   await navigate('Minha Assinatura')
-  await visitor.getByText(/ainda não criou/).waitFor()
+  await visitor.getByText('Contratação indisponível', { exact: true }).waitFor()
   const adminMenu = button(root, 'Abrir menu')
   if (await adminMenu.isVisible()) await adminMenu.click()
   await root.getByRole('navigation').getByRole('link', { name: 'Assinaturas e faturas' }).click()
@@ -788,18 +788,27 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
     .locator('tr')
     .filter({ hasText: 'Joana Exemplo' })
     .filter({ hasText: 'Plano de teste' })
-  await subRow.getByRole('button', { name: 'Criar assinatura' }).click()
-  await root.getByLabel('CPF ou CNPJ do titular').fill('00000000000')
+
+  await button(root, 'Definir preço').click()
   await root.getByLabel('Mensalidade (R$)').fill('147,90')
-  await root.getByLabel('Primeiro vencimento').fill('2032-03-04')
-  await button(root, 'Confirmar assinatura').click()
-  await root.getByText('Confira o CPF ou CNPJ.').waitFor()
-  await root.getByLabel('CPF ou CNPJ do titular').fill('')
-  await capture(root, 'assinatura-criar')
-  await root.getByLabel('CPF ou CNPJ do titular').fill('12345678909')
-  await button(root, 'Confirmar assinatura').click()
-  await root.getByText('Assinatura conciliada com o Asaas.').waitFor()
-  await subRow.getByText('Ativa', { exact: true }).waitFor()
+  await root.getByLabel('Motivo da alteração').fill('Plano de teste')
+  await capture(root, 'plano-preco')
+  await button(root, 'Salvar preço').click()
+  await root.getByText('Preço salvo para novas contratações.').waitFor()
+  now = new Date('2032-03-04T12:00Z')
+  await visitor.reload()
+  await button(visitor, 'Contratar plano').click()
+  await visitor.getByLabel('CPF ou CNPJ do titular').fill('00000000000')
+  await visitor.getByRole('checkbox', { name: /Confirmo a contratação/ }).check()
+  await button(visitor, 'Confirmar contratação').click()
+  await visitor.getByText('Confira o CPF ou CNPJ.').waitFor()
+  await visitor.getByLabel('CPF ou CNPJ do titular').fill('')
+  await capture(visitor, 'assinatura-criar')
+  await visitor.getByLabel('CPF ou CNPJ do titular').fill('12345678909')
+  await button(visitor, 'Confirmar contratação').click()
+  await visitor.getByRole('link', { name: 'Abrir fatura' }).waitFor()
+  await root.reload()
+  await subRow.getByText('Pagamento não confirmado').waitFor()
   await capture(root, 'assinaturas-admin')
   await button(root, 'Editar carência').click()
   assert.equal(await root.getByLabel('Carência em dias corridos').inputValue(), '7')
@@ -857,7 +866,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await recovery.getByText(/Nenhuma sessão agendada/).waitFor()
   await capture(recovery, 'portal-durante-atraso')
   await otherOffice.goto(url + '/painel/assinatura')
-  await otherOffice.getByText(/ainda não criou/).waitFor()
+  await button(otherOffice, 'Contratar plano').waitFor()
   assert.equal((await otherOffice.request.get(url + localBill, { maxRedirects: 0 })).status(), 404)
 
   await navigate('Cobranças')
@@ -999,7 +1008,8 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
 
 test('Site, ativação profissional, fim da avaliação e análise administrativa de colisão', async (t) => {
   let now = new Date('2032-02-01T13:00Z')
-  const { app, outbox, admin } = await fixture(t, true, () => now)
+  const platform = fakePlatform()
+  const { app, outbox, admin } = await fixture(t, true, () => now, null, platform.provider)
   const origin = await app.listen({ host: '127.0.0.1', port: 0 })
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
   t.after(() => browser.close())
@@ -1067,6 +1077,28 @@ test('Site, ativação profissional, fim da avaliação e análise administrativ
   await link('Ver plano e contratação').click()
   await page.getByText('Contratação indisponível', { exact: true }).waitFor()
   await capture(page, 'cadastro-plano')
+  const headers = { 'x-psique': '1' }
+  const resp = await app.inject({
+    method: 'POST',
+    url: '/api/login',
+    payload: admin,
+    headers,
+  })
+  const saved = await app.inject({
+    method: 'PUT',
+    url: '/api/admin/price',
+    payload: { version: 0, amount: '89,90', reason: 'Preço de teste' },
+    headers,
+    cookies: { psique: resp.cookies[0].value },
+  })
+  assert.equal(saved.statusCode, 200)
+  await page.goto(origin)
+  await page.getByText(/89,90 por mês/).waitFor()
+  await capture(page, 'plano-site')
+  await page.goto(origin + '/painel/assinatura')
+  await page.getByText(/Você poderá contratar ao término/).waitFor()
+  assert.equal(await button('Contratar plano').count(), 0)
+  await capture(page, 'plano-proposta')
   now = new Date(+now + 30 * 86400000)
   await page.goto(origin + '/painel')
   await page.getByText(/Avaliação encerrada em/).waitFor()
@@ -1074,6 +1106,31 @@ test('Site, ativação profissional, fim da avaliação e análise administrativ
   assert.ok(await button('Novo paciente').isDisabled())
   assert.ok(await button('Novo Agendamento').isDisabled())
   await capture(page, 'cadastro-expirado')
+  await page.goto(origin + '/painel/assinatura')
+  await button('Contratar plano').click()
+  await page.getByLabel('Forma de pagamento').selectOption('CREDIT_CARD')
+  await capture(page, 'plano-cartao')
+  await field('CPF ou CNPJ do titular').fill('12345678909')
+  await page.getByRole('checkbox', { name: /Confirmo a contratação/ }).check()
+  await button('Confirmar contratação').click()
+  const checkout = link('Abrir checkout do Asaas')
+  await checkout.waitFor()
+  await capture(page, 'plano-checkout')
+  const target = await page.request.get(origin + (await checkout.getAttribute('href')), {
+    maxRedirects: 0,
+  })
+  const [id] = platform.sessions.keys()
+  assert.equal(target.status(), 302)
+  assert.equal(target.headers().location, 'https://sandbox.asaas.com/checkoutSession/show/' + id)
+  const bill = await platform.complete(id)
+  bill.status = 'RECEIVED'
+  await button('Atualizar situação').click()
+  await page.getByText('Primeira mensalidade confirmada.').waitFor()
+  await page.getByText(/Avaliação encerrada em/).waitFor({ state: 'hidden' })
+  await capture(page, 'plano-pago')
+  await page.goto(origin + '/painel')
+  await page.getByText('Cadastros internos').waitFor()
+  assert.ok(await button('Novo paciente').isEnabled())
   await page.context().clearCookies()
   await enrollment('revisao@example.test', false)
   await login(admin)

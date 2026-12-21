@@ -1,25 +1,63 @@
 import type { Pool, PoolClient } from 'pg'
-import { Refused, safeInvoice, type Platform, type Invoice, type Plan } from './asaas.ts'
+import {
+  Refused,
+  safeCheckout,
+  safeInvoice,
+  type Platform,
+  type Invoice,
+  type Plan,
+} from './asaas.ts'
 
-type Row = Plan & { phase: string; subscription_id: string | null; psychologist_id: string }
-const fields =
-  'psychologist_id,phase,reference,customer_id AS customer,subscription_id,cents,first_due::text AS due'
+type Row = Plan & {
+  checkout_id?: string
+  first_payment?: string
+  converted?: boolean
+  phase: string
+  subscription_id: string | null
+  psychologist_id: string
+}
+const fields = `psychologist_id,phase,reference,customer_id AS customer,subscription_id,cents,first_due::text AS due,
+  (SELECT method FROM platform_orders o WHERE o.reference=platform_subscriptions.reference AND o.psychologist_id=platform_subscriptions.psychologist_id
+   AND o.environment=platform_subscriptions.environment) AS method,
+  (SELECT checkout_id FROM platform_checkouts c WHERE c.reference=platform_subscriptions.reference) AS checkout_id,
+  (SELECT first_payment FROM platform_checkouts c WHERE c.reference=platform_subscriptions.reference) AS first_payment,
+  EXISTS(SELECT FROM platform_conversions cv WHERE cv.psychologist_id=platform_subscriptions.psychologist_id) AS converted`
 const invalid = () => new Error('A conciliação requer revisão.')
 
 // O estado anterior ao POST fica confirmado no banco mesmo se o processo cair.
 // Só a transição prepared -> confirming permite um POST de assinatura.
-async function createOnce(db: PoolClient, provider: Platform, owner: string) {
+async function createOnce(db: PoolClient, provider: Platform, owner: string, today: string) {
   const {
     rows: [plan],
   } = await db.query<Row>(
     `UPDATE platform_subscriptions SET phase='confirming',
  retry_at=now()+interval '1 minute' WHERE psychologist_id=$1 AND environment=$2 AND phase='prepared'
+ AND first_due=$3::date
+ AND EXISTS(SELECT FROM platform_orders o JOIN memberships m ON m.organization_id=o.psychologist_id AND m.account_id=o.owner_id
+ JOIN organizations g ON g.id=m.organization_id JOIN accounts a ON a.id=m.account_id
+ WHERE o.reference=platform_subscriptions.reference AND m.role='owner' AND m.active AND a.active AND g.active
+ AND o.psychologist_id=$1 AND o.environment=$2 AND o.cents=platform_subscriptions.cents AND o.due=first_due)
  RETURNING ${fields}`,
-    [owner, provider.mode],
+    [owner, provider.mode, today],
   )
-  if (!plan) return
+  if (!plan || !plan.method) throw invalid()
   let remote: string
   try {
+    if (plan.method === 'CREDIT_CARD') {
+      if (!provider.checkout) throw invalid()
+      const result = await provider.checkout(plan)
+      const url = safeCheckout(provider.mode, result.id, result.link)
+      if (!url) throw invalid()
+      const saved = await db.query(
+        `UPDATE platform_checkouts SET checkout_id=$2,
+       link=CASE WHEN state='WAITING' THEN $3 ELSE link END,
+       state=CASE WHEN state='WAITING' THEN 'ACTIVE' ELSE state END
+       WHERE reference=$1 AND (checkout_id IS NULL OR checkout_id=$2)`,
+        [plan.reference, result.id, url],
+      )
+      if (!saved.rowCount) throw invalid()
+      return
+    }
     remote = await provider.subscribe(plan)
   } catch (e) {
     if (e instanceof Refused) {
@@ -37,11 +75,16 @@ async function createOnce(db: PoolClient, provider: Platform, owner: string) {
   )
 }
 
-export async function linkCustomer(db: Pool | PoolClient, owner: string, id: string) {
+export async function linkCustomer(
+  db: Pool | PoolClient,
+  owner: string,
+  id: string,
+  reference: string,
+) {
   await db.query(
     `UPDATE platform_subscriptions SET customer_id=$2,phase='prepared',retry_at=now()
- WHERE psychologist_id=$1 AND phase='customer'`,
-    [owner, id],
+ WHERE psychologist_id=$1 AND phase='customer' AND reference=$3`,
+    [owner, id, reference],
   )
 }
 
@@ -52,6 +95,7 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
     if (
       item.customer !== row.customer ||
       item.subscription !== row.subscription_id ||
+      (row.method && item.billingType !== row.method) ||
       ids.has(item.id)
     )
       throw invalid()
@@ -61,11 +105,14 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
       `INSERT INTO platform_invoices AS old
  (payment_id,psychologist_id,subscription_id,cents,due,status,invoice_url,paid_on,seen_overdue)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$6='OVERDUE')
- ON CONFLICT(payment_id) DO UPDATE SET cents=excluded.cents,
+ ON CONFLICT(payment_id) DO UPDATE SET cents=CASE WHEN old.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH')
+ THEN old.cents ELSE excluded.cents END,
  paid_on=coalesce(excluded.paid_on,old.paid_on),seen_overdue=old.seen_overdue OR excluded.seen_overdue,
  status=CASE WHEN old.status='OVERDUE' AND excluded.status NOT IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH','DELETED')
  THEN old.status ELSE excluded.status END,invoice_url=excluded.invoice_url
  WHERE old.psychologist_id=excluded.psychologist_id AND old.subscription_id=excluded.subscription_id
+ AND (old.cents=excluded.cents OR excluded.status IN ('REFUNDED','DELETED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE') OR old.status NOT IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH'))
+ AND NOT (old.status IN ('REFUNDED','DELETED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE') AND excluded.status IN ('CONFIRMED','RECEIVED','RECEIVED_IN_CASH'))
  AND NOT (old.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH') AND excluded.status IN ('PENDING','OVERDUE'))`,
       [
         item.id,
@@ -116,8 +163,13 @@ export async function reconcile(
   provider: Platform,
   owner: string,
   trigger: 'manual' | 'timer' = 'manual',
+  today = () =>
+    new Intl.DateTimeFormat('sv-SE', {
+      timeZone: process.env.CLINIC_TIMEZONE ?? 'America/Sao_Paulo',
+    }).format(new Date()),
 ) {
   const tx = await db.connect()
+  let inactive = false
   try {
     for (let step = 0; step < 2; step++) {
       await tx.query('BEGIN ISOLATION LEVEL READ COMMITTED')
@@ -145,10 +197,41 @@ export async function reconcile(
           return false
         }
       }
+      const card = row.method === 'CREDIT_CARD'
+      let checkoutPayment: Invoice | undefined
       if (row.phase === 'customer') {
-        await linkCustomer(tx, owner, await provider.customer(row.reference))
+        await linkCustomer(tx, owner, await provider.customer(row.reference), row.reference)
       } else if (row.phase === 'confirming') {
-        const id = await provider.find(row)
+        let id: string
+        if (card) {
+          if (!row.checkout_id) throw invalid()
+          const payments = await provider.checkoutPayments(row.checkout_id)
+          if (!payments.length) {
+            await tx.query(
+              "UPDATE platform_subscriptions SET failed=false,retry_at=now()+interval '15 minutes' WHERE psychologist_id=$1",
+              [owner],
+            )
+            await tx.query('COMMIT')
+            return false
+          }
+          const item = payments[0]
+          if (
+            payments.length !== 1 ||
+            item.checkoutSession !== row.checkout_id ||
+            item.customer !== row.customer ||
+            item.billingType !== row.method ||
+            item.value !== row.cents ||
+            (item.originalDueDate ?? item.dueDate) !== row.due
+          )
+            throw invalid()
+          checkoutPayment = item
+          id = item.subscription
+          row.first_payment = item.id
+          await tx.query(
+            'UPDATE platform_checkouts SET first_payment=$2,link=NULL WHERE reference=$1',
+            [row.reference, item.id],
+          )
+        } else id = await provider.find(row)
         await tx.query(
           `UPDATE platform_subscriptions SET subscription_id=$2,phase='linked' WHERE psychologist_id=$1`,
           [owner, id],
@@ -157,7 +240,7 @@ export async function reconcile(
       }
       if (!row.subscription_id) {
         await tx.query('COMMIT')
-        await createOnce(tx, provider, owner)
+        await createOnce(tx, provider, owner, today())
         continue
       }
       const id = row.subscription_id
@@ -169,12 +252,77 @@ export async function reconcile(
       if (
         state.id !== id ||
         state.customer !== row.customer ||
-        state.externalReference !== row.reference ||
+        ((!card || state.externalReference != null) && state.externalReference !== row.reference) ||
+        (row.method && state.billingType !== row.method) ||
+        (row.method && !row.converted && state.value !== row.cents) ||
         state.cycle !== 'MONTHLY'
       )
         throw invalid()
+      // Uma inativação verificada continua valendo mesmo se o extrato falhar.
+      // Preserve parcelas e dívidas locais até a próxima leitura completa.
+      if (state.deleted || state.status !== 'ACTIVE') {
+        await tx.query('UPDATE platform_subscriptions SET status=$2 WHERE psychologist_id=$1', [
+          owner,
+          state.deleted ? 'DELETED' : state.status,
+        ])
+        await tx.query('SAVEPOINT before_statement')
+        inactive = true
+      }
       const items = await provider.invoices(id)
+      if (
+        card &&
+        !items.some((i) => i.id === row.first_payment && i.checkoutSession === row.checkout_id)
+      )
+        throw invalid()
+      if (
+        checkoutPayment &&
+        !items.some(
+          (i) =>
+            i.id === checkoutPayment!.id &&
+            i.status === checkoutPayment!.status &&
+            !!i.deleted === !!checkoutPayment!.deleted,
+        )
+      )
+        throw invalid()
+      const initial = items.filter(
+        (i) => (i.originalDueDate ?? i.dueDate) === row.due && !i.deleted && i.status !== 'DELETED',
+      )
+      if (row.method && !row.converted && initial.length) {
+        const first = initial[0]
+        if (initial.length !== 1 || first.value !== row.cents || (!card && first.checkoutSession))
+          throw invalid()
+        const known = await tx.query(
+          'SELECT payment_id FROM platform_initial_invoices WHERE reference=$1',
+          [row.reference],
+        )
+        if (known.rowCount && known.rows[0].payment_id !== first.id) throw invalid()
+      }
       await applyInvoices(tx, provider, row, items)
+      if (row.method && !row.converted && initial.length === 1)
+        await tx.query(
+          'INSERT INTO platform_initial_invoices(reference,payment_id) VALUES($1,$2) ON CONFLICT(reference) DO NOTHING',
+          [row.reference, initial[0].id],
+        )
+      if (row.method && !row.converted && state.status === 'ACTIVE' && !state.deleted) {
+        const paid = initial[0]
+        if (
+          initial.length === 1 &&
+          paid.value === row.cents &&
+          paid.billingType === row.method &&
+          ['RECEIVED', 'CONFIRMED'].includes(paid.status) &&
+          (card
+            ? paid.id === row.first_payment && paid.checkoutSession === row.checkout_id
+            : !paid.checkoutSession)
+        ) {
+          await tx.query(
+            `INSERT INTO platform_conversions(psychologist_id,reference,subscription_id,payment_id,cents)
+            SELECT psychologist_id,reference,$3,$4,cents FROM platform_orders
+            WHERE psychologist_id=$1 AND reference=$2 AND cents=$5 AND due=$6 AND environment=$7 AND method=$8
+            ON CONFLICT(psychologist_id) DO NOTHING`,
+            [owner, row.reference, id, paid.id, paid.value, row.due, provider.mode, row.method],
+          )
+        }
+      }
       await tx.query(
         `UPDATE platform_subscriptions SET cents=$2,status=$3,next_due=$4,synced_at=now(),
  failed=false,retry_at=now()+interval '15 minutes' WHERE psychologist_id=$1`,
@@ -189,11 +337,12 @@ export async function reconcile(
     }
     return false
   } catch {
-    await tx.query('ROLLBACK')
+    await tx.query(inactive ? 'ROLLBACK TO SAVEPOINT before_statement' : 'ROLLBACK')
     await tx.query(
       `UPDATE platform_subscriptions SET failed=true,retry_at=now()+interval '2 minutes' WHERE psychologist_id=$1 AND environment=$2`,
       [owner, provider.mode],
     )
+    if (inactive) await tx.query('COMMIT')
     return false
   } finally {
     tx.release()

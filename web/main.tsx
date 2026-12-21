@@ -228,8 +228,18 @@ function Landing() {
             <p>Sem tarifa por paciente ou por integrante da equipe.</p>
             {data ? (
               <p>
-                Experimente por {data.days} dias sem cartão. A contratação ainda está indisponível.
-                O preço será informado antes de qualquer cobrança.
+                Experimente por {data.days} dias sem cartão.{' '}
+                {data.price ? (
+                  <strong>
+                    {(data.price.cents / 100).toLocaleString('pt-BR', {
+                      style: 'currency',
+                      currency: 'BRL',
+                    })}{' '}
+                    por mês após a avaliação, mediante contratação.
+                  </strong>
+                ) : (
+                  'A contratação ainda está indisponível. O preço será informado antes de qualquer cobrança.'
+                )}
               </p>
             ) : (
               <Load error={error} />

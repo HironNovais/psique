@@ -1,13 +1,30 @@
+import type { Pool } from 'pg'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
-import { asaas, safeInvoice, Refused } from '../server/asaas.ts'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { asaas, safeInvoice, safeCheckout } from '../server/asaas.ts'
 import { reconcile, syncBilling } from '../server/billing.ts'
 import { tokenHash } from '../server/auth.ts'
 import { fixture, seedOffice, seedSession } from './fixture.ts'
 import { fakePlatform } from './platform-fake.ts'
 
 const input = { amount: '137,25', due: '2032-03-12', document: '12345678909' }
+// Exercitar a carteira anterior sem uma rota que crie assinaturas sem aceite.
+async function legacy(
+  db: Pool,
+  provider: ReturnType<typeof fakePlatform>['provider'],
+  org: string,
+  cents: number,
+) {
+  const customer = await provider.customer(org, 'Teste', input.document)
+  const id = await provider.subscribe({ customer, reference: org, cents, due: input.due })
+  await db.query(
+    "INSERT INTO platform_subscriptions(psychologist_id,reference,environment,phase,customer_id,subscription_id,cents,first_due) VALUES($1,$2,'sandbox','linked',$3,$4,$5,$6)",
+    [org, org, customer, id, cents, input.due],
+  )
+  assert.equal(await reconcile(db, provider, org), true)
+}
+
 test('Asaas com transporte injetado, busca exata, paginação e destinos confiáveis', async () => {
   const requests: { url: string; init: RequestInit }[] = []
   const responses: unknown[] = []
@@ -45,7 +62,8 @@ test('Asaas com transporte injetado, busca exata, paginação e destinos confiá
   )
   assert.equal(await provider.customer(plan.reference, 'Teste', input.document), plan.customer)
   assert.equal(await provider.customer(plan.reference), plan.customer)
-  assert.equal(await provider.subscribe(plan), sub.id)
+  await assert.rejects(provider.subscribe(plan))
+  assert.equal(await provider.subscribe({ ...plan, method: 'PIX' }), sub.id)
   assert.equal(await provider.find(plan), sub.id)
   await assert.rejects(provider.find(plan))
   assert.equal((await provider.get(sub.id)).value, 13725)
@@ -55,7 +73,8 @@ test('Asaas com transporte injetado, busca exata, paginação e destinos confiá
     customer: client.id,
     value: 137.25,
     cycle: 'MONTHLY',
-    billingType: 'UNDEFINED',
+    billingType: 'PIX',
+    pixAutomaticAuthorizationMode: 'DISABLED',
     nextDueDate: input.due,
     externalReference: plan.reference,
   })
@@ -113,35 +132,11 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
   const a = await office(1),
     b = await office(2)
   assert.equal((await call(a.path, b.token, input)).statusCode, 403)
-  assert.equal((await call(a.path, root, { ...input, document: '00000000000' })).statusCode, 400)
-  assert.equal((await call(a.path, root, { ...input, amount: '0' })).statusCode, 400)
-  assert.equal((await call(a.path, root, { ...input, card: 'x' })).statusCode, 400)
-  assert.equal((await call(a.path, root, { ...input, due: '2031-11-01' })).statusCode, 400)
-  control.loseCustomer = true
-  control.loseSubscription = true
-  const pair = await Promise.all([call(a.path, root, input), call(a.path, root, input)])
-  assert.deepEqual(pair.map((r) => r.statusCode).sort(), [202, 409])
   assert.equal((await call(a.path, root, input)).statusCode, 409)
-  assert.equal(await reconcile(db, provider, a.id), true)
-  assert.equal(control.customers, 1)
-  assert.equal(control.subscriptions, 1)
-  control.loseCustomer = false
-  control.loseSubscription = false
-  const subscribe = provider.subscribe
-  provider.subscribe = async () => {
-    throw new Refused()
-  }
-  const initial = await call(b.path, root, { ...input, document: '11222333000181' })
-  assert.equal(initial.statusCode, 202)
-  assert.equal((await call(b.path, root, input)).statusCode, 409)
-  provider.subscribe = subscribe
-  const created = await call(b.path, root, {
-    due: input.due,
-    amount: '99.50',
-    retry: true,
-  })
-  assert.equal(created.statusCode, 201, created.body)
-  assert.equal(control.customers, 2)
+  assert.equal((await call(a.path, root, { ...input, retry: true })).statusCode, 409)
+  assert.equal(control.customers, 0)
+  await legacy(db, provider, a.id, 13725)
+  await legacy(db, provider, b.id, 9950)
   const data = async (token: string) => (await call('subscription', token)).json()
   assert.equal((await data(root)).mrr, 23675)
   const mine = await data(a.token)
@@ -291,12 +286,30 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
 })
 
 test('Sem configuração a plataforma não inicia cobranças nem recebe eventos', async (t) => {
-  const { app, admin } = await fixture(t)
+  const { app, db, admin } = await fixture(t)
   const post = (url: string, payload: object, psique = '') =>
     app.inject({ method: 'POST', url, headers: { 'x-psique': '1' }, cookies: { psique }, payload })
   const token = (await post('/api/login', admin)).cookies[0].value
   const overview = await app.inject({ url: '/api/subscription', cookies: { psique: token } })
   assert.equal(overview.json().enabled, false)
+  const office = await seedOffice(db, 'sem-provedor@example.test', '22/2300')
+  await seedSession(db, 'titular', office.id)
+  for (const method of ['PIX', 'BOLETO', 'CREDIT_CARD']) {
+    const response = await post(
+      '/api/subscription/order',
+      {
+        method,
+        consent: 'monthly-v1',
+        document: input.document,
+        due: input.due,
+        cents: 10500,
+        version: 1,
+      },
+      'titular',
+    )
+    assert.equal(response.statusCode, 503)
+  }
+  assert.equal((await db.query('SELECT FROM platform_orders')).rowCount, 0)
   assert.equal(
     (await post('/api/admin/subscriptions/00000000-0000-4000-8000-000000000000', input, token))
       .statusCode,
@@ -346,7 +359,7 @@ test('Quatro competências, âncora fixa, regra prospectiva e carência reduzida
   assert.equal((await finance()).policy.reduced_days, null)
   assert.equal((await policy(1, '2', token)).statusCode, 403)
   assert.equal((await policy(1, '7')).statusCode, 400)
-  assert.equal((await send('admin/subscriptions/' + id, root, input)).statusCode, 201)
+  await legacy(db, platform.provider, id, 13725)
   const bills = platform.invoices.get('sub_test1')!
   const sync = async () => assert.equal(await reconcile(db, platform.provider, id), true)
   for (let i = 0; i < 4; i++) {
@@ -484,4 +497,72 @@ test('A restrição confirmada durante a escrita impede novos registros e preser
   assert.equal((await send(path, { ...slot, time: '11:00', revision: 1 }, 'PUT')).statusCode, 200)
   now = new Date('2032-03-01T16:00Z')
   assert.equal((await send(path, { status: 'completed', revision: 2 }, 'PATCH')).statusCode, 200)
+})
+
+test('Cartão somente no checkout recorrente e boleto em assinatura com transporte local', async () => {
+  const requests: { url: string; init: RequestInit }[] = []
+  const responses: unknown[] = []
+  const callback = 'https://exemplo.test/painel/assinatura'
+  const provider = asaas(
+    'sandbox',
+    'local',
+    'fake',
+    async (url, init) => {
+      requests.push({ url: String(url), init: init! })
+      return Response.json(responses.shift())
+    },
+    callback,
+  )
+  const plan = { reference: 'psique-a-teste', customer: 'cus_123', cents: 9150, due: input.due }
+  const id = randomUUID(),
+    link = 'https://sandbox.asaas.com/checkoutSession/show/' + id
+  const body = {
+    customer: plan.customer,
+    externalReference: plan.reference,
+    billingTypes: ['CREDIT_CARD'],
+    chargeTypes: ['RECURRENT'],
+  }
+  responses.push(
+    { ...body, id, link, status: 'ACTIVE' },
+    { hasMore: false, data: [] },
+    {
+      id: 'sub_123',
+      customer: plan.customer,
+      externalReference: plan.reference,
+      value: 91.5,
+      cycle: 'MONTHLY',
+      billingType: 'BOLETO',
+      status: 'ACTIVE',
+    },
+  )
+  await assert.rejects(provider.subscribe({ ...plan, method: 'CREDIT_CARD' }))
+  await assert.rejects(provider.checkout!({ ...plan, method: 'BOLETO' }))
+  assert.deepEqual(await provider.checkout!({ ...plan, method: 'CREDIT_CARD' }), { id, link })
+  assert.match(requests[0].url, /\/v3\/checkouts$/)
+  const sent = JSON.parse(String(requests[0].init.body))
+  assert.match(sent.items[0].imageBase64, /^iVBOR/)
+  assert.deepEqual(sent, {
+    ...body,
+    minutesToExpire: 60,
+    callback: { successUrl: callback, cancelUrl: callback, expiredUrl: callback },
+    items: [
+      { name: 'Psique mensal', value: 91.5, quantity: 1, imageBase64: sent.items[0].imageBase64 },
+    ],
+    subscription: { cycle: 'MONTHLY', nextDueDate: plan.due },
+  })
+  await provider.checkoutPayments(id)
+  assert.ok(requests[1].url.endsWith('/v3/payments?checkoutSession=' + id))
+  assert.equal(await provider.subscribe({ ...plan, method: 'BOLETO' }), 'sub_123')
+  assert.equal(JSON.parse(String(requests[2].init.body)).billingType, 'BOLETO')
+  assert.ok(requests[2].url.endsWith('/v3/subscriptions'))
+  for (const bad of [
+    link + '?next=evil',
+    link.replace('.com/', '.com.evil/'),
+    link.replace('sandbox', 'www'),
+    link.replace(id, randomUUID()),
+  ])
+    assert.equal(safeCheckout('sandbox', id, bad), null)
+  assert.equal(safeCheckout('sandbox', id, link), link)
+  assert.equal(safeCheckout('production', id, link), null)
+  assert.equal(asaas('sandbox', 'local', 'fake').checkout, undefined)
 })

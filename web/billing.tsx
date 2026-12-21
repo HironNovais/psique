@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CreditCard, ExternalLink, RefreshCw } from 'lucide-react'
 import type { BillingPolicy, Membership, Bill, Finance } from '../contracts.ts'
 import { api, Feedback, Load, message, Modal, useData, useForm } from './common.tsx'
@@ -67,66 +67,177 @@ function PolicyDialog({
   )
 }
 
+const methods = { PIX: 'Pix', BOLETO: 'Boleto', CREDIT_CARD: 'Cartão de crédito' }
+function PlanEditor({ data, done }: { data: Finance; done: () => void }) {
+  const [editing, open] = useState(false)
+  const [version, remember] = useState(0)
+  const form = useForm(
+    'admin/price',
+    () => {
+      open(false)
+      done()
+    },
+    'PUT',
+    { version },
+  )
+  return (
+    <section className="card offer">
+      <div className="row billHead">
+        <div>
+          <h2>Plano mensal Psique</h2>
+          <p>
+            Preço para novas contratações. As assinaturas existentes mantêm os valores contratados.
+          </p>
+        </div>
+        <button
+          className="secondary"
+          onClick={() => {
+            remember(data.price?.version ?? 0)
+            open(true)
+          }}
+        >
+          {data.price ? 'Alterar preço' : 'Definir preço'}
+        </button>
+      </div>
+      <strong className="planPrice">
+        {data.price ? money(data.price.cents) + ' / mês' : 'Preço não configurado'}
+      </strong>
+      {data.history?.length ? (
+        <details>
+          <summary>Histórico de preços</summary>
+          {data.history.map((p) => (
+            <div key={p.version} className="priceRow">
+              <strong>
+                Versão {p.version} · {money(p.cents)}
+              </strong>
+              <p>
+                {new Date(p.effective_at).toLocaleString('pt-BR')} · {p.author}
+              </p>
+              <p>{p.reason}</p>
+            </div>
+          ))}
+        </details>
+      ) : null}
+      {editing && (
+        <Modal
+          title="Preço do plano mensal"
+          subtitle="Vigência imediata para novas contratações"
+          pending={form.pending}
+          close={() => open(false)}
+        >
+          <form noValidate onSubmit={form.submit}>
+            {form.field('amount', 'Mensalidade (R$)', {
+              inputMode: 'decimal',
+              placeholder: '0,00',
+            })}
+            {form.field('reason', 'Motivo da alteração')}
+            <p>
+              Ao salvar, o preço fica visível no site e em Minha Assinatura. O histórico registra
+              seu nome e o motivo.
+            </p>
+            <Feedback error={form.error} />
+            <div className="actions">
+              <button type="button" disabled={form.pending} onClick={() => open(false)}>
+                Cancelar
+              </button>
+              <button className="primary" disabled={form.pending}>
+                {form.pending ? 'Salvando…' : 'Salvar preço'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </section>
+  )
+}
+
 function Order({
-  person,
-  today,
+  offer,
   close,
   finish,
 }: {
-  person: Membership
-  today: string
+  offer: Finance
   close: () => void
-  finish: (confirmed: boolean) => void
+  finish: () => void
 }) {
-  const retry = person.phase === 'rejected'
-  const form = useForm<{ confirmed: boolean }>(
-    resource(person),
-    (result) => finish(result.confirmed),
-    'POST',
-    retry ? { retry: true } : {},
-  )
+  const [method, choose] = useState<keyof typeof methods>('PIX')
+  const [accepted, accept] = useState(false)
+  const form = useForm('subscription/order', finish, 'POST', {
+    ...offer.price,
+    due: offer.today,
+    method,
+    consent: accepted ? 'monthly-v1' : undefined,
+  })
   return (
     <Modal
-      title="Criar assinatura"
-      subtitle={person.name + ' · ' + person.plan}
+      title="Contratar plano mensal"
+      subtitle={offer.accounts[0].name}
       close={close}
       pending={form.pending}
     >
-      <form noValidate autoComplete="off" onSubmit={form.submit}>
-        {retry ? (
+      <form autoComplete="off" onSubmit={form.submit}>
+        <div className="billPlan">
+          <div>
+            <small>Mensalidade</small>
+            <strong>{money(offer.price!.cents)}</strong>
+          </div>
+          <div>
+            <small>Primeiro vencimento</small>
+            <strong>{date(offer.today)}</strong>
+          </div>
+        </div>
+        <label>
+          Forma de pagamento
+          <select
+            value={method}
+            disabled={form.pending}
+            onChange={(e) => {
+              choose(e.target.value as keyof typeof methods)
+              accept(false)
+            }}
+          >
+            <option value="PIX">Pix</option>
+            <option value="BOLETO">Boleto</option>
+            {offer.card && <option value="CREDIT_CARD">Cartão de crédito</option>}
+          </select>
+        </label>
+        {method === 'CREDIT_CARD' ? (
           <p>
-            O titular já está cadastrado no Asaas. Revise o valor e a data para solicitar a
-            assinatura novamente.
+            Informe o cartão somente no checkout do Asaas. A primeira cobrança pode ocorrer ao
+            concluir o checkout. As próximas tentativas de pagamento serão automáticas.
           </p>
         ) : (
-          <>
-            {form.field('document', 'CPF ou CNPJ do titular', {
-              autoComplete: 'off',
-              inputMode: 'numeric',
-            })}
-            <p>
-              O documento é enviado ao Asaas para cadastrar o titular e não fica salvo no Psique.
-            </p>
-          </>
+          <p>
+            Abra a fatura do Asaas para pagar cada mensalidade por {methods[method]}. O pagamento
+            exige sua ação a cada mês.
+          </p>
         )}
-        {form.field('amount', 'Mensalidade (R$)', {
-          placeholder: '0,00',
-          inputMode: 'decimal',
-          defaultValue: person.cents ? (person.cents / 100).toFixed(2).replace('.', ',') : '',
+        {form.field('document', 'CPF ou CNPJ do titular', {
+          autoComplete: 'off',
+          inputMode: 'numeric',
         })}
-        {form.field('due', 'Primeiro vencimento', { type: 'date', min: today })}
-        <div className="notice">
-          <CreditCard />
-          Esta ação solicita uma assinatura mensal no Asaas. O profissional paga pela fatura em
-          Minha Assinatura.
-        </div>
+        <p>
+          O documento é enviado ao Asaas para criar o cadastro de cobrança. O Psique não guarda o
+          número.
+        </p>
+        <label className="teamConsent">
+          <input
+            required
+            type="checkbox"
+            disabled={form.pending}
+            checked={accepted}
+            onChange={(e) => accept(e.target.checked)}
+          />
+          Confirmo a contratação mensal de {money(offer.price!.cents)} por {methods[method]}, com
+          primeiro vencimento em {date(offer.today)} e renovação mensal.
+        </label>
         <Feedback error={form.error} />
         <div className="actions">
           <button type="button" disabled={form.pending} onClick={close}>
             Cancelar
           </button>
-          <button disabled={form.pending} className="primary">
-            {form.pending ? 'Solicitando…' : 'Confirmar assinatura'}
+          <button className="primary" disabled={!accepted || form.pending}>
+            {form.pending ? 'Solicitando…' : 'Confirmar contratação'}
           </button>
         </div>
       </form>
@@ -134,19 +245,131 @@ function Order({
   )
 }
 
+function Offer({ data, open }: { data: Finance; open: () => void }) {
+  const active = data.accounts[0].trial?.state === 'active'
+  return (
+    <div className="offerInfo">
+      {data.price && <strong className="planPrice">{money(data.price.cents)} / mês</strong>}
+      {(!data.price || !data.enabled) && (
+        <>
+          <h3>Contratação indisponível</h3>
+          <p>
+            {data.price
+              ? 'A integração de pagamento ainda não está disponível.'
+              : 'O preço do plano ainda não foi definido.'}
+          </p>
+        </>
+      )}
+      {active && (
+        <p>
+          Você poderá contratar ao término da avaliação. Nenhuma cobrança será criada durante o
+          período gratuito.
+        </p>
+      )}
+      {!active && data.price && data.enabled && (
+        <>
+          <p>
+            Primeiro vencimento em {date(data.today)}. Pix e boleto exigem pagamento a cada mês.{' '}
+            {data.card
+              ? 'Cartão recorrente somente no checkout do Asaas.'
+              : 'Checkout de cartão indisponível.'}
+          </p>
+          <button className="primary" onClick={open}>
+            Contratar plano
+          </button>
+        </>
+      )}
+    </div>
+  )
+}
+function OrderStatus({
+  account: a,
+  refresh,
+  waiting,
+  enabled,
+}: {
+  account: Membership
+  refresh: () => void
+  waiting: boolean
+  enabled: boolean
+}) {
+  const expired = ['EXPIRED', 'CANCELED'].includes(a.checkout_state ?? '')
+  return (
+    <div className="offerInfo">
+      {a.method && <p>Forma de pagamento · {methods[a.method]}</p>}
+      {a.checkout ? (
+        <>
+          <p>
+            Conclua no Asaas até {new Date(a.checkout_expires!).toLocaleString('pt-BR')}. O acesso
+            depende da confirmação da fatura.
+          </p>
+          <a
+            target="_blank"
+            rel="noreferrer"
+            className="button primary"
+            href={'/api/subscription/checkout/' + a.checkout}
+          >
+            Abrir checkout do Asaas <ExternalLink />
+          </a>
+        </>
+      ) : a.phase === 'rejected' ? (
+        <p>Solicitação recusada. Peça a revisão da contratação antes de prosseguir.</p>
+      ) : a.status && a.status !== 'ACTIVE' ? (
+        <p>Recorrência encerrada ou inativa. Confira as pendências abaixo.</p>
+      ) : a.converted ? (
+        <p>Primeira mensalidade confirmada.</p>
+      ) : a.invoices.some((i) => i.state === 'other') ? (
+        <p>
+          Pagamento sem confirmação vigente. Confira o histórico e solicite revisão antes de
+          prosseguir.
+        </p>
+      ) : expired ? (
+        <p>
+          Checkout expirado ou cancelado. Confira o estado da assinatura antes de solicitar uma nova
+          contratação ao suporte.
+        </p>
+      ) : (
+        a.method && (
+          <p>
+            {a.failed
+              ? 'A solicitação aguarda conciliação. Não repita a contratação.'
+              : a.method === 'CREDIT_CARD'
+                ? 'Aguardando confirmação da assinatura e do pagamento pelo Asaas.'
+                : a.invoices.length
+                  ? 'Use a fatura abaixo para pagar. A ativação depende da conciliação.'
+                  : 'Aguardando a fatura do Asaas.'}
+          </p>
+        )
+      )}
+      {enabled && a.phase !== 'rejected' && (
+        <button className="secondary" disabled={waiting} onClick={refresh}>
+          <RefreshCw />
+          {waiting ? 'Atualizando…' : 'Atualizar situação'}
+        </button>
+      )}
+    </div>
+  )
+}
 function State({ account: a }: { account: Membership }) {
-  const text = a.status
-    ? status[a.status]
-    : a.trial?.state === 'active'
-      ? 'Em avaliação'
-      : a.phase === 'rejected'
-        ? 'Recusada'
-        : a.phase
-          ? 'Em confirmação'
-          : 'Sem assinatura'
+  const text =
+    a.method && a.status === 'ACTIVE' && !a.converted
+      ? 'Pagamento não confirmado'
+      : a.status
+        ? status[a.status]
+        : a.trial?.state === 'active'
+          ? 'Em avaliação'
+          : a.phase === 'rejected'
+            ? 'Recusada'
+            : a.phase
+              ? 'Em confirmação'
+              : 'Sem assinatura'
   return (
     <div className="subscriptionState">
-      <span className={'badge' + (a.status === 'ACTIVE' ? '' : ' off')}>{text}</span>
+      <span
+        className={'badge' + (a.status === 'ACTIVE' && (!a.method || a.converted) ? '' : ' off')}
+      >
+        {text}
+      </span>
       {a.billing_blocked && <span className="badge cancelled">Novas entradas restritas</span>}
       {!a.billing_blocked && a.grace_until && <span className="badge off">Em carência</span>}
       {!a.active && <small>Suspensão manual</small>}
@@ -258,11 +481,20 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
   )
 }
 
-export function Billing({ admin }: { admin: boolean }) {
+export function Billing({
+  admin,
+  onAccount,
+}: {
+  admin: boolean
+  onAccount?: (a: Membership) => void
+}) {
   const [version, reload] = useState(0)
   const { data, error } = useData<Finance>('subscription', version, true)
+  useEffect(() => {
+    if (data?.accounts[0] && !admin) onAccount?.(data.accounts[0])
+  }, [data])
   const [editingPolicy, editPolicy] = useState<BillingPolicy>()
-  const [order, select] = useState<Membership>()
+  const [order, select] = useState<Finance>()
   const [working, busy] = useState(false)
   const [failure, fail] = useState('')
   const [notice, notify] = useState('')
@@ -281,8 +513,15 @@ export function Billing({ admin }: { admin: boolean }) {
     notify('')
     fail('')
     try {
-      const result = await api<{ confirmed: boolean }>(resource(a) + '/sync', {})
-      finish(result.confirmed)
+      const result = await api<{ confirmed: boolean }>(
+        admin ? resource(a) + '/sync' : 'subscription/sync',
+        {},
+      )
+      if (admin) finish(result.confirmed)
+      else {
+        notify(result.confirmed ? 'Situação atualizada.' : 'Aguardando conciliação do Asaas.')
+        reload((v) => v + 1)
+      }
     } catch (e) {
       fail(message(e))
     } finally {
@@ -294,7 +533,15 @@ export function Billing({ admin }: { admin: boolean }) {
   return (
     <>
       {order && (
-        <Order person={order} today={data.today} close={() => select(undefined)} finish={finish} />
+        <Order
+          offer={order}
+          close={() => select(undefined)}
+          finish={() => {
+            select(undefined)
+            notify('Solicitação registrada. Confira a situação e o próximo passo abaixo.')
+            reload((v) => v + 1)
+          }}
+        />
       )}
       {notice && (
         <p role="status" className="notice">
@@ -302,6 +549,9 @@ export function Billing({ admin }: { admin: boolean }) {
         </p>
       )}
       <Feedback error={failure || error} />
+      {data.sandbox && (
+        <p className="notice">Ambiente de testes do Asaas. Use apenas dados fictícios.</p>
+      )}
       {!data.enabled && (
         <p className="notice">
           O Asaas da plataforma ainda não está configurado. Criação e pagamento indisponíveis.
@@ -313,13 +563,23 @@ export function Billing({ admin }: { admin: boolean }) {
             <SummaryCard title="MRR" value={money(data.mrr ?? 0)} />
             <SummaryCard
               title="Assinaturas ativas"
-              value={String(data.accounts.filter((a) => a.status === 'ACTIVE').length)}
+              value={String(
+                data.accounts.filter((a) => a.status === 'ACTIVE' && (!a.method || a.converted))
+                  .length,
+              )}
             />
             <SummaryCard
               title="Com restrições"
               value={String(data.accounts.filter((a) => a.billing_blocked).length)}
             />
           </div>
+          <PlanEditor
+            data={data}
+            done={() => {
+              notify('Preço salvo para novas contratações.')
+              reload((v) => v + 1)
+            }}
+          />
           {data.policy && (
             <section className="card row billHead">
               <div>
@@ -361,12 +621,12 @@ export function Billing({ admin }: { admin: boolean }) {
             <div className="sectionTitle">
               <h2>Assinaturas mensais</h2>
               <p>
-                O MRR soma as mensalidades das assinaturas ativas, inclusive as que têm faturas em
-                atraso.
+                O MRR soma assinaturas ativas, inclusive em atraso. Novos contratos entram após a
+                primeira mensalidade confirmada.
               </p>
             </div>
             {data.accounts.length === 0 ? (
-              <p className="empty">Cadastre um psicólogo para criar a primeira assinatura.</p>
+              <p className="empty">As assinaturas dos consultórios aparecerão aqui.</p>
             ) : (
               <table aria-label="Assinaturas mensais">
                 <thead>
@@ -403,16 +663,8 @@ export function Billing({ admin }: { admin: boolean }) {
                         )}
                       </td>
                       <td>
-                        {a.trial && !a.phase ? (
-                          <small>Contratação indisponível</small>
-                        ) : !a.phase || a.phase === 'rejected' ? (
-                          <button
-                            className="secondary"
-                            disabled={!a.active || !data.enabled || working}
-                            onClick={() => select(a)}
-                          >
-                            Criar assinatura
-                          </button>
+                        {!a.phase || a.phase === 'rejected' ? (
+                          <small>Contratação pelo titular</small>
                         ) : (
                           <button
                             className="secondary"
@@ -461,16 +713,16 @@ export function Billing({ admin }: { admin: boolean }) {
                       </div>
                     )}
                   </div>
-                ) : a.trial ? (
-                  <div>
-                    <h3>Contratação indisponível</h3>
-                    <p>
-                      O valor mensal e o pagamento ainda não estão disponíveis. Nenhuma cobrança
-                      será feita automaticamente.
-                    </p>
-                  </div>
                 ) : (
-                  <p>O administrador ainda não criou sua assinatura.</p>
+                  <Offer data={data} open={() => select(data)} />
+                )}
+                {a.phase && (
+                  <OrderStatus
+                    account={a}
+                    enabled={data.enabled}
+                    waiting={working}
+                    refresh={() => void sync(a)}
+                  />
                 )}
                 {a.synced_at && (
                   <small>

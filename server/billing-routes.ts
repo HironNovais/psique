@@ -3,22 +3,15 @@ import { timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import { subscriptionOrder, type Profile, type Membership } from '../contracts.ts'
-import {
-  customerId,
-  paymentId,
-  subscriptionId,
-  Refused,
-  safeInvoice,
-  type Platform,
-} from './asaas.ts'
+import { type Profile, type Membership } from '../contracts.ts'
+import { customerId, paymentId, subscriptionId, safeInvoice, type Platform } from './asaas.ts'
 import { tokenHash } from './auth.ts'
-import { linkCustomer, reconcile } from './billing.ts'
+import { enrollmentRoutes, checkoutEvent, price } from './enrollment.ts'
+import { reconcile } from './billing.ts'
 
 export const webhookPath = '/api/webhooks/asaas/platform'
 const param = z.strictObject({ id: z.uuid() })
 const empty = z.strictObject({})
-const retryOrder = subscriptionOrder.omit({ document: true }).extend({ retry: z.literal(true) })
 const limits = { config: { rateLimit: { max: 15, timeWindow: '1 minute' } } }
 const unavailable = (reply: FastifyReply) =>
   reply.code(503).send({ message: 'Integração da plataforma indisponível.' })
@@ -38,6 +31,7 @@ const subscriptionEvent = z.object({
 const paymentEvent = z.object({
   payment: z.object({
     id: paymentId,
+    checkoutSession: z.uuid().nullish(),
     subscription: subscriptionId.nullish(),
     customer: customerId,
   }),
@@ -45,11 +39,28 @@ const paymentEvent = z.object({
 
 async function receive(db: Pool, provider: Platform, body: unknown) {
   const { id, event } = envelope.parse(body)
+  if (
+    ['CHECKOUT_CREATED', 'CHECKOUT_PAID', 'CHECKOUT_EXPIRED', 'CHECKOUT_CANCELED'].includes(event)
+  ) {
+    await checkoutEvent(
+      db,
+      provider,
+      id,
+      event,
+      z.object({ checkout: z.unknown() }).parse(body).checkout,
+    )
+    return
+  }
   let resource
   if (event.startsWith('SUBSCRIPTION_')) {
     resource = subscriptionEvent.parse(body).subscription
   } else if (event.startsWith('PAYMENT_')) {
     const { payment } = paymentEvent.parse(body)
+    if (payment.checkoutSession)
+      await checkoutEvent(db, provider, id, event, {
+        id: payment.checkoutSession,
+        customer: payment.customer,
+      })
     if (!payment.subscription) return
     resource = { id: payment.subscription, customer: payment.customer }
   } else return
@@ -146,62 +157,18 @@ export async function billingRoutes(
   app.post('/api/admin/subscriptions/:id', limits, async (req, reply) => {
     if (!(await authorize(req, reply, 'admin'))) return
     if (!provider) return unavailable(reply)
-    empty.parse(req.query)
-    const { id } = param.parse(req.params)
-    const retry = retryOrder.safeParse(req.body)
-    const input = retry.success ? retry.data : subscriptionOrder.parse(req.body)
-    if (input.due < today())
-      return reply.code(400).send({
-        message: 'Revise os campos.',
-        fields: { due: ['Escolha hoje ou uma data futura.'] },
-      })
-    // O documento só vai ao Asaas. Um único solicitante ganha a reserva, inclusive entre processos.
-    const {
-      rows: [row],
-    } = await db.query(
-      'retry' in input
-        ? `UPDATE platform_subscriptions s SET cents=$3,first_due=$4,phase='prepared',failed=false,retry_at=now()
- FROM clinics a WHERE a.psychologist_id=s.psychologist_id AND s.psychologist_id=$1 AND a.active AND NOT EXISTS(SELECT FROM organization_trials WHERE organization_id=$1)
- AND s.phase='rejected' AND s.environment=$2 RETURNING s.reference,s.phase,a.name`
-        : `INSERT INTO platform_subscriptions(psychologist_id,environment,cents,first_due,phase,retry_at)
- SELECT psychologist_id,$2,$3,$4,'customer',now()+interval '1 minute' FROM clinics WHERE psychologist_id=$1 AND active AND NOT EXISTS(SELECT FROM organization_trials WHERE organization_id=$1)
- ON CONFLICT(psychologist_id) DO NOTHING
- RETURNING reference,phase,(SELECT name FROM clinics WHERE psychologist_id=$1) AS name`,
-      [id, provider.mode, input.amount, input.due],
-    )
-    if (!row)
-      return reply.code(409).send({
-        message: 'Confira a situação da conta. Já pode existir uma assinatura em andamento.',
-      })
-    if ('document' in input) {
-      try {
-        const customer = await provider.customer(row.reference, row.name, input.document)
-        await linkCustomer(db, id, customer)
-      } catch (error) {
-        if (error instanceof Refused) {
-          await db.query(
-            "DELETE FROM platform_subscriptions WHERE psychologist_id=$1 AND phase='customer' AND reference=$2",
-            [id, row.reference],
-          )
-          return reply
-            .code(400)
-            .send({ message: 'O Asaas recusou o cadastro. Confira os dados do titular.' })
-        }
-        await db.query('UPDATE platform_subscriptions SET failed=true WHERE psychologist_id=$1', [
-          id,
-        ])
-      }
-    }
-    const confirmed = await reconcile(db, provider, id)
-    return reply.code(confirmed ? 201 : 202).send({ confirmed })
+    return reply
+      .code(409)
+      .send({ message: 'A contratação deve ser confirmada pelo titular em Minha Assinatura.' })
   })
+  enrollmentRoutes(app, db, provider, authorize, clock, today)
   app.post('/api/admin/subscriptions/:id/sync', limits, async (req, reply) => {
     if (!(await authorize(req, reply, 'admin'))) return
     if (!provider) return unavailable(reply)
     empty.parse(req.query)
     empty.parse(req.body)
     const { id } = param.parse(req.params)
-    return { confirmed: await reconcile(db, provider, id) }
+    return { confirmed: await reconcile(db, provider, id, 'manual', today) }
   })
   app.get('/api/subscription', async (req, reply) => {
     const user = await authorize(req, reply, 'billing')
@@ -211,22 +178,33 @@ export async function billingRoutes(
     const { rows } = await db.query<Membership>(
       `SELECT a.psychologist_id,a.name,a.crp,a.plan,a.active,
  billing_restricted(a.billing_blocked,a.billing_grace_until,$4,trial_expired(a.psychologist_id,$5)) AS billing_blocked,trial_status(a.psychologist_id,$5) AS trial,a.billing_grace_until::text AS grace_until,
+ o.method, current_conversion(a.psychologist_id) AS converted,
+ CASE WHEN s.phase='confirming' AND c.state='ACTIVE' AND c.expires_at<=$5 THEN 'EXPIRED' ELSE c.state END AS checkout_state,
+ CASE WHEN NOT $1 AND $6 AND s.environment=$3 AND s.phase='confirming' AND c.state='ACTIVE' AND c.expires_at>$5 AND c.link IS NOT NULL THEN c.checkout_id END AS checkout,
+ c.expires_at AS checkout_expires,
  s.first_due::text AS anchor, hist.late_count,hist.late_count>=policy.threshold AS recurring,
  s.phase,s.status,s.cents,coalesce(s.next_due,CASE WHEN s.status IS NULL THEN s.first_due END)::text AS next_due,
  coalesce(s.failed,false) AS failed,s.synced_at,
  ARRAY(SELECT json_build_object('id',i.id,'cents',i.cents,'due',i.due::text,
  'state',CASE WHEN i.status IN ${settled} THEN 'paid' WHEN i.status='OVERDUE' THEN 'late'
  WHEN i.status='PENDING' THEN 'open' ELSE 'other' END,
- 'payable',i.invoice_url IS NOT NULL AND i.status IN ${payable} AND coalesce(s.environment=$3,false))
+ 'payable',o.method IS DISTINCT FROM 'CREDIT_CARD' AND i.invoice_url IS NOT NULL AND i.status IN ${payable} AND coalesce(s.environment=$3,false))
  FROM platform_invoices i WHERE i.psychologist_id=a.psychologist_id AND i.subscription_id=s.subscription_id ORDER BY i.due DESC,i.id) AS invoices
  FROM office_directory a LEFT JOIN platform_subscriptions s USING(psychologist_id)
+ LEFT JOIN platform_orders o ON o.reference=s.reference AND o.psychologist_id=a.psychologist_id
+ LEFT JOIN platform_checkouts c ON c.reference=o.reference
  CROSS JOIN (SELECT threshold,cycles FROM billing_policies WHERE starts_on<=$4 ORDER BY version DESC LIMIT 1) policy
  CROSS JOIN LATERAL (SELECT late_cycles(a.psychologist_id,$4::date,policy.cycles) AS late_count) hist
  WHERE ($1::boolean OR a.psychologist_id=$2) ORDER BY a.name,a.crp`,
-      [admin, user.organization_id, provider?.mode ?? null, today(), clock()],
+      [admin, user.organization_id, provider?.mode ?? null, today(), clock(), !!provider?.checkout],
     )
     const mrr = admin
-      ? rows.reduce((sum, row) => sum + (row.status === 'ACTIVE' ? (row.cents ?? 0) : 0), 0)
+      ? rows.reduce(
+          (sum, row) =>
+            sum +
+            (row.status === 'ACTIVE' && (!row.method || row.converted) ? (row.cents ?? 0) : 0),
+          0,
+        )
       : undefined
     const policy = admin
       ? (
@@ -234,7 +212,23 @@ export async function billingRoutes(
     grace_days,threshold,cycles,reduced_days FROM billing_policies ORDER BY version DESC LIMIT 1`)
         ).rows[0]
       : undefined
-    return { accounts: rows, mrr, today: today(), enabled: !!provider, policy }
+    const history = admin
+      ? (
+          await db.query(`SELECT p.version,p.cents,p.reason,p.effective_at,a.name AS author
+      FROM platform_prices p JOIN accounts a ON a.id=p.changed_by ORDER BY p.version DESC`)
+        ).rows
+      : undefined
+    return {
+      accounts: rows,
+      mrr,
+      today: today(),
+      enabled: !!provider,
+      sandbox: provider?.mode === 'sandbox',
+      policy,
+      price: await price(db),
+      history,
+      card: !!provider?.checkout,
+    }
   })
   app.get('/api/subscription/invoices/:id', async (req, reply) => {
     const user = await authorize(req, reply, 'owner')
@@ -247,7 +241,7 @@ export async function billingRoutes(
     } = await db.query(
       `SELECT invoice_url FROM platform_invoices i
  JOIN platform_subscriptions s USING(psychologist_id,subscription_id)
- WHERE i.psychologist_id=$1 AND i.id=$2 AND i.status IN ${payable} AND s.environment=$3`,
+ WHERE i.psychologist_id=$1 AND i.id=$2 AND NOT EXISTS(SELECT FROM platform_orders o WHERE o.reference=s.reference AND o.method='CREDIT_CARD') AND i.status IN ${payable} AND s.environment=$3`,
       [user.organization_id, id, provider.mode],
     )
     const url = safeInvoice(provider.mode, row?.invoice_url)

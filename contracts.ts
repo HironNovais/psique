@@ -331,7 +331,13 @@ export type BillingPolicy = {
   cycles: number
   reduced_days: number | null
 }
+export type Price = { version: number; cents: number }
 export type Membership = {
+  method: 'PIX' | 'BOLETO' | 'CREDIT_CARD' | null
+  converted: boolean
+  checkout: string | null
+  checkout_state: string | null
+  checkout_expires: string | null
   trial?: Trial | null
   grace_until: string | null
   late_count: number
@@ -352,6 +358,10 @@ export type Membership = {
   invoices: Bill[]
 }
 export type Finance = {
+  sandbox: boolean
+  price: Price | null
+  history?: (Price & { effective_at: string; reason: string; author: string })[]
+  card: boolean
   policy?: BillingPolicy
   enabled: boolean
   today: string
@@ -464,7 +474,7 @@ export type TeamLog = {
 export type TeamList = { members: TeamEntry[]; invites: TeamEntry[]; history: TeamLog[] }
 
 export type Trial = { ends_at: string; days: number; state: 'active' | 'expired' | 'converted' }
-export type SignupInfo = { days: number; hours: number; cooldown: number }
+export type SignupInfo = { price: Price | null; days: number; hours: number; cooldown: number }
 export type SignupCheck = SignupInfo & { email: string; exception: boolean }
 export type SignupReview = {
   id: string

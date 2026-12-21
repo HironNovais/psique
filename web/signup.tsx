@@ -206,8 +206,8 @@ export function ActivateSignup() {
               )}
               <div className="notice">
                 <ShieldCheck />A primeira avaliação dura {info.days} dias. Sem cartão ou cobrança
-                automática. Depois, novas consultas, pacientes e contatos dependem da assinatura. A
-                contratação está indisponível.
+                automática. Depois, novas consultas, pacientes e contatos dependem da assinatura.
+                Confira a proposta em Minha Assinatura.
               </div>
               <Feedback error={form.error} />
               <button disabled={form.pending} className="primary">
@@ -298,7 +298,7 @@ export function SignupReviews() {
             <p>
               {selection.decision === 'closed'
                 ? 'A solicitação será encerrada. Nenhuma conta ou convite será alterado.'
-                : 'Após conferir a legitimidade do caso, permita um novo cadastro com os mesmos dados, sem nova avaliação gratuita. Oriente a pessoa a solicitar outro link e aceitar a condição excepcional. A contratação permanece indisponível.'}
+                : 'Após conferir a legitimidade do caso, permita um novo cadastro com os mesmos dados, sem nova avaliação gratuita. Oriente a pessoa a solicitar outro link e aceitar a condição excepcional. O titular poderá consultar Minha Assinatura.'}
             </p>
             <Feedback error={form.error} />
             <button className="primary" disabled={form.pending}>
@@ -312,8 +312,8 @@ export function SignupReviews() {
 }
 
 export function trialText(trial: Trial) {
-  if (!trial.days) return 'Cadastro sem avaliação gratuita'
   if (trial.state === 'converted') return 'Assinatura contratada'
+  if (!trial.days) return 'Cadastro sem avaliação gratuita'
   return (
     (trial.state === 'active' ? 'Avaliação gratuita até ' : 'Avaliação encerrada em ') +
     new Date(trial.ends_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) +

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fixture, seedOffice, seedMember, seedSession } from './fixture.ts'
 import { initialize } from '../server/db.ts'
 import { currentTrialNotice, type SignupSettings } from '../server/signup.ts'
+import { Refused } from '../server/asaas.ts'
 import { fakePlatform } from './platform-fake.ts'
 
 const day = 86400000
@@ -83,6 +84,8 @@ async function setup(t: TestContext, signup?: SignupSettings) {
     db,
     admin,
     call,
+    provider,
+    app,
     password,
     request,
     issue,
@@ -346,7 +349,10 @@ test('Término exato sem carência. Portal e agenda existente preservados, legad
     "INSERT INTO platform_invoices(psychologist_id,payment_id,subscription_id,cents,due,status) VALUES($1,'pay_1','sub_1',10000,'2032-02-29','RECEIVED')",
     [org],
   )
-  assert.equal((await call('me', owner)).json().billing_blocked, false)
+  // Uma fatura avulsa, sem o aceite e a conciliação, não libera o teste.
+  assert.equal((await call('me', owner)).json().billing_blocked, true)
+  await initialize(db)
+  assert.equal((await call('me', owner)).json().billing_blocked, true)
   await db.query('UPDATE organizations SET billing_blocked=true WHERE id=$1', [org])
   assert.equal((await call('me', owner)).json().billing_blocked, true)
   await db.query('UPDATE organizations SET active=false WHERE id=$1', [org])
@@ -425,4 +431,293 @@ test('Fila do cadastro descarta link substituído após falha. O limite diário 
   assert.equal(files.length, 1)
   const { path } = JSON.parse(await readFile(join(outbox, files[0]), 'utf8'))
   assert.equal((await call('check', { token: path.split('#')[1] })).json().email, address)
+})
+
+test('Preço vigente e contratação Pix no limite exato, perda de resposta, prova durável e estorno', async (t) => {
+  const { db, call, advance, admin, issue, activate, login, provider: fake } = await setup(t)
+  const root = await login(admin.email, admin.password)
+  await activate(await issue())
+  const owner = await login()
+  const path = 'subscription/order'
+  const contract = {
+    method: 'PIX',
+    document: cpf,
+    version: 1,
+    cents: 10990,
+    due: '2032-02-29',
+    consent: 'monthly-v1',
+  }
+  const setPrice = (version: number, amount: string, user = root) =>
+    call('admin/price', user, { version, amount, reason: 'Teste de preço' }, 'PUT')
+  const blocked = async () => (await call('me', owner)).json().billing_blocked
+  const sync = () => call('subscription/sync', owner, {})
+  assert.equal((await call('signup')).json().price, null)
+  assert.equal((await setPrice(0, '10', owner)).statusCode, 403)
+  assert.equal((await setPrice(0, '0')).statusCode, 400)
+  const pair = await Promise.all([setPrice(0, '109,90'), setPrice(0, '109,90')])
+  assert.deepEqual(pair.map((x) => x.statusCode).sort(), [200, 409], pair[0].body)
+  assert.deepEqual((await call('signup')).json().price, { version: 1, cents: 10990 })
+  advance(10 * day)
+  assert.equal((await call(path, owner, { ...contract, due: '2032-02-09' })).statusCode, 409)
+  advance(20 * day - 1)
+  assert.equal((await call(path, owner, contract)).statusCode, 409)
+  assert.equal(fake.control.customers, 0)
+  advance(1)
+  assert.equal(await blocked(), true)
+  for (const extra of [
+    { consent: 'no' },
+    { card: 'x' },
+    { document: '00000000000' },
+    { organization_id: 'other' },
+  ])
+    assert.equal((await call(path, owner, { ...contract, ...extra })).statusCode, 400)
+  for (const extra of [{ version: 2 }, { cents: 100 }, { due: '2032-03-01' }])
+    assert.equal((await call(path, owner, { ...contract, ...extra })).statusCode, 409)
+  fake.control.loseCustomer = true
+  fake.control.loseSubscription = true
+  const res = await Promise.all([call(path, owner, contract), call(path, owner, contract)])
+  assert.deepEqual(res.map((r) => r.statusCode).sort(), [202, 409], res[0].body)
+  await sync()
+  assert.equal((await sync()).json().confirmed, true)
+  assert.equal(fake.control.customers, 1)
+  assert.equal(fake.control.subscriptions, 1)
+  assert.equal(await blocked(), true)
+  const bill = fake.invoices.get('sub_test1')![0]
+  assert.equal(bill.billingType, 'PIX')
+  const history = (await db.query('SELECT * FROM platform_orders')).rows
+  assert.equal(history.length, 1)
+  assert.equal(history[0].terms, 'monthly-v1')
+  assert.ok(!JSON.stringify(history).includes(cpf))
+  await assert.rejects(db.query('UPDATE platform_orders SET cents=20'))
+  await assert.rejects(db.query('DELETE FROM platform_prices'))
+  bill.status = 'RECEIVED'
+  bill.value = 10989
+  await sync()
+  assert.equal(await blocked(), true)
+  bill.value = 10990
+  const original = bill.id
+  bill.id = 'pay_new'
+  await sync()
+  assert.equal(await blocked(), true)
+  bill.id = original
+  // A primeira resposta divergente não deve constituir prova de conversão.
+  await sync()
+  assert.equal(await blocked(), false)
+  assert.equal((await setPrice(1, '134')).statusCode, 200)
+  fake.subscriptions.get('sub_test1')!.value = 13400
+  await sync()
+  await initialize(db)
+  assert.equal((await call('me', owner)).json().trial.state, 'converted')
+  assert.equal(
+    (await db.query('SELECT payment_id FROM platform_conversions')).rows[0].payment_id,
+    bill.id,
+  )
+  assert.deepEqual((await db.query('SELECT * FROM platform_orders')).rows, history)
+  const sub = fake.subscriptions.get('sub_test1')!
+  sub.status = 'INACTIVE'
+  await sync()
+  assert.equal(await blocked(), true)
+  sub.status = 'ACTIVE'
+  await sync()
+  assert.equal(await blocked(), false)
+  bill.status = 'REFUNDED'
+  bill.value = 1
+  await sync()
+  assert.equal(await blocked(), true)
+  assert.equal((await db.query('SELECT FROM platform_conversions')).rowCount, 1)
+})
+
+test('Checkout de cartão separado da liquidação, webhooks autenticados, expiração e recuperação por referência', async (t) => {
+  const { app, db, call, advance, admin, issue, activate, login, provider: fake } = await setup(t)
+  const root = await login(admin.email, admin.password)
+  await activate(await issue())
+  const owner = await login()
+  const other = await seedOffice(db, 'other@example.test', '12/992')
+  await seedSession(db, 'other', other.id)
+  await call('admin/price', root, { version: 0, amount: '79', reason: 'Preço de teste' }, 'PUT')
+  const order = {
+    version: 1,
+    method: 'CREDIT_CARD',
+    due: '2032-02-29',
+    document: cpf,
+    consent: 'monthly-v1',
+    cents: 7900,
+  }
+  const buy = (user = owner) => call('subscription/order', user, order)
+  const account = async () => (await call('subscription', owner)).json().accounts[0]
+  const sync = () => call('subscription/sync', owner, {})
+  advance(30 * day)
+  assert.equal((await buy()).statusCode, 202)
+  const id = (await account()).checkout
+  assert.ok(id)
+  const url = 'subscription/checkout/' + id
+  assert.equal(
+    (await call(url, owner)).headers.location,
+    'https://sandbox.asaas.com/checkoutSession/show/' + id,
+  )
+  assert.equal((await call(url, 'other')).statusCode, 404)
+  assert.equal((await call(url, root)).statusCode, 403)
+  const post = (key: string, event: string, checkout: object, token = fake.provider.webhook) =>
+    app.inject({
+      url: '/api/webhooks/asaas/platform',
+      method: 'POST',
+      headers: { 'asaas-access-token': token },
+      payload: { id: key, event, checkout },
+    })
+  assert.equal((await post('bad', 'CHECKOUT_PAID', { id }, 'fake')).statusCode, 401)
+  await post('cross', 'CHECKOUT_PAID', { id, customer: 'cus_other' })
+  assert.equal((await account()).checkout, id)
+  await Promise.all([post('paid', 'CHECKOUT_PAID', { id }), post('paid', 'CHECKOUT_PAID', { id })])
+  assert.equal((await db.query('SELECT FROM checkout_events')).rowCount, 1)
+  await post('old', 'CHECKOUT_CREATED', { id })
+  assert.equal((await call(url, owner)).statusCode, 404)
+  await sync()
+  assert.equal((await account()).billing_blocked, true)
+  const item = await fake.complete(id)
+  const read = fake.provider.checkoutPayments
+  for (const change of [
+    { checkoutSession: other.id },
+    { customer: 'cus_other' },
+    { subscription: 'sub_other' },
+    { id: 'pay_wrong' },
+    { value: 1 },
+    { billingType: 'PIX' },
+    {},
+    { dueDate: '2032-03-03' },
+  ]) {
+    fake.provider.checkoutPayments = async () => [{ ...item, ...change, status: 'RECEIVED' }]
+    await sync()
+    assert.equal((await account()).billing_blocked, true)
+    assert.equal((await db.query('SELECT FROM platform_invoices')).rowCount, 0)
+  }
+  fake.provider.checkoutPayments = read
+  await sync()
+  assert.equal((await account()).invoices[0].payable, false)
+  assert.equal((await account()).billing_blocked, true)
+  item.status = 'CONFIRMED'
+  await sync()
+  assert.equal((await account()).billing_blocked, false)
+  assert.equal((await buy()).statusCode, 409)
+  fake.control.loseCheckout = true
+  assert.equal((await buy('other')).statusCode, 202)
+  const lost = [...fake.sessions.keys()][1]
+  const plan = fake.sessions.get(lost)!
+  await post('wrong', 'CHECKOUT_PAID', {
+    id: lost,
+    externalReference: plan.reference,
+    customer: 'cus_other',
+  })
+  assert.equal(
+    (await db.query('SELECT FROM platform_checkouts WHERE checkout_id=$1', [lost])).rowCount,
+    0,
+  )
+  await post('lost', 'CHECKOUT_CREATED', {
+    id: lost,
+    externalReference: plan.reference,
+    customer: plan.customer,
+    link: 'https://example.test',
+  })
+  assert.equal((await call('subscription/checkout/' + lost, 'other')).statusCode, 404)
+  const recovered = await fake.complete(lost)
+  recovered.status = 'RECEIVED'
+  assert.ok((await call('subscription/sync', 'other', {})).json().confirmed)
+  assert.equal((await db.query('SELECT FROM platform_conversions')).rowCount, 2)
+  assert.equal(fake.sessions.size, 2)
+  // A cobrança pode ser conciliada antes de chegar o evento do checkout.
+  await post('after-conversion', 'CHECKOUT_PAID', { id: lost })
+  await post('stale-cancel', 'CHECKOUT_CANCELED', { id: lost })
+  const otherAccount = (await call('subscription', 'other')).json().accounts[0]
+  assert.equal(otherAccount.checkout_state, 'PAID')
+  assert.equal(otherAccount.converted, true)
+  const third = await seedOffice(db, 'third@example.test', '12/993')
+  await seedSession(db, 'third', third.id)
+  fake.control.loseCheckout = false
+  await buy('third')
+  const expired = [...fake.sessions.keys()][2]
+  advance(3600000)
+  assert.equal((await call('subscription/checkout/' + expired, 'third')).statusCode, 404)
+  await post('expire', 'CHECKOUT_EXPIRED', { id: expired })
+  await post('late', 'CHECKOUT_CREATED', { id: expired })
+  assert.equal((await buy('third')).statusCode, 409)
+  assert.equal(fake.sessions.size, 3)
+})
+
+test('Boleto requer preço e aceite do titular. Recusa definitiva de cadastro permite novo aceite', async (t) => {
+  const { db, call, admin, login, provider: fake } = await setup(t)
+  const root = await login(admin.email, admin.password)
+  const office = await seedOffice(db, 'titular@example.test', '12/1000')
+  await seedSession(db, 'titular', office.id)
+  const manager = await seedMember(
+    db,
+    office.psychologist_id,
+    'manager',
+    'gestor@example.test',
+    secret(),
+  )
+  await seedSession(db, 'gestor', manager.id)
+  const order = {
+    document: cpf,
+    method: 'BOLETO',
+    cents: 8600,
+    version: 1,
+    due: '2032-01-30',
+    consent: 'monthly-v1',
+  }
+  const buy = (user = 'titular') => call('subscription/order', user, order)
+  assert.equal((await buy()).statusCode, 409)
+  await call('admin/price', root, { version: 0, amount: '86', reason: 'Valor de teste' }, 'PUT')
+  assert.equal((await buy('gestor')).statusCode, 403)
+  assert.equal((await buy(root)).statusCode, 403)
+  assert.equal(fake.control.customers, 0)
+  const client = fake.provider.customer
+  fake.provider.customer = async () => {
+    throw new Refused()
+  }
+  assert.equal((await buy()).statusCode, 400)
+  fake.provider.customer = client
+  assert.equal((await buy()).statusCode, 201)
+  assert.equal((await db.query('SELECT FROM platform_orders')).rowCount, 2)
+  assert.equal(fake.sessions.size, 0)
+  const account = async () => (await call('subscription', 'titular')).json().accounts[0]
+  const current = await account()
+  assert.equal(current.method, 'BOLETO')
+  assert.equal(current.invoices[0].payable, true)
+  const first = fake.invoices.get('sub_test1')![0]
+  first.status = 'RECEIVED'
+  await call('subscription/sync', 'titular', {})
+  assert.equal((await account()).converted, true)
+  fake.subscriptions.get('sub_test1')!.status = 'INACTIVE'
+  fake.provider.invoices = async () => {
+    throw new Error('Falha na leitura de faturas')
+  }
+  await call('subscription/sync', 'titular', {})
+  assert.equal((await account()).converted, false)
+  assert.equal((await account()).billing_blocked, true)
+  assert.equal((await account()).invoices[0].state, 'paid')
+})
+
+test('Recuperação tardia de cliente não cria recorrência com vencimento passado', async (t) => {
+  const { db, call, admin, login, advance, provider: fake } = await setup(t)
+  const root = await login(admin.email, admin.password)
+  const office = await seedOffice(db, 'teste2@example.test', '12/1010')
+  await seedSession(db, 'titular', office.id)
+  await call('admin/price', root, { version: 0, amount: '86', reason: 'Valor de teste' }, 'PUT')
+  fake.control.loseCustomer = true
+  const order = {
+    document: cpf,
+    method: 'CREDIT_CARD',
+    cents: 8600,
+    version: 1,
+    due: '2032-01-30',
+    consent: 'monthly-v1',
+  }
+  assert.equal((await call('subscription/order', 'titular', order)).statusCode, 202)
+  advance(day)
+  await call('subscription/sync', 'titular', {})
+  assert.equal(fake.sessions.size, 0)
+  assert.equal(
+    (await call('subscription/order', 'titular', { ...order, due: '2032-01-31' })).statusCode,
+    409,
+  )
+  assert.equal(fake.control.customers, 1)
 })

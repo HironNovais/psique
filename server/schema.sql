@@ -722,19 +722,100 @@ CREATE TABLE IF NOT EXISTS trial_events (
 );
 CREATE INDEX IF NOT EXISTS trial_due ON trial_events(due_at);
 
+-- Fluxo A. Versões do preço para novas adesões e aceites não são editáveis.
+CREATE TABLE IF NOT EXISTS platform_prices (
+ version integer PRIMARY KEY CHECK(version>0),
+ cents integer NOT NULL CHECK(cents>0),
+ effective_at timestamptz NOT NULL,
+ changed_by uuid NOT NULL REFERENCES accounts(id),
+ reason text NOT NULL CHECK(length(reason) BETWEEN 3 AND 200),
+ UNIQUE(version,cents)
+);
+CREATE TABLE IF NOT EXISTS platform_orders (
+ reference text PRIMARY KEY,
+ psychologist_id uuid NOT NULL REFERENCES organizations(id),
+ owner_id uuid NOT NULL,
+ environment text NOT NULL CHECK(environment IN ('production','sandbox')),
+ method text NOT NULL CHECK(method IN ('PIX','BOLETO','CREDIT_CARD')),
+ version integer NOT NULL,
+ cents integer NOT NULL,
+ due date NOT NULL,
+ accepted_at timestamptz NOT NULL,
+ terms text NOT NULL CHECK(terms='monthly-v1'),
+ FOREIGN KEY(version,cents) REFERENCES platform_prices(version,cents),
+ FOREIGN KEY(psychologist_id,owner_id) REFERENCES memberships(organization_id,account_id),
+ UNIQUE(psychologist_id,reference)
+);
+CREATE TABLE IF NOT EXISTS platform_checkouts (
+ reference text PRIMARY KEY REFERENCES platform_orders(reference),
+ checkout_id uuid UNIQUE,
+ link text,
+ expires_at timestamptz NOT NULL,
+ state text NOT NULL CHECK(state IN ('WAITING','ACTIVE','PAID','CANCELED','EXPIRED','REVIEW')),
+ first_payment text UNIQUE,
+ CHECK(link IS NULL OR checkout_id IS NOT NULL)
+);
+CREATE TABLE IF NOT EXISTS checkout_events (
+ event_id text PRIMARY KEY, reference text NOT NULL REFERENCES platform_checkouts(reference),
+ checkout_id uuid NOT NULL, kind text NOT NULL, received_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS platform_payment_owner ON platform_invoices(psychologist_id,subscription_id,payment_id);
+CREATE TABLE IF NOT EXISTS platform_initial_invoices (
+ reference text PRIMARY KEY REFERENCES platform_orders(reference),
+ payment_id text NOT NULL UNIQUE REFERENCES platform_invoices(payment_id)
+);
+CREATE TABLE IF NOT EXISTS platform_conversions (
+ psychologist_id uuid PRIMARY KEY,
+ reference text,
+ subscription_id text NOT NULL,
+ payment_id text NOT NULL UNIQUE,
+ cents integer NOT NULL CHECK(cents>0),
+ recorded_at timestamptz NOT NULL DEFAULT now(),
+ FOREIGN KEY(psychologist_id,reference) REFERENCES platform_orders(psychologist_id,reference),
+ FOREIGN KEY(psychologist_id,subscription_id,payment_id) REFERENCES platform_invoices(psychologist_id,subscription_id,payment_id)
+);
+CREATE OR REPLACE FUNCTION preserve_platform_history() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ RAISE EXCEPTION 'Histórico de contratação imutável' USING ERRCODE='23514';
+END $$;
+CREATE OR REPLACE TRIGGER preserve_price BEFORE UPDATE OR DELETE ON platform_prices FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+CREATE OR REPLACE TRIGGER preserve_order BEFORE UPDATE OR DELETE ON platform_orders FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+CREATE OR REPLACE TRIGGER preserve_conversion BEFORE UPDATE OR DELETE ON platform_conversions FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+
+-- Importar uma vez apenas conversões anteriores ao novo fluxo. A rota antiga
+-- não permitia contratar em avaliação. Não inferir adesão de uma linha avulsa.
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='platform_orders'::regclass AND conname='order_after_legacy') THEN
+   INSERT INTO platform_conversions(psychologist_id,subscription_id,payment_id,cents)
+   SELECT DISTINCT ON(s.psychologist_id) s.psychologist_id,s.subscription_id,i.payment_id,i.cents
+   FROM platform_subscriptions s JOIN platform_invoices i USING(psychologist_id,subscription_id)
+   JOIN organization_trials t ON t.organization_id=s.psychologist_id
+   WHERE s.phase='linked' AND s.status='ACTIVE' AND i.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH')
+    AND i.cents=s.cents AND i.due=s.first_due AND s.synced_at>=t.ends_at
+   ORDER BY s.psychologist_id,i.payment_id;
+   ALTER TABLE platform_orders ADD CONSTRAINT order_after_legacy CHECK(length(reference)>0);
+ END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION current_conversion(org uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT EXISTS(SELECT FROM platform_conversions c JOIN platform_subscriptions s USING(psychologist_id,subscription_id)
+  JOIN platform_invoices i USING(psychologist_id,subscription_id,payment_id)
+  WHERE c.psychologist_id=org AND s.phase='linked' AND s.status='ACTIVE'
+   AND (c.reference IS NULL OR c.reference=s.reference)
+   AND (i.status IN ('RECEIVED','CONFIRMED') OR (c.reference IS NULL AND i.status='RECEIVED_IN_CASH')) AND i.cents=c.cents)
+$$;
 -- Só há conversão após conciliação com pagamento. A dívida permanece independente.
 CREATE OR REPLACE FUNCTION trial_status(org uuid, instant timestamptz)
 RETURNS jsonb LANGUAGE sql STABLE AS $$
  SELECT jsonb_build_object('ends_at',t.ends_at,'days',t.days,'state',
- CASE WHEN EXISTS(SELECT FROM platform_subscriptions s JOIN platform_invoices i USING(psychologist_id,subscription_id)
-   WHERE s.psychologist_id=org AND s.phase='linked' AND s.status='ACTIVE'
-     AND i.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH') AND i.cents=s.cents)
+ CASE WHEN current_conversion(org)
  THEN 'converted' WHEN instant>=t.ends_at THEN 'expired' ELSE 'active' END)
  FROM organization_trials t WHERE t.organization_id=org
 $$;
 CREATE OR REPLACE FUNCTION trial_expired(org uuid, instant timestamptz)
 RETURNS boolean LANGUAGE sql STABLE AS $$
- SELECT coalesce(trial_status(org,instant)->>'state'='expired',false)
+ SELECT coalesce(trial_status(org,instant)->>'state'='expired',
+   EXISTS(SELECT FROM platform_conversions WHERE psychologist_id=org) AND NOT current_conversion(org))
 $$;
 
 -- Agenda por profissional. A instalação anterior tinha exatamente um Google

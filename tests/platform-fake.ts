@@ -1,11 +1,13 @@
-import { randomBytes } from 'node:crypto'
-import type { Platform, Invoice, Subscriber } from '../server/asaas.ts'
+import { randomBytes, randomUUID } from 'node:crypto'
+import type { Platform, Invoice, Subscriber, Plan } from '../server/asaas.ts'
 
 export function fakePlatform() {
   const customers = new Map<string, string>()
   const subscriptions = new Map<string, Subscriber>()
   const invoices = new Map<string, Invoice[]>()
+  const sessions = new Map<string, Plan>()
   const control = {
+    loseCheckout: false,
     customers: 0,
     subscriptions: 0,
     loseCustomer: false,
@@ -24,6 +26,16 @@ export function fakePlatform() {
       if (!id) throw new Error('Não encontrado')
       return id
     },
+    async checkout(plan) {
+      const id = randomUUID()
+      sessions.set(id, plan)
+      if (control.loseCheckout) throw new Error('Resposta perdida')
+      return { id, link: 'https://sandbox.asaas.com/checkoutSession/show/' + id }
+    },
+    async checkoutPayments(id) {
+      if (control.offline) throw new Error('Indisponível')
+      return structuredClone([...invoices.values()].flat().filter((i) => i.checkoutSession === id))
+    },
     async subscribe(plan) {
       const id = 'sub_test' + ++control.subscriptions
       subscriptions.set(id, {
@@ -33,6 +45,7 @@ export function fakePlatform() {
         cycle: 'MONTHLY',
         status: 'ACTIVE',
         value: plan.cents,
+        billingType: plan.method,
         nextDueDate: plan.due,
       })
       invoices.set(id, [
@@ -41,6 +54,7 @@ export function fakePlatform() {
           customer: plan.customer,
           subscription: id,
           value: plan.cents,
+          billingType: plan.method,
           status: 'PENDING',
           dueDate: plan.due,
           invoiceUrl: 'https://sandbox.asaas.com/i/' + id,
@@ -67,5 +81,11 @@ export function fakePlatform() {
       return structuredClone(invoices.get(id)!)
     },
   }
-  return { provider, subscriptions, invoices, control }
+  async function complete(checkout: string) {
+    const id = await provider.subscribe(sessions.get(checkout)!)
+    const invoice = invoices.get(id)![0]
+    invoice.checkoutSession = checkout
+    return invoice
+  }
+  return { provider, subscriptions, invoices, control, sessions, complete }
 }

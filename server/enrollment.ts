@@ -1,0 +1,247 @@
+import { randomUUID } from 'node:crypto'
+import type { Pool } from 'pg'
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
+import { z } from 'zod'
+import { subscriptionOrder, type Profile } from '../contracts.ts'
+import { tokenHash } from './auth.ts'
+import { ownerWrite, transaction } from './owner-access.ts'
+import { Refused, safeCheckout, customerId, type Platform } from './asaas.ts'
+import { linkCustomer, reconcile } from './billing.ts'
+
+const change = z.strictObject({
+  version: z.int().nonnegative(),
+  amount: subscriptionOrder.shape.amount,
+  reason: z.string().trim().min(3, 'Informe o motivo.').max(200),
+})
+const confirm = z.strictObject({
+  version: z.int().positive(),
+  cents: z.int().positive(),
+  due: z.iso.date(),
+  method: z.enum(['PIX', 'BOLETO', 'CREDIT_CARD']),
+  document: subscriptionOrder.shape.document,
+  consent: z.literal('monthly-v1'),
+})
+const empty = z.strictObject({})
+const limits = { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }
+
+export async function price(db: Pool) {
+  return (
+    (await db.query('SELECT version,cents FROM platform_prices ORDER BY version DESC LIMIT 1'))
+      .rows[0] ?? null
+  )
+}
+
+export function enrollmentRoutes(
+  app: FastifyInstance,
+  db: Pool,
+  provider: Platform | null,
+  authorize: (
+    r: FastifyRequest,
+    s: FastifyReply,
+    p: 'admin' | 'owner',
+  ) => Promise<Profile | undefined>,
+  clock: () => Date,
+  today: () => string,
+) {
+  app.put('/api/admin/price', limits, async (req, reply) => {
+    if (!(await authorize(req, reply, 'admin'))) return
+    empty.parse(req.query)
+    const p = change.parse(req.body)
+    const updated = await transaction(db, async (tx) => {
+      await tx.query('LOCK TABLE platform_prices IN SHARE ROW EXCLUSIVE MODE')
+      const result = await tx.query(
+        `INSERT INTO platform_prices(version,cents,changed_by,reason,effective_at)
+       SELECT $1::int+1,$2,a.id,$3,$4 FROM sessions s JOIN accounts a ON a.id=s.account_id
+       WHERE s.token_hash=$5 AND a.active AND a.role='admin' AND s.version=a.session_version AND s.expires_at>clock_timestamp()
+       AND (SELECT coalesce(max(version),0) FROM platform_prices)=$1
+       AND NOT EXISTS(SELECT FROM platform_prices WHERE version=$1 AND cents=$2)
+       FOR SHARE OF s,a RETURNING version,cents`,
+        [p.version, p.amount, p.reason, clock(), tokenHash(req.cookies.psique ?? '')],
+      )
+      return result.rows[0]
+    })
+    if (!updated)
+      return reply
+        .code(409)
+        .send({ message: 'Preço repetido ou versão desatualizada. Confira o preço vigente.' })
+    return updated
+  })
+
+  app.post('/api/subscription/order', limits, async (req, reply) => {
+    const user = await authorize(req, reply, 'owner')
+    if (!user?.organization_id) return
+    empty.parse(req.query)
+    const data = confirm.parse(req.body),
+      org = user.organization_id
+    if (!provider || (data.method === 'CREDIT_CARD' && !provider.checkout))
+      return reply.code(503).send({ message: 'Meio de pagamento indisponível.' })
+    const reference = 'psique-a-' + randomUUID()
+    const reserved = await ownerWrite(db, org, req, async (tx, actor) => {
+      await tx.query('LOCK TABLE platform_prices IN SHARE MODE')
+      const now = clock()
+      if (data.due !== today()) return false
+      const {
+        rows: [offer],
+      } = await tx.query(`SELECT version,cents FROM platform_prices ORDER BY version DESC LIMIT 1`)
+      if (!offer || offer.version !== data.version || offer.cents !== data.cents) return false
+      if (
+        (
+          await tx.query(
+            'SELECT FROM organization_trials WHERE organization_id=$1 AND ends_at>$2',
+            [org, now],
+          )
+        ).rowCount
+      )
+        return false
+      const result = await tx.query(
+        `INSERT INTO platform_subscriptions(psychologist_id,environment,reference,cents,first_due,phase,retry_at)
+       VALUES($1,$2,$3,$4,$5,'customer',now()+interval '1 minute')
+       ON CONFLICT(psychologist_id) DO NOTHING RETURNING reference`,
+        [org, provider.mode, reference, offer.cents, data.due],
+      )
+      if (!result.rowCount) return false
+      await tx.query(
+        `INSERT INTO platform_orders(reference,psychologist_id,owner_id,environment,method,version,cents,due,accepted_at,terms)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          reference,
+          org,
+          actor.id,
+          provider.mode,
+          data.method,
+          offer.version,
+          offer.cents,
+          data.due,
+          now,
+          data.consent,
+        ],
+      )
+      if (data.method === 'CREDIT_CARD')
+        await tx.query(
+          `INSERT INTO platform_checkouts(reference,state,expires_at) VALUES($1,'WAITING',$2::timestamptz+interval '60 minutes')`,
+          [reference, now],
+        )
+      return true
+    })
+    if (!reserved)
+      return reply.code(409).send({
+        message:
+          'Confira o prazo da avaliação, a proposta vigente e se já há uma assinatura em andamento.',
+      })
+    try {
+      const customer = await provider.customer(
+        reference,
+        user.organization_name || user.name,
+        data.document,
+      )
+      await linkCustomer(db, org, customer, reference)
+    } catch (e) {
+      if (e instanceof Refused) {
+        await db.query(
+          "DELETE FROM platform_subscriptions WHERE reference=$1 AND phase='customer'",
+          [reference],
+        )
+        return reply
+          .code(400)
+          .send({ message: 'Cadastro recusado pelo Asaas. Confira os dados do titular.' })
+      }
+      await db.query(
+        "UPDATE platform_subscriptions SET failed=true WHERE reference=$1 AND phase='customer'",
+        [reference],
+      )
+      return reply.code(202).send({ confirmed: false })
+    }
+    const confirmed = await reconcile(db, provider, org, 'manual', today)
+    return reply.code(confirmed ? 201 : 202).send({ confirmed })
+  })
+  app.post('/api/subscription/sync', limits, async (req, reply) => {
+    const user = await authorize(req, reply, 'owner')
+    if (!user?.organization_id) return
+    empty.parse(req.query)
+    empty.parse(req.body)
+    if (!provider) return reply.code(503).send({ message: 'Integração indisponível.' })
+    return { confirmed: await reconcile(db, provider, user.organization_id, 'manual', today) }
+  })
+  app.get('/api/subscription/checkout/:id', async (req, reply) => {
+    const user = await authorize(req, reply, 'owner')
+    if (!user?.organization_id) return
+    empty.parse(req.query)
+    const { id } = z.strictObject({ id: z.uuid() }).parse(req.params)
+    const {
+      rows: [row],
+    } = await db.query(
+      `SELECT c.link FROM platform_checkouts c JOIN platform_subscriptions s USING(reference)
+    WHERE s.psychologist_id=$1 AND s.environment=$2 AND s.phase='confirming' AND c.checkout_id=$3 AND c.state='ACTIVE' AND c.expires_at>$4`,
+      [user.organization_id, provider?.mode ?? null, id, clock()],
+    )
+    const link = provider?.checkout && safeCheckout(provider.mode, id, row?.link)
+    if (!link)
+      return reply.code(404).send({ message: 'Checkout indisponível. Atualize a assinatura.' })
+    return reply.redirect(link, 302)
+  })
+}
+
+// O webhook nunca fornece o link, o estado financeiro nem a assinatura.
+// Após timeout só aceitamos localizar um checkout pela referência e cliente exatos.
+export async function checkoutEvent(
+  db: Pool,
+  provider: Platform,
+  eventId: string,
+  kind: string,
+  payload: unknown,
+) {
+  const notice = z
+    .object({
+      id: z.uuid(),
+      externalReference: z.string().nullish(),
+      customer: customerId.nullish(),
+    })
+    .parse(payload)
+  await transaction(db, async (tx) => {
+    const {
+      rows: [s],
+    } = await tx.query(
+      `SELECT s.reference,s.customer_id,c.checkout_id,c.state
+     FROM platform_subscriptions s JOIN platform_checkouts c USING(reference)
+     WHERE s.environment=$1 AND (
+       (c.checkout_id=$2 AND (s.phase='confirming' OR ($5 AND s.phase='linked'))) OR
+       (s.phase='confirming' AND c.checkout_id IS NULL AND s.reference=$3 AND s.customer_id=$4))
+     FOR NO KEY UPDATE OF s,c`,
+      [
+        provider.mode,
+        notice.id,
+        notice.externalReference ?? null,
+        notice.customer ?? null,
+        kind.startsWith('CHECKOUT_'),
+      ],
+    )
+    if (
+      !s ||
+      (notice.externalReference != null && notice.externalReference !== s.reference) ||
+      (notice.customer != null && notice.customer !== s.customer_id)
+    )
+      return
+    const result = await tx.query(
+      'INSERT INTO checkout_events(event_id,kind,reference,checkout_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+      [eventId, kind, s.reference, notice.id],
+    )
+    if (!result.rowCount) return
+    const state =
+      kind === 'CHECKOUT_PAID'
+        ? 'PAID'
+        : kind === 'CHECKOUT_EXPIRED'
+          ? 'EXPIRED'
+          : kind === 'CHECKOUT_CANCELED'
+            ? 'CANCELED'
+            : null
+    await tx.query(
+      `UPDATE platform_checkouts SET checkout_id=$2,
+    state=CASE WHEN state='PAID' THEN state ELSE coalesce($3,state) END,
+    link=CASE WHEN $3::text IS NULL THEN link END WHERE reference=$1`,
+      [s.reference, notice.id, state],
+    )
+    await tx.query('UPDATE platform_subscriptions SET retry_at=now() WHERE reference=$1', [
+      s.reference,
+    ])
+  })
+}

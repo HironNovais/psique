@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto'
 import { z } from 'zod'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
+import { price } from './enrollment.ts'
 import { linkCheck, requestReset, signupActivation, type SignupReview } from '../contracts.ts'
 import { hashPassword, tokenHash } from './auth.ts'
 import { transaction } from './owner-access.ts'
@@ -67,7 +68,7 @@ export function signupRoutes(
       throw Object.assign(new Error('Chave de cadastro incompatível'), { statusCode: 503 })
   }
   const base = '/api/signup'
-  app.get(base, async () => info)
+  app.get(base, async () => ({ ...info, price: await price(db) }))
   app.post(base + '/request', limit(8), async (req, reply) => {
     empty.parse(req.query)
     const { email } = requestReset.parse(req.body)
