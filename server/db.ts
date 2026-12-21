@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { Pool } from 'pg'
+import { Pool, type PoolClient } from 'pg'
 import { credentials } from '../contracts.ts'
 import { hashPassword } from './auth.ts'
 
@@ -21,4 +21,43 @@ export async function bootstrap(db: Pool, email?: string, password?: string) {
     [data.email, await hashPassword(data.password)],
   )
   if (!result.rowCount) throw new Error('Já existe um Super Admin.')
+}
+
+// O relógio é consultado após a espera pelo lock. Uma conciliação ou virada
+// de dia entre a abertura do formulário e a escrita não concede acesso antigo.
+export async function mayCreate(tx: PoolClient, owner: string, today: string) {
+  const access = await tx.query(
+    `SELECT 1 FROM accounts WHERE psychologist_id=$1 AND active
+     AND NOT billing_restricted(billing_blocked,billing_grace_until,$2)`,
+    [owner, today],
+  )
+  return !!access.rowCount
+}
+
+export async function withCreationAccess<T>(
+  db: Pool,
+  owner: string,
+  today: () => string,
+  create: (tx: PoolClient) => Promise<T>,
+) {
+  const tx = await db.connect()
+  try {
+    await tx.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    const lock = await tx.query(
+      'SELECT id FROM accounts WHERE psychologist_id=$1 AND active FOR SHARE',
+      [owner],
+    )
+    if (!lock.rowCount || !(await mayCreate(tx, owner, today()))) {
+      await tx.query('ROLLBACK')
+      return null
+    }
+    const result = await create(tx)
+    await tx.query('COMMIT')
+    return result
+  } catch (error) {
+    await tx.query('ROLLBACK')
+    throw error
+  } finally {
+    tx.release()
+  }
 }

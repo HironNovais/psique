@@ -271,8 +271,8 @@ export function MeetingDialog({
           placeholder: 'https://meet.google.com/abc-defg-hij',
         })}
         <p>
-          Use uma sala exclusiva desta consulta. Salvar substitui o link anterior. Um reagendamento
-          remove o link manual.
+          Use uma sala exclusiva desta consulta. Salvar substitui o link anterior. O link manual
+          permanece ao reagendar online e é removido ao cancelar ou mudar para presencial.
         </p>
         <Feedback error={error || form.error} />
         <div className="actions">

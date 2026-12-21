@@ -253,3 +253,53 @@ CREATE UNIQUE INDEX IF NOT EXISTS mail_first_charge ON mail_outbox(psychologist_
 CREATE UNIQUE INDEX IF NOT EXISTS mail_session ON mail_outbox(psychologist_id,appointment_id,session_start);
 CREATE INDEX IF NOT EXISTS mail_pending ON mail_outbox(retry_at,created_at) WHERE state='pending';
 CREATE INDEX IF NOT EXISTS mail_appointments ON appointments(starts_at) WHERE status='scheduled';
+
+-- As alterações de política alcançam apenas vencimentos posteriores ao dia da edição.
+CREATE TABLE IF NOT EXISTS billing_policies (
+  version integer PRIMARY KEY,
+  starts_on date NOT NULL,
+  grace_days integer NOT NULL CHECK (grace_days BETWEEN 0 AND 365),
+  cycles integer NOT NULL CHECK (cycles BETWEEN 1 AND 120),
+  threshold integer NOT NULL CHECK (threshold BETWEEN 1 AND cycles),
+  reduced_days integer CHECK (reduced_days >= 0 AND reduced_days < grace_days),
+  changed_by uuid REFERENCES accounts(id),
+  changed_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO billing_policies(version,starts_on,grace_days,cycles,threshold)
+VALUES(1,'-infinity',7,6,3) ON CONFLICT DO NOTHING;
+
+ALTER TABLE platform_invoices
+  ADD COLUMN IF NOT EXISTS paid_on date,
+  ADD COLUMN IF NOT EXISTS seen_overdue boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS grace_days integer CHECK (grace_days BETWEEN 0 AND 365);
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS billing_grace_until date;
+
+-- Preserva as dívidas legadas, sem alterar sessões ou estimar datas de baixa.
+UPDATE platform_invoices SET seen_overdue=true, grace_days=7
+WHERE status='OVERDUE' AND grace_days IS NULL;
+UPDATE accounts a SET billing_grace_until=d.deadline,billing_blocked=true
+FROM (SELECT psychologist_id,min(due+grace_days) AS deadline FROM platform_invoices
+      WHERE status='OVERDUE' GROUP BY psychologist_id) d
+WHERE a.psychologist_id=d.psychologist_id AND a.billing_grace_until IS NULL;
+
+-- O campo legado billing_blocked sinaliza dívida conciliada. A restrição é calculada
+-- no dia civil da operação, sem depender de um worker executado à meia-noite.
+CREATE OR REPLACE FUNCTION billing_restricted(debt boolean, deadline date, today date,
+  expired_uncontracted_trial boolean DEFAULT false)
+RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+ SELECT expired_uncontracted_trial OR (debt AND (deadline IS NULL OR deadline < today))
+$$;
+
+-- Uma ocorrência por competência da assinatura mensal. A data de pagamento do
+-- cliente prevalece sobre o crédito bancário e sobre notificações de atraso.
+CREATE OR REPLACE FUNCTION late_cycles(owner_id uuid, before_day date, window_size integer)
+RETURNS integer LANGUAGE sql STABLE AS $$
+ SELECT count(*) FILTER (WHERE late)::integer FROM (
+   SELECT date_trunc('month',due::timestamp) AS cycle,
+     bool_or(status='OVERDUE' OR (status IN ('RECEIVED','RECEIVED_IN_CASH','CONFIRMED')
+       AND coalesce(paid_on>due,seen_overdue))) AS late
+   FROM platform_invoices
+   WHERE psychologist_id=owner_id AND due<before_day AND status<>'DELETED'
+   GROUP BY cycle ORDER BY cycle DESC LIMIT window_size
+ ) history
+$$;

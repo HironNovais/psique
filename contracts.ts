@@ -29,6 +29,7 @@ export const lead = z.strictObject({
 })
 
 export type Profile = {
+  grace_until: string | null
   simulation: boolean
   role: 'admin' | 'psychologist'
   billing_blocked: boolean
@@ -212,7 +213,19 @@ export type Bill = {
   state: 'paid' | 'open' | 'late' | 'other'
   payable: boolean
 }
+export type BillingPolicy = {
+  version: number
+  starts_on: string | null
+  grace_days: number
+  threshold: number
+  cycles: number
+  reduced_days: number | null
+}
 export type Membership = {
+  grace_until: string | null
+  late_count: number
+  recurring: boolean
+  anchor: string | null
   psychologist_id: string
   name: string
   crp: string
@@ -227,7 +240,13 @@ export type Membership = {
   synced_at: string | null
   invoices: Bill[]
 }
-export type Finance = { enabled: boolean; today: string; accounts: Membership[]; mrr?: number }
+export type Finance = {
+  policy?: BillingPolicy
+  enabled: boolean
+  today: string
+  accounts: Membership[]
+  mrr?: number
+}
 
 export const chargeOrder = z.strictObject({
   appointment_id: z.uuid('Escolha uma consulta.'),

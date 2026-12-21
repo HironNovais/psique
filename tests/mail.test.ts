@@ -62,6 +62,7 @@ test('Lembretes por horário, revalidação, duas clínicas e concorrência', as
   })
   const a = await office(db, 1),
     b = await office(db, 2)
+  await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   const cancelled = await a.book('2032-02-29T13:00Z')
   const changed = await b.book('2032-02-29T13:00Z')
   await b.book('2032-02-29T11:00Z')

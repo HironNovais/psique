@@ -79,13 +79,8 @@ test('Asaas com transporte injetado, busca exata, paginação e destinos confiá
 
 test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagamento', async (t) => {
   const { provider, subscriptions, invoices, control } = fakePlatform()
-  const { app, db, admin } = await fixture(
-    t,
-    false,
-    () => new Date('2032-03-01T12:00Z'),
-    null,
-    provider,
-  )
+  let now = new Date('2032-03-01T12:00Z')
+  const { app, db, admin } = await fixture(t, false, () => now, null, provider)
   const call = (
     url: string,
     token = '',
@@ -212,12 +207,39 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
   assert.equal(await reconcile(db, provider, a.id, 'timer'), false)
   assert.equal(reads, 1)
   provider.get = get
-  assert.equal((await call('patients', a.token)).statusCode, 401)
-  assert.equal((await call('portal/me', patient)).statusCode, 401)
+  now = new Date('2032-03-20T02:59:59.999Z')
+  assert.equal((await data(a.token)).accounts[0].grace_until, '2032-03-19')
+  assert.equal((await call('me', a.token)).json().billing_blocked, false)
+  const record = {
+    name: 'Teste local',
+    email: 'contato@example.test',
+    frequency: 'Semanal',
+    fee: '',
+  }
+  const lead = { name: record.name, email: record.email, psychologist_id: a.id }
+  assert.equal((await call('patients', a.token, record)).statusCode, 201)
+  assert.equal((await call('leads', '', lead)).statusCode, 201)
+  now = new Date('2032-03-20T03:00Z')
+  assert.equal((await call('patients', a.token)).statusCode, 200)
+  assert.equal((await call('portal/me', patient)).statusCode, 200)
+  assert.equal(
+    (await call('patients', a.token, { ...record, email: 'nova@example.test' })).statusCode,
+    403,
+  )
+  assert.equal((await call('leads', '', lead)).statusCode, 409)
+  assert.equal((await call('professionals')).json().length, 1)
+  assert.equal((await call('portal/professionals')).json().length, 2)
+  assert.equal((await call('appointments', a.token, {})).statusCode, 403)
+  assert.equal(
+    (await data(root)).accounts.find(
+      (row: { psychologist_id: string }) => row.psychologist_id === a.id,
+    ).late_count,
+    1,
+  )
   assert.equal((await call('patients', b.token)).statusCode, 200)
   const restricted = await login(a.user)
   for (const route of ['summary', 'appointments', 'google', 'patients', 'leads'])
-    assert.equal((await call(route, restricted)).statusCode, 403)
+    assert.equal((await call(route, restricted)).statusCode, 200)
   assert.equal((await call(invoice, restricted)).statusCode, 302)
   const blocked = (await data(restricted)).accounts[0]
   assert.equal(blocked.billing_blocked, true)
@@ -229,6 +251,7 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
   const suspend = (active: boolean) =>
     call('admin/psychologists/' + a.id, root, { active }, 'PATCH')
   await suspend(false)
+  assert.equal((await call('portal/me', patient)).statusCode, 401)
   bills[1].status = 'CONFIRMED'
   await webhook('evt_3', 'PAYMENT_CONFIRMED', { payment: bills[1] })
   await syncBilling(db, provider)
@@ -280,4 +303,192 @@ test('Sem configuração a plataforma não inicia cobranças nem recebe eventos'
     503,
   )
   assert.equal((await post('/api/webhooks/asaas/platform', {})).statusCode, 503)
+})
+
+test('Quatro competências, âncora fixa, regra prospectiva e carência reduzida somente por opção', async (t) => {
+  let now = new Date('2032-03-01T12:00Z')
+  const platform = fakePlatform()
+  const { app, db, admin } = await fixture(t, false, () => now, null, platform.provider)
+  const send = (
+    url: string,
+    who = '',
+    body?: object,
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' = body ? 'POST' : 'GET',
+  ) =>
+    app.inject({
+      url: '/api/' + url,
+      method,
+      payload: body,
+      cookies: { psique: who },
+      headers: { 'x-psique': '1' },
+    })
+  const root = (await send('login', '', admin)).cookies[0].value
+  const user = { email: 'owner@example.test', password: randomBytes(18).toString('hex') }
+  const id = (
+    await send('admin/psychologists', root, {
+      ...user,
+      name: 'Clínica Teste',
+      crp: '12/34567',
+      active: 'active',
+      plan: 'Teste',
+    })
+  ).json().psychologist_id
+  const token = (await send('login', '', user)).cookies[0].value
+  const finance = async () => (await send('subscription', root)).json()
+  const account = async () => (await finance()).accounts[0]
+  const policy = (version: number, days: string, who = root) =>
+    send(
+      'admin/billing-policy',
+      who,
+      { version, grace_days: '7', cycles: '6', threshold: '3', reduced_days: days },
+      'PUT',
+    )
+  assert.equal((await finance()).policy.reduced_days, null)
+  assert.equal((await policy(1, '2', token)).statusCode, 403)
+  assert.equal((await policy(1, '7')).statusCode, 400)
+  assert.equal((await send('admin/subscriptions/' + id, root, input)).statusCode, 201)
+  const bills = platform.invoices.get('sub_test1')!
+  const sync = async () => assert.equal(await reconcile(db, platform.provider, id), true)
+  for (let i = 0; i < 4; i++) {
+    const prefix = '2032-0' + (3 + i)
+    const dueDate = prefix + '-12'
+    now = new Date(prefix + '-13T12:00Z')
+    if (i)
+      bills.unshift({
+        ...bills[0],
+        id: 'pay_' + i,
+        dueDate,
+        status: 'PENDING',
+        clientPaymentDate: null,
+      })
+    const current = bills[0]
+    current.status = 'OVERDUE'
+    await sync()
+    const state = await account()
+    assert.equal(state.anchor, '2032-03-12')
+    assert.equal(state.late_count, i + 1)
+    assert.equal(state.recurring, i >= 2)
+    assert.equal(state.grace_until, prefix + (i === 3 ? '-14' : '-19'))
+    assert.equal(state.billing_blocked, false)
+    if (i === 2) {
+      const changed = await Promise.all([policy(1, '2'), policy(1, '2')])
+      assert.deepEqual(changed.map((x) => x.statusCode).sort(), [200, 409])
+      await sync()
+      assert.equal((await account()).grace_until, '2032-05-19')
+    }
+    now = new Date(prefix + '-19T12:00Z')
+    assert.equal((await account()).billing_blocked, i === 3)
+    current.status = 'RECEIVED'
+    current.clientPaymentDate = prefix + '-19'
+    current.dueDate = prefix + '-19'
+    await sync()
+    const paid = await account()
+    assert.equal(paid.billing_blocked, false)
+    assert.equal(paid.grace_until, null)
+    assert.equal(paid.invoices.length, i + 1)
+    assert.equal(paid.invoices[0].due, dueDate)
+    assert.equal(paid.late_count, i + 1)
+    assert.equal((await send('me', token)).statusCode, 200)
+  }
+  // Um aviso de atraso não prevalece sobre a data efetiva de pagamento em dia.
+  bills[0].clientPaymentDate = '2032-06-12'
+  await sync()
+  assert.equal((await account()).late_count, 3)
+  now = new Date('2032-07-16T12:00Z')
+  bills.unshift({
+    ...bills[0],
+    id: 'pay_4',
+    dueDate: '2032-07-12',
+    status: 'OVERDUE',
+    clientPaymentDate: null,
+  })
+  await sync()
+  assert.equal((await account()).billing_blocked, true)
+  await policy(2, '')
+  await sync()
+  assert.equal((await account()).grace_until, '2032-07-14')
+  const trial = await db.query(
+    "SELECT billing_restricted(false,null,'2032-07-16',true) AS expired, billing_restricted(false,null,'2032-07-16',false) AS active",
+  )
+  assert.deepEqual(trial.rows, [{ expired: true, active: false }])
+})
+
+test('A restrição confirmada durante a escrita impede novos registros e preserva a agenda existente', async (t) => {
+  let now = new Date('2032-03-01T10:00Z')
+  const { app, db } = await fixture(t, false, () => now)
+  const {
+    rows: [office],
+  } =
+    await db.query(`INSERT INTO accounts(role,email,name,crp,plan,active,password_hash,psychologist_id)
+ VALUES('psychologist','concurrent@example.test','Exemplo','11/400','Teste',true,'x',gen_random_uuid()) RETURNING id,psychologist_id`)
+  const owner = office.psychologist_id
+  const token = randomBytes(32).toString('hex')
+  await db.query("INSERT INTO sessions VALUES($1,$2,0,now()+interval '1 hour')", [
+    tokenHash(token),
+    office.id,
+  ])
+  const send = (path: string, payload: object, method: 'POST' | 'PUT' | 'PATCH' = 'POST') =>
+    app.inject({
+      url: '/api/' + path,
+      method,
+      payload,
+      cookies: { psique: token },
+      headers: { 'x-psique': '1' },
+    })
+  const person = { name: 'Teste', email: 'person@example.test', frequency: 'Semanal', fee: '' }
+  const patient_id = (await send('patients', person)).json().id
+  await send(
+    'availability',
+    { days: [1], starts_at: '09:00', ends_at: '18:00', duration: '50', fee: '120' },
+    'PUT',
+  )
+  const slot = { date: '2032-03-01', time: '09:00', mode: 'Online' }
+  const path = 'appointments/' + (await send('appointments', { patient_id, ...slot })).json().id
+  const other =
+    'appointments/' + (await send('appointments', { patient_id, ...slot, time: '10:00' })).json().id
+  const tx = await db.connect()
+  try {
+    await tx.query('BEGIN')
+    const pid = (
+      await tx.query(
+        "UPDATE accounts SET billing_blocked=true,billing_grace_until='2032-02-29' WHERE psychologist_id=$1 RETURNING pg_backend_pid() AS pid",
+        [owner],
+      )
+    ).rows[0].pid
+    const writes = Promise.all([
+      send('patients', { ...person, email: 'outro@example.test' }),
+      send('appointments', { ...slot, time: '11:00', patient_id }),
+      send('leads', { psychologist_id: owner, email: person.email, name: person.name }),
+    ])
+    // A fila de locks torna a disputa determinística, inclusive com bloqueios encadeados.
+    let waiting = 0
+    for (let i = 0; i < 100 && waiting < 3; i++) {
+      waiting =
+        (
+          await db.query(
+            `WITH RECURSIVE blockers(pid) AS (SELECT $1::integer UNION
+       SELECT s.pid FROM pg_stat_activity s JOIN blockers b ON b.pid=ANY(pg_blocking_pids(s.pid)))
+       SELECT pid FROM blockers WHERE pid<>$1`,
+            [pid],
+          )
+        ).rowCount ?? 0
+      if (waiting < 3) await new Promise((r) => setTimeout(r, 10))
+    }
+    await tx.query('COMMIT')
+    assert.equal(waiting, 3)
+    assert.deepEqual(
+      (await writes).map((r) => r.statusCode),
+      [403, 403, 409],
+    )
+  } finally {
+    await tx.query('ROLLBACK')
+    tx.release()
+  }
+  assert.equal((await db.query('SELECT * FROM appointments')).rowCount, 2)
+  assert.equal((await db.query('SELECT * FROM patients')).rowCount, 1)
+  assert.equal((await db.query('SELECT * FROM leads')).rowCount, 0)
+  assert.equal((await send(other, { status: 'cancelled', revision: 1 }, 'PATCH')).statusCode, 200)
+  assert.equal((await send(path, { ...slot, time: '11:00', revision: 1 }, 'PUT')).statusCode, 200)
+  now = new Date('2032-03-01T16:00Z')
+  assert.equal((await send(path, { status: 'completed', revision: 2 }, 'PATCH')).statusCode, 200)
 })

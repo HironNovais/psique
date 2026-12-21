@@ -59,8 +59,10 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
     const status = item.deleted ? 'DELETED' : item.status
     const result = await tx.query(
       `INSERT INTO platform_invoices AS old
- (payment_id,psychologist_id,subscription_id,cents,due,status,invoice_url) VALUES($1,$2,$3,$4,$5,$6,$7)
- ON CONFLICT(payment_id) DO UPDATE SET cents=excluded.cents,due=excluded.due,
+ (payment_id,psychologist_id,subscription_id,cents,due,status,invoice_url,paid_on,seen_overdue)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$6='OVERDUE')
+ ON CONFLICT(payment_id) DO UPDATE SET cents=excluded.cents,
+ paid_on=coalesce(excluded.paid_on,old.paid_on),seen_overdue=old.seen_overdue OR excluded.seen_overdue,
  status=CASE WHEN old.status='OVERDUE' AND excluded.status NOT IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH','DELETED')
  THEN old.status ELSE excluded.status END,invoice_url=excluded.invoice_url
  WHERE old.psychologist_id=excluded.psychologist_id AND old.subscription_id=excluded.subscription_id
@@ -70,9 +72,12 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
         owner,
         row.subscription_id,
         item.value,
-        item.dueDate,
+        item.originalDueDate ?? item.dueDate,
         status,
         safeInvoice(provider.mode, item.invoiceUrl),
+        ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH'].includes(status)
+          ? (item.clientPaymentDate ?? item.paymentDate ?? null)
+          : null,
       ],
     )
     // Um retorno contraditório não deve reabrir uma fatura paga para nova cobrança.
@@ -83,16 +88,22 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
     `UPDATE platform_invoices SET invoice_url=NULL WHERE psychologist_id=$1 AND NOT(payment_id=ANY($2::text[]))`,
     [owner, [...ids]],
   )
-  const {
-    rows: [{ blocked }],
-  } = await tx.query(
-    `SELECT EXISTS(SELECT FROM platform_invoices WHERE psychologist_id=$1 AND status='OVERDUE') AS blocked`,
+  // Calcule após importar o lote inteiro. A ordem dos retornos não altera os ciclos.
+  // A carência fica fixada na primeira conciliação do atraso, sem redução retroativa.
+  await tx.query(
+    `UPDATE platform_invoices i SET grace_days=(
+       SELECT CASE WHEN p.reduced_days IS NOT NULL AND
+         late_cycles(i.psychologist_id,date_trunc('month',i.due::timestamp)::date,p.cycles)>=p.threshold
+         THEN p.reduced_days ELSE p.grace_days END
+       FROM billing_policies p WHERE p.starts_on<=i.due ORDER BY p.version DESC LIMIT 1)
+     WHERE psychologist_id=$1 AND status='OVERDUE' AND grace_days IS NULL`,
     [owner],
   )
   await tx.query(
-    `UPDATE accounts SET billing_blocked=$2,portal_version=portal_version+1,session_version=session_version+1
- WHERE psychologist_id=$1 AND billing_blocked<>$2`,
-    [owner, blocked],
+    `UPDATE accounts SET billing_blocked=d.deadline IS NOT NULL,billing_grace_until=d.deadline
+    FROM (SELECT min(due+grace_days) AS deadline FROM platform_invoices
+    WHERE psychologist_id=$1 AND status='OVERDUE') d WHERE psychologist_id=$1`,
+    [owner],
   )
 }
 

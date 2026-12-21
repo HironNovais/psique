@@ -140,7 +140,7 @@ export function createMail(
         `INSERT INTO mail_outbox(kind,psychologist_id,patient_id,appointment_id,session_start)
    SELECT 'session_reminder',ap.psychologist_id,ap.patient_id,ap.id,ap.starts_at
    FROM appointments ap JOIN accounts a USING(psychologist_id)
-   WHERE ap.status='scheduled' AND a.active AND NOT a.billing_blocked
+   WHERE ap.status='scheduled' AND a.active
    AND ap.starts_at>$1 AND ap.starts_at<=$2
    ON CONFLICT DO NOTHING`,
         [new Date(now + lead - grace), new Date(now + lead)],
@@ -166,7 +166,7 @@ export function createMail(
     }
     const keys = [j.psychologist_id, j.patient_id]
     const recipient = ` FROM patients p JOIN accounts a USING(psychologist_id)
-    WHERE p.psychologist_id=$1 AND p.id=$2 AND a.active AND NOT a.billing_blocked`
+    WHERE p.psychologist_id=$1 AND p.id=$2 AND a.active`
     if (j.kind === 'patient_invite' || j.kind === 'patient_reset') {
       const invite = j.kind === 'patient_invite'
       const {

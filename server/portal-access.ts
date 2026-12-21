@@ -20,7 +20,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
     .int()
     .positive()
     .max(8760)
-    .parse(process.env.INVITE_HOURS ?? 48)
+    .parse(process.env.INVITE_HOURS ?? 24)
   const reset = z.coerce
     .number()
     .int()
@@ -34,7 +34,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
       `WITH recipient AS (
       UPDATE patients p SET link_hash=$3,link_expires_at=clock_timestamp()+$4*interval '1 minute',
         link_clinic_version=a.portal_version
-       FROM accounts a WHERE p.psychologist_id=$1 AND a.psychologist_id=p.psychologist_id AND a.active AND NOT a.billing_blocked
+       FROM accounts a WHERE p.psychologist_id=$1 AND a.psychologist_id=p.psychologist_id AND a.active
        AND ${invite ? 'p.id=$2 AND p.portal_password IS NULL' : 'p.email=$2 AND p.portal_password IS NOT NULL'}
        RETURNING p.psychologist_id,p.id)
       INSERT INTO mail_outbox(id,kind,psychologist_id,patient_id) SELECT $5,$6,psychologist_id,id FROM recipient`,
@@ -73,7 +73,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
   })
   const usable = `p.link_hash=$1 AND p.link_expires_at>clock_timestamp()
    AND (p.portal_password IS NULL)=$2 AND p.psychologist_id=a.psychologist_id
-   AND p.link_clinic_version=a.portal_version AND a.active AND NOT a.billing_blocked`
+   AND p.link_clinic_version=a.portal_version AND a.active`
   for (const endpoint of ['activate', 'password/reset']) {
     const invite = endpoint === 'activate'
     app.post(scope + '/' + endpoint + '/check', limit(20), async (req, reply) => {
@@ -104,7 +104,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
       rows: [user],
     } = await db.query(
       `SELECT p.id,p.portal_password,p.portal_version,a.portal_version AS clinic_version
-    FROM patients p JOIN accounts a USING(psychologist_id) WHERE p.psychologist_id=$1 AND p.email=$2 AND a.active AND NOT a.billing_blocked`,
+    FROM patients p JOIN accounts a USING(psychologist_id) WHERE p.psychologist_id=$1 AND p.email=$2 AND a.active`,
       [psychologist_id, email],
     )
     const denied = () =>
@@ -117,7 +117,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
       `INSERT INTO patient_sessions(token_hash,psychologist_id,patient_id,patient_version,clinic_version,expires_at)
     SELECT $1,p.psychologist_id,p.id,p.portal_version,a.portal_version,now()+interval '8 hours'
     FROM patients p JOIN accounts a USING(psychologist_id)
-    WHERE p.psychologist_id=$2 AND p.id=$3 AND p.portal_version=$4 AND a.portal_version=$5 AND a.active AND NOT a.billing_blocked`,
+    WHERE p.psychologist_id=$2 AND p.id=$3 AND p.portal_version=$4 AND a.portal_version=$5 AND a.active`,
       [tokenHash(token), psychologist_id, user.id, user.portal_version, user.clinic_version],
     )
     if (!result.rowCount) return denied()
@@ -145,4 +145,4 @@ export const viewer = `SELECT p.id,p.psychologist_id,p.name,p.email,p.frequency,
   FROM patient_sessions s JOIN patients p ON p.id=s.patient_id AND p.psychologist_id=s.psychologist_id
   JOIN accounts a ON a.psychologist_id=p.psychologist_id
   WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND s.patient_version=p.portal_version
-  AND s.clinic_version=a.portal_version AND a.active AND NOT a.billing_blocked AND p.portal_password IS NOT NULL`
+  AND s.clinic_version=a.portal_version AND a.active AND p.portal_password IS NOT NULL`

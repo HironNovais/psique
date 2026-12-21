@@ -44,7 +44,8 @@ export async function retire(db: PoolClient, owner: string, id: string | null, n
 
 export async function calendarChanged(db: PoolClient, owner: string, id: string, now: Date) {
   await db.query(
-    'UPDATE appointments SET manual_meet_url=NULL WHERE psychologist_id=$1 AND id=$2',
+    `UPDATE appointments SET manual_meet_url=NULL WHERE psychologist_id=$1 AND id=$2
+       AND (mode<>'Online' OR status<>'scheduled') AND manual_meet_url IS NOT NULL`,
     [owner, id],
   )
   await retire(db, owner, id, now)
@@ -56,7 +57,7 @@ const eligibleJob = `
    JOIN google_connections g USING(psychologist_id)
    JOIN accounts a USING(psychologist_id)
    JOIN appointments ap ON ap.psychologist_id=e.psychologist_id AND ap.id=e.appointment_id
-   WHERE a.active AND NOT a.billing_blocked AND ${connected} AND e.next_try<=clock_timestamp()
+   WHERE a.active AND ${connected} AND e.next_try<=clock_timestamp()
     AND (e.state='remove' OR (e.state IN ('queued','pending') AND ap.status='scheduled' AND ap.mode='Online'
      AND ap.ends_at>$1 AND ap.manual_meet_url IS NULL AND NOT EXISTS(
        SELECT 1 FROM calendar_events old WHERE old.psychologist_id=e.psychologist_id

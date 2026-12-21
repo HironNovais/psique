@@ -26,6 +26,9 @@ const invoice = z.object({
   value: money,
   status: z.string().regex(/^[A-Z_]{1,60}$/),
   dueDate: z.iso.date(),
+  originalDueDate: z.iso.date().nullish(),
+  clientPaymentDate: z.iso.date().nullish(),
+  paymentDate: z.iso.date().nullish(),
   invoiceUrl: z.string().nullish(),
   deleted: z.boolean().optional(),
 })

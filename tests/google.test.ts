@@ -212,6 +212,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
     return me.json().items[0].call_access
   }
   assert.equal((await read()).conference, 'queued')
+  await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   const workers = await Promise.all([run(), run()])
   assert.equal(workers.filter(Boolean).length, 1)
   assert.equal(created.length, 1)
@@ -219,6 +220,17 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   await db.query('UPDATE calendar_events SET next_try=now()')
   await run()
   assert.equal((await read()).conference, 'ready')
+  const before = (
+    await db.query('SELECT event_id FROM calendar_events WHERE appointment_id=$1', [id])
+  ).rows
+  assert.equal((await call(base, a.staff, { ...slot, revision: 1 }, 'PUT')).json().revision, 1)
+  assert.equal((await set(automated)).statusCode, 200)
+  assert.equal((await read()).conference, 'ready')
+  assert.deepEqual(
+    (await db.query('SELECT event_id FROM calendar_events WHERE appointment_id=$1', [id])).rows,
+    before,
+  )
+  assert.equal(await run(), false)
   assert.equal(await access(), 'early')
   assert.equal((await join()).statusCode, 404)
   assert.equal((await call(path, a.staff)).statusCode, 404)
@@ -267,11 +279,23 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   assert.equal((await set(manual, 2)).statusCode, 409)
   now = new Date('2032-03-01T13:50Z')
   assert.equal((await join()).headers.location, manual)
-  assert.equal((await move('12:00', 3, 'Presencial')).statusCode, 200)
+  assert.equal((await move('11:05', 3)).statusCode, 200)
   assert.equal((await join()).statusCode, 404)
-  assert.equal((await set(manual, 4)).statusCode, 409)
+  now = new Date('2032-03-01T13:55Z')
+  await db.query(
+    "UPDATE google_connections SET expires_at=now()-interval '1 second' WHERE psychologist_id=$1",
+    [a.id],
+  )
+  assert.equal((await join()).headers.location, manual)
+  assert.equal((await call(path, a.staff)).headers.location, manual)
+  await db.query('UPDATE google_connections SET expires_at=NULL WHERE psychologist_id=$1', [a.id])
+  assert.equal((await read()).conference, 'manual')
+  assert.equal((await join()).headers.location, manual)
+  assert.equal((await move('12:00', 4, 'Presencial')).statusCode, 200)
+  assert.equal((await join()).statusCode, 404)
+  assert.equal((await set(manual, 5)).statusCode, 409)
   await run()
-  assert.equal((await move('13:00', 4)).statusCode, 200)
+  assert.equal((await move('13:00', 5)).statusCode, 200)
   control.expired = true
   await run()
   assert.equal((await read()).conference, 'expired')
@@ -288,7 +312,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   const inFlight = run()
   await entered.promise
   try {
-    assert.equal((await move('14:00', 5)).statusCode, 200)
+    assert.equal((await move('14:00', 6)).statusCode, 200)
   } finally {
     release.resolve()
   }
@@ -300,7 +324,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   now = new Date('2032-03-01T17:00Z')
   assert.equal((await join()).headers.location, automated)
   assert.equal(
-    (await call(base, a.staff, { status: 'cancelled', revision: 6 }, 'PATCH')).statusCode,
+    (await call(base, a.staff, { status: 'cancelled', revision: 7 }, 'PATCH')).statusCode,
     200,
   )
   assert.equal((await join()).statusCode, 404)
@@ -321,6 +345,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   assert.equal((await call('google/disconnect', a.staff, {})).json().revoked, true)
   assert.equal(control.revoked, true)
   assert.equal((await callback(await start())).statusCode, 200)
+  await db.query('UPDATE accounts SET billing_blocked=false WHERE psychologist_id=$1', [a.id])
   const last = await call('appointments', a.staff, { ...slot, time: '15:00', patient_id: p.id })
   assert.equal(last.statusCode, 201, last.body)
   await run()
@@ -391,6 +416,34 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   assert.deepEqual(retired.rows, [{ state: 'remove', meet_url: null }])
   await run()
   assert.equal(removed.at(-1), created.at(-1)?.id)
+  const extra = await call('appointments', a.staff, { ...slot, time: '16:00', patient_id: p.id })
+  assert.equal(extra.statusCode, 201)
+  const extraPath = 'appointments/' + extra.json().id
+  const manage = (revision: number, url?: string) =>
+    call(
+      extraPath + '/call',
+      a.staff,
+      url ? { action: 'manual', url, revision } : { action: 'clear', revision },
+      'PUT',
+    )
+  await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
+  assert.equal((await manage(1, manual)).statusCode, 200)
+  now = new Date('2032-03-01T18:50Z')
+  const accessExtra = () => call('portal/' + extraPath + '/call', p.token)
+  assert.equal((await accessExtra()).headers.location, manual)
+  const second = 'https://meet.google.com/zzz-yyyy-xxx'
+  assert.equal((await manage(2, second)).statusCode, 200)
+  assert.equal((await accessExtra()).headers.location, second)
+  assert.equal((await manage(3)).statusCode, 200)
+  assert.equal((await accessExtra()).statusCode, 404)
+  assert.equal((await manage(4, manual)).statusCode, 200)
+  assert.doesNotMatch((await call('appointments', a.staff)).body, /meet\.google\.com/)
+  assert.equal(
+    (await call(extraPath, a.staff, { status: 'cancelled', revision: 5 }, 'PATCH')).statusCode,
+    200,
+  )
+  assert.equal((await accessExtra()).statusCode, 404)
+  assert.equal((await call(extraPath + '/call', a.staff)).statusCode, 404)
 })
 
 function gate() {

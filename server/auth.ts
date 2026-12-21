@@ -42,13 +42,15 @@ export async function login(db: Pool, email: string, password: string) {
   if (result.rowCount) return token
 }
 
-export async function current(db: Pool, request: FastifyRequest) {
+export async function current(db: Pool, request: FastifyRequest, today: string) {
   if (!request.cookies.psique) return
   const { rows } = await db.query<Omit<Profile, 'simulation'>>(
-    `SELECT a.role, a.name, a.psychologist_id, a.crp, a.plan, a.billing_blocked FROM accounts a
+    `SELECT a.role, a.name, a.psychologist_id, a.crp, a.plan,
+      billing_restricted(a.billing_blocked,a.billing_grace_until,$2) AS billing_blocked,
+      a.billing_grace_until::text AS grace_until FROM accounts a
      JOIN sessions s ON s.account_id=a.id AND s.version=a.session_version
      WHERE s.token_hash=$1 AND s.expires_at>now() AND a.active`,
-    [tokenHash(request.cookies.psique)],
+    [tokenHash(request.cookies.psique), today],
   )
   return rows[0]
 }

@@ -508,7 +508,13 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   }
   assert.equal((await invite(x, b.staff)).statusCode, 409)
   assert.equal((await invite(x, root)).statusCode, 403)
+  await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   const first = await getLink(x)
+  const validity = await db.query(
+    'SELECT extract(epoch FROM link_expires_at-clock_timestamp())::int AS seconds FROM patients WHERE id=$1',
+    [x.id],
+  )
+  assert.ok(Math.abs(validity.rows[0].seconds - Number(process.env.INVITE_HOURS ?? 24) * 3600) < 5)
   const link = (await db.query('SELECT link_hash FROM patients WHERE id=$1', [x.id])).rows[0]
   assert.equal(link.link_hash, tokenHash(first))
   await db.query("UPDATE patients SET link_expires_at=now()-interval '1 minute' WHERE id=$1", [
@@ -630,6 +636,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   assert.equal((await me(sz)).statusCode, 200)
   await recover()
   const pending = await receipt('patient_reset')
+  await db.query('UPDATE accounts SET billing_blocked=false WHERE psychologist_id=$1', [a.id])
   const waiting = await enroll(a, 3, '14:00')
   const outstanding = await getLink(waiting)
   const suspend = (active: boolean) =>

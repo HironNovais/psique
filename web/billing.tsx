@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { AlertCircle, CreditCard, ExternalLink, RefreshCw } from 'lucide-react'
-import type { Membership, Bill, Finance } from '../contracts.ts'
+import { CreditCard, ExternalLink, RefreshCw } from 'lucide-react'
+import type { BillingPolicy, Membership, Bill, Finance } from '../contracts.ts'
 import { api, Feedback, Load, message, Modal, useData, useForm } from './common.tsx'
 
 const money = (amount: number) =>
@@ -9,6 +9,63 @@ const date = (iso: string) => iso.split('-').reverse().join('/')
 const label = { paid: 'Recebida', open: 'Pendente', late: 'Vencida', other: 'Outras' }
 const status = { ACTIVE: 'Ativa', INACTIVE: 'Inativa', DELETED: 'Removida', EXPIRED: 'Expirada' }
 const resource = (person: Membership) => 'admin/subscriptions/' + person.psychologist_id
+
+function PolicyDialog({
+  rule,
+  close,
+  saved,
+}: {
+  rule: BillingPolicy
+  close: () => void
+  saved: () => void
+}) {
+  const form = useForm('admin/billing-policy', saved, 'PUT', { version: rule.version })
+  return (
+    <Modal
+      title="Carência da assinatura"
+      subtitle="Os prazos valem para vencimentos a partir de amanhã. Os atrasos atuais mantêm a regra anterior."
+      close={close}
+      pending={form.pending}
+    >
+      <form noValidate onSubmit={form.submit}>
+        {form.field('grace_days', 'Carência em dias corridos', {
+          inputMode: 'numeric',
+          defaultValue: rule.grace_days,
+        })}
+        <p>Considere reincidente quem atingir a quantidade de atrasos no período abaixo.</p>
+        <div className="pair">
+          {form.field('threshold', 'Atrasos', {
+            inputMode: 'numeric',
+            defaultValue: rule.threshold,
+          })}
+          {form.field('cycles', 'Últimos ciclos', {
+            inputMode: 'numeric',
+            defaultValue: rule.cycles,
+          })}
+        </div>
+        {form.field('reduced_days', 'Dias para reincidentes (opcional)', {
+          inputMode: 'numeric',
+          required: false,
+          defaultValue: rule.reduced_days ?? '',
+          placeholder: 'Sem redução',
+        })}
+        <p>
+          Deixe em branco para manter a carência normal. Zero restringe novas entradas no dia
+          seguinte ao vencimento.
+        </p>
+        <Feedback error={form.error} />
+        <div className="actions">
+          <button type="button" disabled={form.pending} onClick={close}>
+            Cancelar
+          </button>
+          <button className="primary" disabled={form.pending}>
+            {form.pending ? 'Salvando…' : 'Salvar regra'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
 
 function Order({
   person,
@@ -88,7 +145,8 @@ function State({ account: a }: { account: Membership }) {
   return (
     <div className="subscriptionState">
       <span className={'badge' + (a.status === 'ACTIVE' ? '' : ' off')}>{text}</span>
-      {a.billing_blocked && <span className="badge cancelled">Clínica bloqueada</span>}
+      {a.billing_blocked && <span className="badge cancelled">Novas entradas restritas</span>}
+      {!a.billing_blocked && a.grace_until && <span className="badge off">Em carência</span>}
       {!a.active && <small>Suspensão manual</small>}
       {a.failed && (
         <small role="alert">
@@ -201,6 +259,7 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
 export function Billing({ admin }: { admin: boolean }) {
   const [version, reload] = useState(0)
   const { data, error } = useData<Finance>('subscription', version, true)
+  const [editingPolicy, editPolicy] = useState<BillingPolicy>()
   const [order, select] = useState<Membership>()
   const [working, busy] = useState(false)
   const [failure, fail] = useState('')
@@ -255,10 +314,47 @@ export function Billing({ admin }: { admin: boolean }) {
               value={String(data.accounts.filter((a) => a.status === 'ACTIVE').length)}
             />
             <SummaryCard
-              title="Clínicas bloqueadas"
+              title="Com restrições"
               value={String(data.accounts.filter((a) => a.billing_blocked).length)}
             />
           </div>
+          {data.policy && (
+            <section className="card row billHead">
+              <div>
+                <h2>Carência da assinatura</h2>
+                <p>
+                  {data.policy.grace_days} {data.policy.grace_days === 1 ? 'dia' : 'dias'} ·
+                  Reincidência a partir de {data.policy.threshold}{' '}
+                  {data.policy.threshold === 1 ? 'atraso' : 'atrasos'} em {data.policy.cycles}{' '}
+                  {data.policy.cycles === 1 ? 'ciclo' : 'ciclos'}.
+                </p>
+                <p>
+                  {data.policy.reduced_days === null
+                    ? 'Sem redução para reincidentes.'
+                    : 'Carência de ' +
+                      data.policy.reduced_days +
+                      (data.policy.reduced_days === 1 ? ' dia' : ' dias') +
+                      ' para reincidentes.'}{' '}
+                  {data.policy.starts_on &&
+                    'Vigência a partir de ' + date(data.policy.starts_on) + '.'}
+                </p>
+              </div>
+              <button className="secondary" onClick={() => editPolicy(data.policy)}>
+                Editar carência
+              </button>
+              {editingPolicy && (
+                <PolicyDialog
+                  rule={editingPolicy}
+                  close={() => editPolicy(undefined)}
+                  saved={() => {
+                    editPolicy(undefined)
+                    notify('Regra salva para vencimentos a partir de amanhã.')
+                    reload((v) => v + 1)
+                  }}
+                />
+              )}
+            </section>
+          )}
           <section className="card billTable">
             <div className="sectionTitle">
               <h2>Assinaturas mensais</h2>
@@ -291,9 +387,17 @@ export function Billing({ admin }: { admin: boolean }) {
                       <td data-label="Mensalidade">
                         {a.cents ? money(a.cents) : '—'}
                         {a.next_due && <small>Vencimento em {date(a.next_due)}</small>}
+                        {a.anchor && <small>Primeiro vencimento · {date(a.anchor)}</small>}
                       </td>
                       <td>
                         <State account={a} />
+                        {a.phase && (
+                          <small>
+                            {a.recurring ? 'Reincidente · ' : ''}
+                            {a.late_count}{' '}
+                            {a.late_count === 1 ? 'ciclo com atraso' : 'ciclos com atraso'}
+                          </small>
+                        )}
                       </td>
                       <td>
                         {!a.phase || a.phase === 'rejected' ? (
@@ -325,13 +429,6 @@ export function Billing({ admin }: { admin: boolean }) {
       ) : (
         a && (
           <>
-            {a.billing_blocked && (
-              <div role="alert" className="notice billWarning">
-                <AlertCircle />
-                Acesso clínico bloqueado. Regularize todas as faturas vencidas. Após a confirmação
-                do Asaas, entre novamente no Psique.
-              </div>
-            )}
             <section className="card">
               <div className="sectionTitle row billHead">
                 <div className="person">

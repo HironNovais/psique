@@ -254,7 +254,7 @@ export function Patients({
   invited: (person: Patient) => void
   items: Patient[]
   query: string
-  create: () => void
+  create?: () => void
   edit: (person: Patient) => void
   remove: (person: Patient) => void
 }) {
@@ -311,7 +311,7 @@ export function Patients({
             </button>
           ))}
         </div>
-        <button className="primary" onClick={create}>
+        <button className="primary" disabled={!create} onClick={create}>
           <UserPlus />
           Cadastrar paciente
         </button>

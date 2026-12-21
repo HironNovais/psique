@@ -30,7 +30,7 @@ async function locked<T>(db: Pool, owner: string, work: (client: PoolClient) => 
   try {
     await client.query('BEGIN')
     const lock = await client.query(
-      'SELECT id FROM accounts WHERE psychologist_id=$1 AND active AND NOT billing_blocked FOR UPDATE',
+      'SELECT id FROM accounts WHERE psychologist_id=$1 AND active FOR UPDATE',
       [owner],
     )
     if (!lock.rowCount) throw Object.assign(new Error(), { statusCode: 403 })
@@ -219,6 +219,15 @@ export async function googleRoutes(
       )
         return false
       const now = clock()
+      if (input.action === 'manual') {
+        const same = await client.query(
+          `SELECT 1 FROM appointments ap ${callJoin}
+          WHERE ap.psychologist_id=$1 AND ap.id=$2 AND ap.revision=$3
+           AND ap.mode='Online' AND ap.status='scheduled' AND ap.ends_at>$4 AND ${callUrl}=$5 FOR UPDATE OF ap`,
+          [owner, id, input.revision, now, input.url],
+        )
+        if (same.rowCount) return true
+      }
       const result = await client.query(
         `UPDATE appointments SET manual_meet_url=$4,revision=revision+1
     WHERE psychologist_id=$1 AND id=$2 AND revision=$3 AND mode='Online' AND status='scheduled' AND ends_at>$5`,

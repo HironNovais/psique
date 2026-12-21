@@ -1,3 +1,4 @@
+import { withCreationAccess } from './db.ts'
 import { appointmentRoutes } from './appointments.ts'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
@@ -71,11 +72,19 @@ export async function clinicRoutes(
     const id = await owner(req, reply)
     if (!id) return
     const input = patient.parse(req.body)
-    const result = await db.query(
-      `INSERT INTO patients (psychologist_id,name,email,frequency,fee_cents)
+    const result = await withCreationAccess(
+      db,
+      id,
+      () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock()),
+      (tx) =>
+        tx.query(
+          `INSERT INTO patients (psychologist_id,name,email,frequency,fee_cents)
      VALUES ($1,$2,$3,$4,$5) RETURNING ${fields}`,
-      [id, input.name, input.email, input.frequency, input.fee],
+          [id, input.name, input.email, input.frequency, input.fee],
+        ),
     )
+    if (!result)
+      return reply.code(403).send({ message: 'Regularize a assinatura para cadastrar pacientes.' })
     return reply.code(201).send(result.rows[0])
   })
   app.get('/api/patients/:id', async (req, reply) => {

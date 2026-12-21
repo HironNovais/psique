@@ -93,6 +93,8 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
   const [p, q] = a.patients
   const preview = async (token = p.token) => (await call('portal/me', token)).json().charges
   const list = async (token = a.staff) => (await call('charges', token)).json()
+  assert.equal((await call('me', a.staff)).json().billing_blocked, false)
+  await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   const input = await p.appointment()
   const create = (order: object, who = a.staff) => call('charges', who, order)
   assert.equal((await create(input, root)).statusCode, 403)
@@ -216,8 +218,7 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
   assert.equal((await call('subscription', root)).json().mrr, 0)
   assert.equal((await db.query('SELECT * FROM platform_events')).rowCount, 0)
   assert.equal((await db.query('SELECT * FROM platform_invoices')).rowCount, 0)
-  assert.equal((await call('me', a.staff)).json().billing_blocked, false)
-  await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
-  assert.equal((await call('charges', a.staff)).statusCode, 403)
-  assert.equal((await call('portal/me', p.token)).statusCode, 401)
+  assert.equal((await call('me', a.staff)).json().billing_blocked, true)
+  assert.equal((await call('charges', a.staff)).statusCode, 200)
+  assert.equal((await call('portal/me', p.token)).statusCode, 200)
 })

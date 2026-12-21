@@ -69,12 +69,58 @@ export async function billingRoutes(
     req: FastifyRequest,
     reply: FastifyReply,
     role?: Profile['role'],
-    billing?: boolean,
   ) => Promise<Profile | undefined>,
   clock: () => Date,
   zone: string,
 ) {
   const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
+  const days = z
+    .string()
+    .regex(/^\d{1,3}$/, 'Informe um número inteiro.')
+    .transform(Number)
+  const rule = z
+    .strictObject({
+      version: z.int().positive(),
+      grace_days: days.pipe(z.int().max(365, 'Use até 365 dias.')),
+      cycles: days.pipe(
+        z.int().min(1, 'Informe ao menos um ciclo.').max(120, 'Use até 120 ciclos.'),
+      ),
+      threshold: days.pipe(z.int().min(1, 'Informe ao menos um atraso.')),
+      reduced_days: z.union([z.literal('').transform(() => null), days]),
+    })
+    .refine((v) => v.threshold <= v.cycles, {
+      path: ['threshold'],
+      message: 'Use no máximo a quantidade de ciclos.',
+    })
+    .refine((v) => v.reduced_days === null || v.reduced_days < v.grace_days, {
+      path: ['reduced_days'],
+      message: 'Use menos dias que a carência normal ou deixe em branco.',
+    })
+  app.put('/api/admin/billing-policy', limits, async (req, reply) => {
+    if (!(await authorize(req, reply, 'admin'))) return
+    empty.parse(req.query)
+    const p = rule.parse(req.body)
+    const result = await db.query(
+      `INSERT INTO billing_policies(version,starts_on,grace_days,cycles,threshold,reduced_days,changed_by)
+       SELECT $1::int+1,$2::date+1,$3,$4,$5,$6,a.id FROM sessions s JOIN accounts a ON a.id=s.account_id
+       WHERE s.token_hash=$7 AND a.active AND a.role='admin' AND s.version=a.session_version AND s.expires_at>now()
+       AND (SELECT max(version) FROM billing_policies)=$1 ON CONFLICT DO NOTHING`,
+      [
+        p.version,
+        today(),
+        p.grace_days,
+        p.cycles,
+        p.threshold,
+        p.reduced_days,
+        tokenHash(req.cookies.psique ?? ''),
+      ],
+    )
+    if (!result.rowCount)
+      return reply
+        .code(409)
+        .send({ message: 'A regra mudou. Atualize a página e confira os valores.' })
+    return { saved: true }
+  })
   app.post(
     webhookPath,
     {
@@ -157,12 +203,14 @@ export async function billingRoutes(
     return { confirmed: await reconcile(db, provider, id) }
   })
   app.get('/api/subscription', async (req, reply) => {
-    const user = await authorize(req, reply, undefined, true)
+    const user = await authorize(req, reply)
     if (!user) return
     empty.parse(req.query)
     const admin = user.role === 'admin'
     const { rows } = await db.query<Membership>(
-      `SELECT a.psychologist_id,a.name,a.crp,a.plan,a.active,a.billing_blocked,
+      `SELECT a.psychologist_id,a.name,a.crp,a.plan,a.active,
+ billing_restricted(a.billing_blocked,a.billing_grace_until,$4) AS billing_blocked,a.billing_grace_until::text AS grace_until,
+ s.first_due::text AS anchor, hist.late_count,hist.late_count>=policy.threshold AS recurring,
  s.phase,s.status,s.cents,coalesce(s.next_due,CASE WHEN s.status IS NULL THEN s.first_due END)::text AS next_due,
  coalesce(s.failed,false) AS failed,s.synced_at,
  ARRAY(SELECT json_build_object('id',i.id,'cents',i.cents,'due',i.due::text,
@@ -171,16 +219,24 @@ export async function billingRoutes(
  'payable',i.invoice_url IS NOT NULL AND i.status IN ${payable} AND coalesce(s.environment=$3,false))
  FROM platform_invoices i WHERE i.psychologist_id=a.psychologist_id AND i.subscription_id=s.subscription_id ORDER BY i.due DESC,i.id) AS invoices
  FROM accounts a LEFT JOIN platform_subscriptions s USING(psychologist_id)
+ CROSS JOIN (SELECT threshold,cycles FROM billing_policies WHERE starts_on<=$4 ORDER BY version DESC LIMIT 1) policy
+ CROSS JOIN LATERAL (SELECT late_cycles(a.psychologist_id,$4::date,policy.cycles) AS late_count) hist
  WHERE a.role='psychologist' AND ($1::boolean OR a.psychologist_id=$2) ORDER BY a.name,a.crp`,
-      [admin, user.psychologist_id, provider?.mode ?? null],
+      [admin, user.psychologist_id, provider?.mode ?? null, today()],
     )
     const mrr = admin
       ? rows.reduce((sum, row) => sum + (row.status === 'ACTIVE' ? (row.cents ?? 0) : 0), 0)
       : undefined
-    return { accounts: rows, mrr, today: today(), enabled: !!provider }
+    const policy = admin
+      ? (
+          await db.query(`SELECT version,nullif(starts_on,'-infinity'::date)::text AS starts_on,
+    grace_days,threshold,cycles,reduced_days FROM billing_policies ORDER BY version DESC LIMIT 1`)
+        ).rows[0]
+      : undefined
+    return { accounts: rows, mrr, today: today(), enabled: !!provider, policy }
   })
   app.get('/api/subscription/invoices/:id', async (req, reply) => {
-    const user = await authorize(req, reply, 'psychologist', true)
+    const user = await authorize(req, reply, 'psychologist')
     if (!user) return
     if (!provider) return unavailable(reply)
     empty.parse(req.query)

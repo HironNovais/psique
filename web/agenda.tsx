@@ -105,6 +105,7 @@ export function SessionCard({
 }
 
 export function Agenda({
+  restricted,
   calendar,
   open,
   filter,
@@ -114,6 +115,7 @@ export function Agenda({
   calendar: CalendarData
   open: Open
   filter: Filter
+  restricted: boolean
   setFilter: (value: Filter) => void
   query: string
 }) {
@@ -148,7 +150,7 @@ export function Agenda({
               </button>
             ))}
           </div>
-          <button className="primary" onClick={() => open({ type: 'new' })}>
+          <button className="primary" disabled={restricted} onClick={() => open({ type: 'new' })}>
             <Plus />
             Novo Agendamento
           </button>

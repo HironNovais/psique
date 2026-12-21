@@ -1,3 +1,4 @@
+import { withCreationAccess } from './db.ts'
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify'
 import cookie from '@fastify/cookie'
 import rateLimit from '@fastify/rate-limit'
@@ -20,7 +21,8 @@ import { portalRoutes } from './portal.ts'
 import { clinicRoutes } from './clinic.ts'
 
 const limits = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } })
-const fields = 'psychologist_id, name, email, crp, plan, active,billing_blocked'
+const fields = (dateParam: string) => `psychologist_id, name, email, crp, plan, active,
+billing_restricted(billing_blocked,billing_grace_until,${dateParam}) AS billing_blocked`
 
 export async function createApp(
   db: Pool,
@@ -34,6 +36,7 @@ export async function createApp(
   localSecret = process.env.LOCAL_CHARGE_WEBHOOK_TOKEN,
   simulator = process.env.LOCAL_CHARGE_SIMULATION,
 ) {
+  const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
   const simulation =
     simulator === 'true' &&
     platform?.mode !== 'production' &&
@@ -124,20 +127,31 @@ export async function createApp(
     async () =>
       (
         await db.query(
-          "SELECT psychologist_id, name, crp FROM accounts WHERE role='psychologist' AND active AND NOT billing_blocked ORDER BY name, crp",
+          "SELECT psychologist_id, name, crp FROM accounts WHERE role='psychologist' AND active AND NOT billing_restricted(billing_blocked,billing_grace_until,$1) ORDER BY name, crp",
+          [today()],
         )
       ).rows,
   )
 
+  app.get(
+    '/api/portal/professionals',
+    async () =>
+      (
+        await db.query(
+          "SELECT psychologist_id,name,crp FROM accounts WHERE role='psychologist' AND active ORDER BY name,crp",
+        )
+      ).rows,
+  )
   app.post('/api/leads', limits(15), async (req, reply) => {
     const data = lead.parse(req.body)
-    const result = await db.query(
-      `INSERT INTO leads (psychologist_id,name,email)
-       SELECT psychologist_id,$2,$3 FROM accounts
-       WHERE role='psychologist' AND psychologist_id=$1 AND active AND NOT billing_blocked FOR SHARE`,
-      [data.psychologist_id, data.name, data.email],
+    const result = await withCreationAccess(db, data.psychologist_id, today, (tx) =>
+      tx.query('INSERT INTO leads (psychologist_id,name,email) VALUES($1,$2,$3)', [
+        data.psychologist_id,
+        data.name,
+        data.email,
+      ]),
     )
-    if (!result.rowCount)
+    if (!result)
       return reply.code(409).send({
         message: 'Profissional indisponível.',
         fields: { psychologist_id: ['Escolha outro profissional.'] },
@@ -173,23 +187,14 @@ export async function createApp(
     return { authenticated: false }
   })
 
-  async function authorize(
-    req: FastifyRequest,
-    reply: FastifyReply,
-    role?: Profile['role'],
-    billing = false,
-  ) {
-    const user = await current(db, req)
+  async function authorize(req: FastifyRequest, reply: FastifyReply, role?: Profile['role']) {
+    const user = await current(db, req, today())
     if (!user) {
       reply.code(401).send({ message: 'Entre novamente.' })
       return
     }
     if (role && user.role !== role) {
       reply.code(403).send({ message: 'Acesso restrito.' })
-      return
-    }
-    if (user.billing_blocked && !billing) {
-      reply.code(403).send({ message: 'Acesso restrito a Minha Assinatura.' })
       return
     }
     return { ...user, simulation }
@@ -233,7 +238,7 @@ export async function createApp(
     simulation,
   )
   app.get('/api/me', async (req, reply) => {
-    const user = await authorize(req, reply, undefined, true)
+    const user = await authorize(req, reply)
     if (user) return user
   })
 
@@ -259,7 +264,8 @@ export async function createApp(
         async () =>
           (
             await db.query(
-              `SELECT ${fields} FROM accounts WHERE role='psychologist' ORDER BY name, crp`,
+              `SELECT ${fields('$1')} FROM accounts WHERE role='psychologist' ORDER BY name, crp`,
+              [today()],
             )
           ).rows,
       )
@@ -267,7 +273,7 @@ export async function createApp(
         const data = psychologist.parse(req.body)
         const result = await db.query(
           `INSERT INTO accounts (role, psychologist_id, name, email, password_hash, crp, plan, active)
-         VALUES ('psychologist', gen_random_uuid(), $1,$2,$3,$4,$5,$6) RETURNING ${fields}`,
+         VALUES ('psychologist', gen_random_uuid(), $1,$2,$3,$4,$5,$6) RETURNING ${fields('$7')}`,
           [
             data.name,
             data.email,
@@ -275,6 +281,7 @@ export async function createApp(
             data.crp,
             data.plan,
             data.active === 'active',
+            today(),
           ],
         )
         return reply.code(201).send(result.rows[0])
@@ -288,8 +295,8 @@ export async function createApp(
          reset_expires_at=CASE WHEN active<>$2 THEN NULL ELSE reset_expires_at END,
          portal_version=portal_version+CASE WHEN active<>$2 THEN 1 ELSE 0 END,
          session_version=session_version+CASE WHEN active<>$2 THEN 1 ELSE 0 END
-         WHERE psychologist_id=$1 AND role='psychologist' RETURNING ${fields}`,
-          [id, active],
+         WHERE psychologist_id=$1 AND role='psychologist' RETURNING ${fields('$3')}`,
+          [id, active, today()],
         )
         if (!result.rowCount)
           return reply.code(404).send({ message: 'Profissional não encontrado.' })

@@ -96,32 +96,28 @@ function Sidebar({
           </>
         ) : (
           <>
-            {navigation
-              .filter((n) => !profile.billing_blocked || n.path === '/painel/assinatura')
-              .map(({ title, path, icon: Icon }) => (
-                <a
-                  key={path}
-                  className="button"
-                  aria-current={
-                    profile.billing_blocked || path === section.path ? 'page' : undefined
-                  }
-                  href={path}
-                >
-                  <Icon />
-                  {title === 'Agenda Clínica' ? 'Agenda' : title}
-                  {title === 'Agenda Clínica' && sessions !== undefined && (
-                    <span title="Sessões na semana" className="counter">
-                      {sessions}
-                    </span>
-                  )}
-                  {title === 'Cobranças' && !!outstanding && (
-                    <span className="counter outstanding">{outstanding}</span>
-                  )}
-                  {title === 'Pacientes' && count !== undefined && (
-                    <span className="counter">{count}</span>
-                  )}
-                </a>
-              ))}
+            {navigation.map(({ title, path, icon: Icon }) => (
+              <a
+                key={path}
+                className="button"
+                aria-current={path === section.path ? 'page' : undefined}
+                href={path}
+              >
+                <Icon />
+                {title === 'Agenda Clínica' ? 'Agenda' : title}
+                {title === 'Agenda Clínica' && sessions !== undefined && (
+                  <span title="Sessões na semana" className="counter">
+                    {sessions}
+                  </span>
+                )}
+                {title === 'Cobranças' && !!outstanding && (
+                  <span className="counter outstanding">{outstanding}</span>
+                )}
+                {title === 'Pacientes' && count !== undefined && (
+                  <span className="counter">{count}</span>
+                )}
+              </a>
+            ))}
           </>
         )}
       </nav>
@@ -324,7 +320,7 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
                 <span className={a.active ? 'badge' : 'badge off'}>
                   {a.active ? 'Ativo' : 'Suspenso'}
                 </span>
-                {a.billing_blocked && <small>Clínica bloqueada por atraso</small>}
+                {a.billing_blocked && <small>Restrição de novos cadastros por atraso</small>}
               </td>
               <td>
                 <button disabled={!!pending} className="secondary" onClick={() => toggle(a)}>
@@ -339,8 +335,8 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
 }
 
 export function Panel() {
-  const { data: profile, error } = useData<Profile>('me')
-  const professional = profile?.role === 'psychologist' && !profile.billing_blocked
+  const { data: profile, error, setData: updateProfile } = useData<Profile>('me')
+  const professional = profile?.role === 'psychologist'
   const summary = useData<Summary>(professional ? 'summary' : null)
   const [query, setQuery] = useState('')
   const onAgenda = section.path === '/painel/agenda'
@@ -378,10 +374,14 @@ export function Panel() {
         .then((next) => {
           if (
             next.psychologist_id !== profile.psychologist_id ||
-            next.billing_blocked !== profile.billing_blocked ||
             next.simulation !== profile.simulation
           )
             location.reload()
+          else if (
+            next.billing_blocked !== profile.billing_blocked ||
+            next.grace_until !== profile.grace_until
+          )
+            updateProfile(next)
         })
         .catch(() => {})
     const timer = setInterval(check, 60000)
@@ -398,7 +398,7 @@ export function Panel() {
       </main>
     )
   const admin = profile.role === 'admin'
-  const finance = billingPage || profile.billing_blocked
+  const finance = billingPage
   const title = finance
     ? admin
       ? 'Assinaturas e faturas'
@@ -492,7 +492,7 @@ export function Panel() {
                 </p>
               </div>
             </div>
-            {profile.billing_blocked || (admin && finance) ? null : admin ? (
+            {admin && finance ? null : admin ? (
               <button ref={add} className="primary" onClick={() => setCreating(true)}>
                 <UserPlus />
                 Novo psicólogo
@@ -517,7 +517,9 @@ export function Panel() {
                 <button
                   ref={add}
                   className="secondary"
-                  disabled={!summary.data || (showPatients && !listing.data)}
+                  disabled={
+                    profile.billing_blocked || !summary.data || (showPatients && !listing.data)
+                  }
                   onClick={() => setCreating(true)}
                 >
                   <UserPlus />
@@ -525,7 +527,7 @@ export function Panel() {
                 </button>
                 <button
                   className="primary"
-                  disabled={!schedule.data || !summary.data}
+                  disabled={profile.billing_blocked || !schedule.data || !summary.data}
                   onClick={() => open({ type: 'new' })}
                 >
                   <Plus />
@@ -548,6 +550,25 @@ export function Panel() {
             />
           ) : (
             <>
+              {(profile.billing_blocked || profile.grace_until) && (
+                <div
+                  className={profile.billing_blocked ? 'notice billWarning' : 'notice'}
+                  role="status"
+                >
+                  <div>
+                    {profile.billing_blocked
+                      ? 'Assinatura em atraso. Novos pacientes, agendamentos e contatos estão suspensos. Os atendimentos existentes e o portal continuam disponíveis.'
+                      : 'Mensalidade vencida. Acesso integral até ' +
+                        profile.grace_until?.split('-').reverse().join('/') +
+                        '. Regularize para continuar recebendo novos pacientes, agendamentos e contatos.'}{' '}
+                    {finance ? (
+                      'Confira as faturas abaixo.'
+                    ) : (
+                      <a href="/painel/assinatura">Regularizar assinatura</a>
+                    )}
+                  </div>
+                </div>
+              )}
               {notice && (
                 <p role="status" className="notice">
                   {notice}
@@ -586,7 +607,7 @@ export function Panel() {
                       )
                     }}
                     query={query}
-                    create={() => setCreating(true)}
+                    create={profile.billing_blocked ? undefined : () => setCreating(true)}
                     edit={setEditing}
                     remove={(person) => changed(person, 'delete')}
                   />
@@ -605,6 +626,7 @@ export function Panel() {
                 <Load error={schedule.error} />
               ) : onAgenda ? (
                 <Agenda
+                  restricted={profile.billing_blocked}
                   calendar={schedule.data}
                   open={open}
                   filter={filter}

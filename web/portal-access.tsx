@@ -5,7 +5,7 @@ import { api, chargeFragment, Brand, Feedback, Load, message, useData, useForm }
 
 export function PortalLogin({ recover = false }: { recover?: boolean }) {
   const [done, setDone] = useState(false)
-  const directory = useData<Professional[]>('professionals')
+  const directory = useData<Professional[]>('portal/professionals')
   const form = useForm(recover ? 'portal/password/request' : 'portal/login', () => {
     if (recover) setDone(true)
     else location.replace(chargeFragment() ? '/portal/financeiro' + chargeFragment() : '/portal')

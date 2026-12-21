@@ -1,3 +1,4 @@
+import { mayCreate } from './db.ts'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
 import { callWindow, callAccess, calendarChanged, currentEvent, connected } from './calendar.ts'
@@ -29,7 +30,7 @@ async function existing(db: PoolClient, owner: string, id: string, revision: num
   const {
     rows: [item],
   } = await db.query(
-    'SELECT status, revision, starts_at, ends_at, request_status FROM appointments WHERE psychologist_id=$1 AND id=$2 FOR UPDATE',
+    'SELECT status, revision, starts_at, ends_at, request_status,mode FROM appointments WHERE psychologist_id=$1 AND id=$2 FOR UPDATE',
     [owner, id],
   )
   if (!item) throw new BookingError('Consulta não encontrada.', undefined, 404)
@@ -85,6 +86,13 @@ async function reserve(
       'Escolha outro horário ou use Manter horário para recusar o pedido.',
       'time',
     )
+  if (
+    original &&
+    original.starts_at.getTime() === slot.start.getTime() &&
+    original.ends_at.getTime() === slot.finish.getTime() &&
+    original.mode === input.mode
+  )
+    return { id, revision: original.revision, status: original.status, unchanged: true }
   const conflict = await db.query(
     `SELECT 1 FROM appointments WHERE psychologist_id=$1 AND status<>'cancelled'
    AND starts_at < $3 AND ends_at > $2 AND id IS DISTINCT FROM $4 LIMIT 1`,
@@ -191,15 +199,17 @@ export async function appointmentRoutes(
       // Todas as escritas de agenda obtêm o mesmo bloqueio por consultório.
       // O SELECT de conflito é uma instrução posterior e vê a reserva recém-confirmada.
       const lock = await client.query(
-        'SELECT id FROM accounts WHERE psychologist_id=$1 AND active AND NOT billing_blocked FOR UPDATE',
+        'SELECT id FROM accounts WHERE psychologist_id=$1 AND active FOR UPDATE',
         [owner],
       )
       if (!lock.rowCount) throw new BookingError('Conta indisponível.', undefined, 403)
+      if (req.method === 'POST' && !(await mayCreate(client, owner, day.format(clock()))))
+        throw new BookingError('Regularize a assinatura para criar consultas.', undefined, 403)
       const result =
         req.method === 'PATCH'
           ? await changeStatus(client, owner, clock, req)
           : await reserve(client, owner, zone, clock, req)
-      if (req.method !== 'PATCH' || result.status === 'cancelled')
+      if (!result.unchanged && (req.method !== 'PATCH' || result.status === 'cancelled'))
         await calendarChanged(client, owner, result.id, clock())
       await client.query('COMMIT')
       return reply.code(req.method === 'POST' ? 201 : 200).send(result)
