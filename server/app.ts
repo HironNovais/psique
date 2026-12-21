@@ -8,6 +8,8 @@ import { z } from 'zod'
 import { credentials, psychologist, lead, status, type Profile } from '../contracts.ts'
 import { current, hashPassword, login, tokenHash } from './auth.ts'
 
+import { billingRoutes, webhookPath } from './billing-routes.ts'
+import { platformFromEnv, type Platform } from './asaas.ts'
 import { googleRoutes } from './google-routes.ts'
 import { googleFromEnv, type GoogleConfig } from './google.ts'
 import { recoveryRoutes } from './recovery.ts'
@@ -15,7 +17,7 @@ import { portalRoutes } from './portal.ts'
 import { clinicRoutes } from './clinic.ts'
 
 const limits = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } })
-const fields = 'psychologist_id, name, email, crp, plan, active'
+const fields = 'psychologist_id, name, email, crp, plan, active,billing_blocked'
 
 export async function createApp(
   db: Pool,
@@ -24,6 +26,7 @@ export async function createApp(
   clock = () => new Date(),
   zone = process.env.CLINIC_TIMEZONE ?? 'America/Sao_Paulo',
   google: GoogleConfig | null = googleFromEnv(),
+  platform: Platform | null = platformFromEnv(),
 ) {
   const app = Fastify({ bodyLimit: 8192 })
   await app.register(cookie)
@@ -38,7 +41,11 @@ export async function createApp(
         "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
       )
     // O navegador não envia um cabeçalho personalizado entre origens sem preflight. Sem CORS.
-    if (!['GET', 'HEAD'].includes(request.method) && request.headers['x-psique'] !== '1') {
+    if (
+      request.routeOptions.url !== webhookPath &&
+      !['GET', 'HEAD'].includes(request.method) &&
+      request.headers['x-psique'] !== '1'
+    ) {
       return reply.code(403).send({ message: 'Origem não autorizada.' })
     }
   })
@@ -83,7 +90,7 @@ export async function createApp(
     async () =>
       (
         await db.query(
-          "SELECT psychologist_id, name, crp FROM accounts WHERE role='psychologist' AND active ORDER BY name, crp",
+          "SELECT psychologist_id, name, crp FROM accounts WHERE role='psychologist' AND active AND NOT billing_blocked ORDER BY name, crp",
         )
       ).rows,
   )
@@ -93,7 +100,7 @@ export async function createApp(
     const result = await db.query(
       `INSERT INTO leads (psychologist_id,name,email)
        SELECT psychologist_id,$2,$3 FROM accounts
-       WHERE role='psychologist' AND psychologist_id=$1 AND active FOR SHARE`,
+       WHERE role='psychologist' AND psychologist_id=$1 AND active AND NOT billing_blocked FOR SHARE`,
       [data.psychologist_id, data.name, data.email],
     )
     if (!result.rowCount)
@@ -132,7 +139,12 @@ export async function createApp(
     return { authenticated: false }
   })
 
-  async function authorize(req: FastifyRequest, reply: FastifyReply, role?: Profile['role']) {
+  async function authorize(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    role?: Profile['role'],
+    billing = false,
+  ) {
     const user = await current(db, req)
     if (!user) {
       reply.code(401).send({ message: 'Entre novamente.' })
@@ -142,8 +154,13 @@ export async function createApp(
       reply.code(403).send({ message: 'Acesso restrito.' })
       return
     }
+    if (user.billing_blocked && !billing) {
+      reply.code(403).send({ message: 'Acesso restrito a Minha Assinatura.' })
+      return
+    }
     return user
   }
+  await billingRoutes(app, db, platform, authorize, clock, zone)
   await googleRoutes(
     app,
     db,
@@ -167,7 +184,7 @@ export async function createApp(
     zone,
   )
   app.get('/api/me', async (req, reply) => {
-    const user = await authorize(req, reply)
+    const user = await authorize(req, reply, undefined, true)
     if (user) return user
   })
 
@@ -253,6 +270,7 @@ export async function createApp(
       '/portal/recuperar',
       '/portal/redefinir',
       '/painel',
+      '/painel/assinatura',
       '/painel/integracoes',
       '/painel/google/retorno',
       '/painel/pacientes',

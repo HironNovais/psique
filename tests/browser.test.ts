@@ -6,6 +6,8 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { fakeCalendar, manual, automated } from './google-fake.ts'
 import { runCalendarJob } from '../server/calendar.ts'
+import { fakePlatform } from './platform-fake.ts'
+import { syncBilling } from '../server/billing.ts'
 import { fixture } from './fixture.ts'
 
 async function capture(page: Page, name: string) {
@@ -38,10 +40,11 @@ async function capture(page: Page, name: string) {
   await page.setViewportSize({ width: 390, height: 844 })
 }
 
-test('Captação, gestão de contas, agenda, convites, portal isolado e recuperação local', async (t) => {
+test('Captação, gestão de contas, agenda, convites, portal, recuperação e assinatura da plataforma', async (t) => {
   let now = new Date('2032-03-01T11:00:00Z')
   const { config } = fakeCalendar()
-  const { app, admin, outbox, db } = await fixture(t, true, () => now, config)
+  const platform = fakePlatform()
+  const { app, admin, outbox, db } = await fixture(t, true, () => now, config, platform.provider)
   const run = () => runCalendarJob(db, config, now)
   const url = await app.listen({ host: '127.0.0.1', port: 0 })
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
@@ -533,5 +536,84 @@ test('Captação, gestão de contas, agenda, convites, portal isolado e recupera
   await recovery.waitForURL(url + '/portal/entrar?expirada')
   await recovery.goto(current)
   await recovery.getByText(/Link inválido/).waitFor()
+  await row.getByRole('button', { name: 'Ativar' }).click()
+  await row.getByRole('button', { name: 'Suspender' }).waitFor()
+  await recovery.goto(url + '/portal/entrar')
+  await recovery.getByLabel('Psicólogo').selectOption({ label: 'Joana Exemplo · CRP 12/10000' })
+  await recovery.getByLabel('E-mail de acesso').fill(accountEmail)
+  await recovery.getByLabel('Senha', { exact: true }).fill(renewed)
+  await button(recovery, 'Entrar').click()
+  await recovery.getByRole('heading', { name: /13:00/ }).waitFor()
+  await visitor.goto(url + '/entrar')
+  await enter(visitor, updated)
+  await navigate('Minha Assinatura')
+  await visitor.getByText(/ainda não criou/).waitFor()
+  const adminMenu = button(root, 'Abrir menu')
+  if (await adminMenu.isVisible()) await adminMenu.click()
+  await root.getByRole('navigation').getByRole('link', { name: 'Assinaturas e faturas' }).click()
+  const subRow = root
+    .locator('tr')
+    .filter({ hasText: 'Joana Exemplo' })
+    .filter({ hasText: 'Plano de teste' })
+  await subRow.getByRole('button', { name: 'Criar assinatura' }).click()
+  await root.getByLabel('CPF ou CNPJ do titular').fill('00000000000')
+  await root.getByLabel('Mensalidade (R$)').fill('147,90')
+  await root.getByLabel('Primeiro vencimento').fill('2032-03-04')
+  await button(root, 'Confirmar assinatura').click()
+  await root.getByText('Confira o CPF ou CNPJ.').waitFor()
+  await root.getByLabel('CPF ou CNPJ do titular').fill('')
+  await capture(root, 'assinatura-criar')
+  await root.getByLabel('CPF ou CNPJ do titular').fill('12345678909')
+  await button(root, 'Confirmar assinatura').click()
+  await root.getByText('Assinatura conciliada com o Asaas.').waitFor()
+  await subRow.getByText('Ativa', { exact: true }).waitFor()
+  await capture(root, 'assinaturas-admin')
+  await visitor.reload()
+  const billLink = visitor.getByRole('link', { name: 'Abrir fatura' })
+  await billLink.waitFor()
+  const localBill = await billLink.getAttribute('href')
+  assert.match(localBill!, /^\/api\/subscription\/invoices\/[a-f0-9-]+$/)
+  const billingRedirect = await visitor.request.get(url + localBill, { maxRedirects: 0 })
+  assert.equal(billingRedirect.status(), 302)
+  assert.equal(billingRedirect.headers().location, 'https://sandbox.asaas.com/i/sub_test1')
+  assert.ok(!(await visitor.content()).includes('sandbox.asaas.com'))
+  await capture(visitor, 'minha-assinatura')
+  await button(visitor, 'Vencidas').click()
+  await visitor.getByText('Nenhuma fatura neste filtro.').waitFor()
+  const bill = platform.invoices.get('sub_test1')![0]
+  const event = async (status: string) => {
+    bill.status = status
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/webhooks/asaas/platform',
+      headers: { 'asaas-access-token': platform.provider.webhook },
+      payload: { id: 'evt_' + status, event: 'PAYMENT_' + status, payment: bill },
+    })
+    assert.equal(response.statusCode, 200)
+    await syncBilling(db, platform.provider)
+  }
+  now = new Date('2032-03-05T15:00Z')
+  await event('OVERDUE')
+  await visitor.reload()
+  await visitor.waitForURL(url + '/entrar?expirada')
+  await enter(visitor, updated)
+  await visitor.getByText(/Acesso clínico bloqueado/).waitFor()
+  await billLink.waitFor()
+  assert.equal(await button(visitor, 'Novo paciente').count(), 0)
+  await capture(visitor, 'assinatura-bloqueada')
+  await recovery.reload()
+  await recovery.waitForURL(url + '/portal/entrar?expirada')
+  await otherOffice.goto(url + '/painel/assinatura')
+  await otherOffice.getByText(/ainda não criou/).waitFor()
+  assert.equal((await otherOffice.request.get(url + localBill, { maxRedirects: 0 })).status(), 404)
+  await event('RECEIVED')
+  await visitor.reload()
+  await visitor.waitForURL(url + '/entrar?expirada')
+  await enter(visitor, updated)
+  await visitor.getByText('Cadastros internos').waitFor()
+  await navigate('Minha Assinatura')
+  await visitor.getByText('Recebida', { exact: true }).waitFor()
+  assert.equal(await billLink.count(), 0)
+  await capture(visitor, 'assinatura-paga')
   assert.deepEqual(errors, [])
 })

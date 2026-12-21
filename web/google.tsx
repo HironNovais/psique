@@ -163,7 +163,9 @@ export function Integrations() {
           </span>
           <div>
             <h2>Asaas</h2>
-            <p>Integração financeira indisponível.</p>
+            <p>
+              Cobranças de pacientes indisponíveis. Para o plano do Psique, acesse Minha Assinatura.
+            </p>
           </div>
         </div>
       </section>

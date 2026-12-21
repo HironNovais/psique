@@ -30,13 +30,19 @@ export const lead = z.strictObject({
 
 export type Profile = {
   role: 'admin' | 'psychologist'
+  billing_blocked: boolean
   name: string
   psychologist_id: string | null
   crp: string | null
   plan: string | null
 }
 export type Professional = { psychologist_id: string; name: string; crp: string }
-export type Account = Professional & { email: string; plan: string; active: boolean }
+export type Account = Professional & {
+  email: string
+  plan: string
+  active: boolean
+  billing_blocked: boolean
+}
 export type Contact = { id: string; name: string; email: string; created_at: string }
 
 export const requestReset = z.strictObject({ email })
@@ -164,3 +170,53 @@ export type Connection = {
 export type CallAccess = 'open' | 'early' | 'closed' | 'unavailable'
 export type CalendarState =
   'none' | 'manual' | 'queued' | 'pending' | 'failed' | 'expired' | 'ready'
+
+// CPF ou CNPJ numérico. O número só acompanha o pedido de criação do cliente.
+function validTaxId(value: string) {
+  const digits = value.split('').map(Number)
+  if (![11, 14].includes(digits.length) || new Set(digits).size === 1) return false
+  return [digits.length - 2, digits.length - 1].every((end) => {
+    const sum = digits
+      .slice(0, end)
+      .reduce(
+        (total, d, i) => total + d * (digits.length === 11 ? end + 1 - i : ((end - 1 - i) % 8) + 2),
+        0,
+      )
+    const mod = sum % 11
+    return digits[end] === (mod < 2 ? 0 : 11 - mod)
+  })
+}
+export const subscriptionOrder = z.strictObject({
+  document: z
+    .string()
+    .trim()
+    .max(20)
+    .regex(/^[\d.\/-]+$/, 'Use CPF ou CNPJ numérico.')
+    .transform((s) => s.replace(/[.\/-]/g, ''))
+    .refine(validTaxId, 'Confira o CPF ou CNPJ.'),
+  amount: fee.refine((c) => c > 0, 'Informe um valor maior que zero.'),
+  due: z.iso.date('Informe o primeiro vencimento.'),
+})
+export type Bill = {
+  id: string
+  cents: number
+  due: string
+  state: 'paid' | 'open' | 'late' | 'other'
+  payable: boolean
+}
+export type Membership = {
+  psychologist_id: string
+  name: string
+  crp: string
+  plan: string
+  active: boolean
+  billing_blocked: boolean
+  phase: 'customer' | 'prepared' | 'confirming' | 'rejected' | 'linked' | null
+  status: 'ACTIVE' | 'INACTIVE' | 'DELETED' | 'EXPIRED' | null
+  cents: number | null
+  next_due: string | null
+  failed: boolean
+  synced_at: string | null
+  invoices: Bill[]
+}
+export type Finance = { enabled: boolean; today: string; accounts: Membership[]; mrr?: number }

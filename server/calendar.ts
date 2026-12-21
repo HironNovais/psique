@@ -51,28 +51,54 @@ export async function calendarChanged(db: PoolClient, owner: string, id: string,
   await enqueue(db, owner, now, id)
 }
 
-// O bloqueio da conexão serializa o trabalho remoto por consultório. As consultas
-// continuam editáveis durante a chamada e a gravação final compara o estado original.
-export async function runCalendarJob(db: Pool, google: GoogleConfig, now: Date) {
-  const client = await db.connect()
-  try {
-    await client.query('BEGIN')
-    const {
-      rows: [job],
-    } = await client.query(
-      `SELECT e.*,g.refresh_cipher,ap.starts_at,ap.ends_at
+const eligibleJob = `
    FROM calendar_events e
    JOIN google_connections g USING(psychologist_id)
    JOIN accounts a USING(psychologist_id)
    JOIN appointments ap ON ap.psychologist_id=e.psychologist_id AND ap.id=e.appointment_id
-   WHERE a.active AND ${connected} AND e.next_try<=clock_timestamp()
+   WHERE a.active AND NOT a.billing_blocked AND ${connected} AND e.next_try<=clock_timestamp()
     AND (e.state='remove' OR (e.state IN ('queued','pending') AND ap.status='scheduled' AND ap.mode='Online'
      AND ap.ends_at>$1 AND ap.manual_meet_url IS NULL AND NOT EXISTS(
        SELECT 1 FROM calendar_events old WHERE old.psychologist_id=e.psychologist_id
-        AND old.appointment_id=e.appointment_id AND old.state IN ('remove','remove_failed'))))
-   ORDER BY e.next_try,e.event_id LIMIT 1 FOR UPDATE OF g SKIP LOCKED`,
-      [now],
-    )
+        AND old.appointment_id=e.appointment_id AND old.state IN ('remove','remove_failed'))))`
+
+// O primeiro SELECT pode ter visto o evento antes do commit de outro worker,
+// mesmo com SKIP LOCKED. Já sob o bloqueio da conexão, READ COMMITTED dá ao
+// segundo comando um novo snapshot. Não se bloqueia a edição da agenda.
+async function claimJob(client: PoolClient, now: Date) {
+  const {
+    rows: [candidate],
+  } = await client.query(
+    `SELECT g.psychologist_id,e.event_id,e.state,ap.revision,e.next_try::text AS due
+     ${eligibleJob}
+     ORDER BY e.next_try,e.event_id LIMIT 1 FOR UPDATE OF g SKIP LOCKED`,
+    [now],
+  )
+  if (!candidate) return
+  const {
+    rows: [current],
+  } = await client.query(
+    `SELECT e.event_id,e.psychologist_id,e.state,g.refresh_cipher,ap.starts_at,ap.ends_at
+     ${eligibleJob}
+     AND e.psychologist_id=$2 AND e.event_id=$3 AND e.state=$4
+     AND ap.revision=$5 AND e.next_try=$6::timestamptz`,
+    [
+      now,
+      candidate.psychologist_id,
+      candidate.event_id,
+      candidate.state,
+      candidate.revision,
+      candidate.due,
+    ],
+  )
+  return current
+}
+
+export async function runCalendarJob(db: Pool, google: GoogleConfig, now: Date) {
+  const client = await db.connect()
+  try {
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    const job = await claimJob(client, now)
     if (job) {
       const keys = [job.psychologist_id, job.event_id, job.state]
       const guard = 'psychologist_id=$1 AND event_id=$2 AND state=$3'

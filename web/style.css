@@ -1089,3 +1089,69 @@ nav .button[aria-current] {
     padding: 16px;
   }
 }
+
+.billHead,
+.billPlan {
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.billPlan {
+  display: flex;
+  gap: 24px 64px;
+}
+.billPlan strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.subscriptionState {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+}
+.billTable th {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.billTable td {
+  font-variant-numeric: tabular-nums;
+}
+.billTable .button {
+  font-size: 12px;
+  padding: 8px 12px;
+}
+.billHead .agendaTabs button {
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.indicator.paid h2 {
+  color: #047857;
+}
+.indicator.pending h2 {
+  color: #a34b05;
+}
+.indicator.overdue {
+  border-color: #fecdd3;
+}
+.indicator.overdue h2,
+.billWarning {
+  color: #ae1539;
+}
+.billWarning {
+  background: #fff1f2;
+  border-color: #fecdd3;
+}
+@media (min-width: 640px) {
+  .indicators.billTotals {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1199px) and (min-width: 840px) {
+  .billTable td,
+  .billTable th {
+    padding: 14px 10px;
+  }
+  .billTable th:first-child {
+    width: 28%;
+  }
+}

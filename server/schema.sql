@@ -130,3 +130,49 @@ CREATE UNIQUE INDEX IF NOT EXISTS current_calendar_event ON calendar_events(psyc
   WHERE state NOT IN ('remove','remove_failed');
 CREATE INDEX IF NOT EXISTS calendar_tasks ON calendar_events(next_try)
   WHERE state IN ('queued','pending','remove');
+
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS billing_blocked boolean NOT NULL DEFAULT false;
+
+-- Fluxo A. Apenas a assinatura do consultório junto à plataforma.
+CREATE TABLE IF NOT EXISTS platform_subscriptions (
+ psychologist_id uuid PRIMARY KEY REFERENCES accounts(psychologist_id),
+ environment text NOT NULL CHECK (environment IN ('sandbox','production')),
+ reference text NOT NULL UNIQUE DEFAULT ('psique-a-' || gen_random_uuid()::text),
+ customer_id text UNIQUE,
+ subscription_id text UNIQUE,
+ cents integer NOT NULL CHECK (cents > 0),
+ first_due date NOT NULL,
+ next_due date,
+ phase text NOT NULL CHECK (phase IN ('customer','prepared','confirming','rejected','linked')),
+ status text CHECK (status IN ('ACTIVE','INACTIVE','EXPIRED','DELETED')),
+ synced_at timestamptz,
+ retry_at timestamptz NOT NULL DEFAULT now(),
+ failed boolean NOT NULL DEFAULT false,
+ UNIQUE (psychologist_id,subscription_id),
+ CHECK ((phase='linked')=(subscription_id IS NOT NULL)),
+ CHECK ((phase='customer')=(customer_id IS NULL))
+);
+CREATE TABLE IF NOT EXISTS platform_invoices (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ payment_id text UNIQUE NOT NULL,
+ psychologist_id uuid NOT NULL,
+ subscription_id text NOT NULL,
+ cents integer NOT NULL CHECK (cents > 0),
+ due date NOT NULL,
+ status text NOT NULL,
+ invoice_url text,
+ FOREIGN KEY (psychologist_id,subscription_id)
+ REFERENCES platform_subscriptions(psychologist_id,subscription_id)
+);
+CREATE INDEX IF NOT EXISTS platform_invoices_owner ON platform_invoices(psychologist_id,due);
+CREATE TABLE IF NOT EXISTS platform_events (
+ event_id text PRIMARY KEY,
+ psychologist_id uuid NOT NULL,
+ subscription_id text NOT NULL,
+ kind text NOT NULL,
+ received_at timestamptz NOT NULL DEFAULT now(),
+ processed_at timestamptz,
+ FOREIGN KEY (psychologist_id,subscription_id)
+ REFERENCES platform_subscriptions(psychologist_id,subscription_id)
+);
+CREATE INDEX IF NOT EXISTS platform_events_pending ON platform_events(psychologist_id) WHERE processed_at IS NULL;

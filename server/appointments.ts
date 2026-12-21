@@ -191,7 +191,7 @@ export async function appointmentRoutes(
       // Todas as escritas de agenda obtêm o mesmo bloqueio por consultório.
       // O SELECT de conflito é uma instrução posterior e vê a reserva recém-confirmada.
       const lock = await client.query(
-        'SELECT id FROM accounts WHERE psychologist_id=$1 AND active FOR UPDATE',
+        'SELECT id FROM accounts WHERE psychologist_id=$1 AND active AND NOT billing_blocked FOR UPDATE',
         [owner],
       )
       if (!lock.rowCount) throw new BookingError('Conta indisponível.', undefined, 403)

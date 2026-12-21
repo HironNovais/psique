@@ -40,7 +40,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, outbox: strin
       } = await client.query(
         `UPDATE patients p SET link_hash=$3,link_expires_at=clock_timestamp()+$4*interval '1 minute',
         link_clinic_version=a.portal_version
-       FROM accounts a WHERE p.psychologist_id=$1 AND a.psychologist_id=p.psychologist_id AND a.active
+       FROM accounts a WHERE p.psychologist_id=$1 AND a.psychologist_id=p.psychologist_id AND a.active AND NOT a.billing_blocked
        AND ${invite ? 'p.id=$2 AND p.portal_password IS NULL' : 'p.email=$2 AND p.portal_password IS NOT NULL'}
        RETURNING p.email,p.link_expires_at,a.name AS professional`,
         [clinic, target, hash, invite ? hours * 60 : reset],
@@ -91,7 +91,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, outbox: strin
   })
   const usable = `p.link_hash=$1 AND p.link_expires_at>clock_timestamp()
    AND (p.portal_password IS NULL)=$2 AND p.psychologist_id=a.psychologist_id
-   AND p.link_clinic_version=a.portal_version AND a.active`
+   AND p.link_clinic_version=a.portal_version AND a.active AND NOT a.billing_blocked`
   for (const endpoint of ['activate', 'password/reset']) {
     const invite = endpoint === 'activate'
     app.post(scope + '/' + endpoint + '/check', limit(20), async (req, reply) => {
@@ -122,7 +122,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, outbox: strin
       rows: [user],
     } = await db.query(
       `SELECT p.id,p.portal_password,p.portal_version,a.portal_version AS clinic_version
-    FROM patients p JOIN accounts a USING(psychologist_id) WHERE p.psychologist_id=$1 AND p.email=$2 AND a.active`,
+    FROM patients p JOIN accounts a USING(psychologist_id) WHERE p.psychologist_id=$1 AND p.email=$2 AND a.active AND NOT a.billing_blocked`,
       [psychologist_id, email],
     )
     const denied = () =>
@@ -135,7 +135,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, outbox: strin
       `INSERT INTO patient_sessions(token_hash,psychologist_id,patient_id,patient_version,clinic_version,expires_at)
     SELECT $1,p.psychologist_id,p.id,p.portal_version,a.portal_version,now()+interval '8 hours'
     FROM patients p JOIN accounts a USING(psychologist_id)
-    WHERE p.psychologist_id=$2 AND p.id=$3 AND p.portal_version=$4 AND a.portal_version=$5 AND a.active`,
+    WHERE p.psychologist_id=$2 AND p.id=$3 AND p.portal_version=$4 AND a.portal_version=$5 AND a.active AND NOT a.billing_blocked`,
       [tokenHash(token), psychologist_id, user.id, user.portal_version, user.clinic_version],
     )
     if (!result.rowCount) return denied()

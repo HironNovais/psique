@@ -19,6 +19,7 @@ import {
 import { api, Brand, Feedback, Load, message, useData, useForm, initials } from './common.tsx'
 import type { Profile, Contact, Account } from '../contracts.ts'
 
+import { Billing } from './billing.tsx'
 import { Integrations, MeetingDialog } from './google.tsx'
 import { Overview, PatientDialog, Patients, Settings } from './clinic.tsx'
 import { Agenda, BookingDialog, type ScheduleAction, type Filter } from './agenda.tsx'
@@ -30,8 +31,10 @@ const navigation = [
   { title: 'Agenda Clínica', path: '/painel/agenda', icon: CalendarDays },
   { title: 'Disponibilidade', path: '/painel/disponibilidade', icon: CalendarClock },
   { title: 'Contatos', path: '/painel/contatos', icon: Inbox },
+  { title: 'Minha Assinatura', path: '/painel/assinatura', icon: CreditCard },
   { title: 'Integrações', path: '/painel/integracoes', icon: Plug },
 ]
+const billingPage = location.pathname === '/painel/assinatura'
 const section = navigation.find((n) => n.path === location.pathname) ?? navigation[0]
 
 const accountsPath = 'admin/psychologists'
@@ -73,42 +76,54 @@ function Sidebar({
       <nav>
         <h3>Menu</h3>
         {admin ? (
-          <a className="button" aria-current="page" href="/painel">
-            <Users />
-            Psicólogos
-          </a>
+          <>
+            <a className="button" aria-current={billingPage ? undefined : 'page'} href="/painel">
+              <Users />
+              Psicólogos
+            </a>
+            <a
+              className="button"
+              aria-current={billingPage ? 'page' : undefined}
+              href="/painel/assinatura"
+            >
+              <CreditCard />
+              Assinaturas e faturas
+            </a>
+          </>
         ) : (
           <>
-            {navigation.map(({ title, path, icon: Icon }) => (
-              <a
-                key={path}
-                className="button"
-                aria-current={path === section.path ? 'page' : undefined}
-                href={path}
-              >
-                <Icon />
-                {title === 'Agenda Clínica' ? 'Agenda' : title}
-                {title === 'Agenda Clínica' && sessions !== undefined && (
-                  <span title="Sessões na semana" className="counter">
-                    {sessions}
-                  </span>
-                )}
-                {title === 'Pacientes' && count !== undefined && (
-                  <span className="counter">{count}</span>
-                )}
-              </a>
-            ))}
-            <div className="unavailable">
-              <h3>Indisponível</h3>
-              <span>
-                <Wallet />
-                Cobranças
-              </span>
-              <span>
-                <CreditCard />
-                Minha Assinatura
-              </span>
-            </div>
+            {navigation
+              .filter((n) => !profile.billing_blocked || n.path === '/painel/assinatura')
+              .map(({ title, path, icon: Icon }) => (
+                <a
+                  key={path}
+                  className="button"
+                  aria-current={
+                    profile.billing_blocked || path === section.path ? 'page' : undefined
+                  }
+                  href={path}
+                >
+                  <Icon />
+                  {title === 'Agenda Clínica' ? 'Agenda' : title}
+                  {title === 'Agenda Clínica' && sessions !== undefined && (
+                    <span title="Sessões na semana" className="counter">
+                      {sessions}
+                    </span>
+                  )}
+                  {title === 'Pacientes' && count !== undefined && (
+                    <span className="counter">{count}</span>
+                  )}
+                </a>
+              ))}
+            {!profile.billing_blocked && (
+              <div className="unavailable">
+                <h3>Indisponível</h3>
+                <span>
+                  <Wallet />
+                  Cobranças
+                </span>
+              </div>
+            )}
           </>
         )}
       </nav>
@@ -311,6 +326,7 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
                 <span className={a.active ? 'badge' : 'badge off'}>
                   {a.active ? 'Ativo' : 'Suspenso'}
                 </span>
+                {a.billing_blocked && <small>Clínica bloqueada por atraso</small>}
               </td>
               <td>
                 <button disabled={!!pending} className="secondary" onClick={() => toggle(a)}>
@@ -326,7 +342,7 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
 
 export function Panel() {
   const { data: profile, error } = useData<Profile>('me')
-  const professional = profile?.role === 'psychologist'
+  const professional = profile?.role === 'psychologist' && !profile.billing_blocked
   const summary = useData<Summary>(professional ? 'summary' : null)
   const [query, setQuery] = useState('')
   const onAgenda = section.path === '/painel/agenda'
@@ -353,7 +369,11 @@ export function Panel() {
     const check = () =>
       api<Profile>('me')
         .then((next) => {
-          if (next.psychologist_id !== profile.psychologist_id) location.reload()
+          if (
+            next.psychologist_id !== profile.psychologist_id ||
+            next.billing_blocked !== profile.billing_blocked
+          )
+            location.reload()
         })
         .catch(() => {})
     const timer = setInterval(check, 60000)
@@ -370,7 +390,14 @@ export function Panel() {
       </main>
     )
   const admin = profile.role === 'admin'
-  const title = admin ? 'Psicólogos' : section.title
+  const finance = billingPage || profile.billing_blocked
+  const title = finance
+    ? admin
+      ? 'Assinaturas e faturas'
+      : 'Minha Assinatura'
+    : admin
+      ? 'Psicólogos'
+      : section.title
   const subtitle = {
     'Visão Geral':
       new Date(
@@ -384,6 +411,8 @@ export function Panel() {
     'Agenda Clínica': 'Sessões de hoje, próximas consultas e histórico realizado',
     Pacientes: 'Cadastro interno do consultório',
     Contatos: 'Solicitações enviadas pelo formulário público.',
+    'Minha Assinatura': 'Acompanhe seu plano e suas faturas do Psique.',
+    'Assinaturas e faturas': 'Receita recorrente e pagamentos dos profissionais.',
     Integrações: 'Gerencie as conexões do consultório.',
     Disponibilidade: 'Horários e valores padrão para o atendimento.',
   }[title]
@@ -443,10 +472,12 @@ export function Panel() {
               </button>
               <div>
                 <h1>{title}</h1>
-                <p>{admin ? 'Gerencie o acesso dos profissionais ao Psique.' : subtitle}</p>
+                <p>
+                  {admin && !finance ? 'Gerencie o acesso dos profissionais ao Psique.' : subtitle}
+                </p>
               </div>
             </div>
-            {admin ? (
+            {profile.billing_blocked || (admin && finance) ? null : admin ? (
               <button ref={add} className="primary" onClick={() => setCreating(true)}>
                 <UserPlus />
                 Novo psicólogo
@@ -487,7 +518,9 @@ export function Panel() {
           </div>
         </header>
         <main onChange={() => setNotice('')}>
-          {admin ? (
+          {admin && finance ? (
+            <Billing admin />
+          ) : admin ? (
             <Admin
               creating={creating}
               close={() => {
@@ -505,7 +538,9 @@ export function Panel() {
               {schedule.data && schedule.error && (
                 <Feedback error={'Não foi possível atualizar a agenda. ' + schedule.error} />
               )}
-              {title === 'Integrações' ? (
+              {finance ? (
+                <Billing admin={false} />
+              ) : title === 'Integrações' ? (
                 <Integrations />
               ) : title === 'Contatos' ? (
                 <Contacts />

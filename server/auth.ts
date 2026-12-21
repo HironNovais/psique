@@ -45,7 +45,7 @@ export async function login(db: Pool, email: string, password: string) {
 export async function current(db: Pool, request: FastifyRequest) {
   if (!request.cookies.psique) return
   const { rows } = await db.query<Profile>(
-    `SELECT a.role, a.name, a.psychologist_id, a.crp, a.plan FROM accounts a
+    `SELECT a.role, a.name, a.psychologist_id, a.crp, a.plan, a.billing_blocked FROM accounts a
      JOIN sessions s ON s.account_id=a.id AND s.version=a.session_version
      WHERE s.token_hash=$1 AND s.expires_at>now() AND a.active`,
     [tokenHash(request.cookies.psique)],

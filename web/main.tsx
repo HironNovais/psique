@@ -230,6 +230,7 @@ const pages: Record<string, React.ReactNode> = {
   '/portal/sessoes': <Portal />,
   '/portal/financeiro': <Portal />,
   '/painel': <Panel />,
+  '/painel/assinatura': <Panel />,
   '/painel/integracoes': <Panel />,
   '/painel/google/retorno': <GoogleReturn />,
   '/painel/contatos': <Panel />,

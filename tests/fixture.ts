@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type { TestContext } from 'node:test'
 import { database, initialize, bootstrap } from '../server/db.ts'
+import type { Platform } from '../server/asaas.ts'
 import type { GoogleConfig } from '../server/google.ts'
 import { createApp } from '../server/app.ts'
 
@@ -12,6 +13,7 @@ export async function fixture(
   serveWeb = false,
   clock?: () => Date,
   google: GoogleConfig | null = null,
+  platform: Platform | null = null,
 ) {
   const schema = 'test_' + randomBytes(10).toString('hex')
   const db = database('-c search_path=' + schema)
@@ -24,6 +26,7 @@ export async function fixture(
     clock,
     clock ? 'America/Sao_Paulo' : undefined,
     google,
+    platform,
   )
   await db.query('CREATE SCHEMA ' + schema)
   t.after(async () => {

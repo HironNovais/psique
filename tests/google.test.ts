@@ -237,13 +237,6 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   assert.equal((await call('google', a.staff)).json().status, 'expired')
   control.expired = false
   assert.equal((await callback(await start())).statusCode, 200)
-  function gate() {
-    let resolve!: () => void
-    const promise = new Promise<void>((done) => {
-      resolve = done
-    })
-    return { promise, resolve }
-  }
   const entered = gate(),
     release = gate()
   control.create = async () => {
@@ -304,4 +297,120 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   assert.equal((await db.query('SELECT * FROM google_connections')).rowCount, 0)
   assert.equal(await run(), false)
   assert.equal((await call('google', a.staff)).json().status, 'disconnected')
+  assert.equal((await callback(await start())).statusCode, 200)
+  await run() // Limpa o evento retirado ao desconectar.
+  const creating = gate(),
+    complete = gate()
+  control.create = async () => {
+    creating.resolve()
+    await complete.promise
+    return { state: 'ready', url: automated }
+  }
+  const cancelled = run()
+  try {
+    await Promise.race([
+      creating.promise,
+      cancelled.then(() => assert.fail('Criação não iniciada')),
+    ])
+    assert.equal(
+      (
+        await call(
+          'appointments/' + last.json().id,
+          a.staff,
+          { status: 'cancelled', revision: 1 },
+          'PATCH',
+        )
+      ).statusCode,
+      200,
+    )
+    assert.equal((await call(entry, p.token)).statusCode, 404)
+  } finally {
+    complete.resolve()
+    await cancelled
+  }
+  assert.equal((await call(entry, p.token)).statusCode, 404)
+  assert.equal((await call('appointments/' + last.json().id + '/call', a.staff)).statusCode, 404)
+  const retired = await db.query('SELECT state,meet_url FROM calendar_events WHERE event_id=$1', [
+    created.at(-1)!.id,
+  ])
+  assert.deepEqual(retired.rows, [{ state: 'remove', meet_url: null }])
+  await run()
+  assert.equal(removed.at(-1), created.at(-1)?.id)
+})
+
+function gate() {
+  let resolve!: () => void
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+test('Calendar descarta tarefa lida antes do commit de outro worker', async (t) => {
+  const { config, control, created } = fakeCalendar()
+  const { db } = await fixture(t, false, undefined, config)
+  const owner = (
+    await db.query(`INSERT INTO accounts(role,email,name,password_hash,active,psychologist_id,crp,plan)
+ VALUES ('psychologist','worker@example.test','Teste','test',true,gen_random_uuid(),'11/123','Teste')
+ RETURNING psychologist_id`)
+  ).rows[0].psychologist_id
+  await db.query('INSERT INTO google_connections(psychologist_id,refresh_cipher) VALUES($1,$2)', [
+    owner,
+    protect(config.key, 'refresh:' + owner, 'fictitious-grant'),
+  ])
+  await db.query(
+    `WITH patient AS (INSERT INTO patients(psychologist_id,name,email,frequency)
+ VALUES($1,'Teste','teste@example.test','Semanal') RETURNING id),
+ ap AS (INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
+ SELECT $1,id,now(),now()+interval '1 hour','Online' FROM patient RETURNING id)
+ INSERT INTO calendar_events(psychologist_id,appointment_id,state) SELECT $1,id,'queued' FROM ap`,
+    [owner],
+  )
+
+  // Somente no esquema descartável: a leitura de accounts pausa o segundo SELECT
+  // depois de obter o snapshot, antes de tentar o bloqueio de google_connections.
+  await db.query(`ALTER TABLE accounts RENAME TO clinic_accounts;
+ CREATE TABLE barrier (key bigint PRIMARY KEY);
+ CREATE VIEW accounts AS SELECT * FROM clinic_accounts
+ WHERE coalesce((SELECT pg_advisory_xact_lock(key) IS NOT NULL FROM barrier),true)`)
+  const run = () => runCalendarJob(db, config, new Date())
+  const entered = gate(),
+    release = gate()
+  control.create = async () => {
+    entered.resolve()
+    await release.promise
+    return { state: 'pending' }
+  }
+  const lock = await db.connect()
+  const first = run()
+  let second: Promise<boolean> | undefined
+  try {
+    await Promise.race([
+      entered.promise,
+      first.then(() => assert.fail('Primeiro worker não entrou no provedor')),
+    ])
+    await lock.query('INSERT INTO barrier VALUES(pg_backend_pid())')
+    await lock.query('BEGIN')
+    await lock.query('SELECT pg_advisory_xact_lock(pg_backend_pid()::bigint)')
+    second = run()
+    const deadline = Date.now() + 5000
+    while (
+      !(
+        await lock.query(`SELECT 1 FROM pg_locks WHERE locktype='advisory'
+ AND objid=pg_backend_pid() AND NOT granted`)
+      ).rowCount
+    ) {
+      assert.ok(Date.now() < deadline, 'Segundo worker não chegou à barreira')
+    }
+    release.resolve()
+    assert.equal(await first, true)
+  } finally {
+    release.resolve()
+    await lock.query('ROLLBACK')
+    lock.release()
+    await Promise.allSettled([first, second])
+  }
+  assert.equal(await second, false)
+  assert.equal(created.length, 1)
+  assert.equal((await db.query('SELECT state FROM calendar_events')).rows[0].state, 'pending')
 })
