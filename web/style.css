@@ -1170,6 +1170,12 @@ nav .button[aria-current] {
 .statement b {
   color: #1e1b2e;
 }
+.invoiceActions {
+  justify-content: flex-end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .charges td:last-child button,
 .statement td:last-child button {
   padding: 8px 12px;
@@ -1661,12 +1667,14 @@ nav .button[aria-current] {
   }
 }
 
+.invoiceConsent,
 .receiver .check {
   display: flex;
   align-items: flex-start;
   gap: 10px;
   line-height: 1.5;
 }
+.invoiceConsent input,
 .receiver .check input {
   width: 20px;
   height: 20px;

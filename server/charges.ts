@@ -1,3 +1,4 @@
+import { readyReceiver } from './receiver-orders.ts'
 import { transaction, ownerWrite } from './owner-access.ts'
 import { timingSafeEqual, randomUUID } from 'node:crypto'
 import { queueCharge, type Mail } from './mail.ts'
@@ -28,14 +29,22 @@ type Stored = ChargeRequest & {
   state: Charge['state']
   messageId?: string
 }
-const linked = `JOIN appointments ap ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id`
+const linked = `JOIN appointments ap ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id
+ LEFT JOIN receiver_orders ro ON ro.organization_id=c.psychologist_id AND ro.charge_id=c.id
+ LEFT JOIN receiver_accounts ra ON ra.organization_id=ro.organization_id AND ra.environment=ro.environment AND ra.wallet=ro.wallet`
 const session = `to_char(ap.starts_at AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=ap.psychologist_id),$2),'YYYY-MM-DD HH24:MI')`
-const projection = `c.id,c.source,c.due::text,c.cents,c.method,ap.mode,${session} AS session,
- CASE WHEN c.state='paid' THEN 'paid' WHEN ap.status='cancelled' THEN 'cancelled'
+const projection = `c.id,c.source,c.due::text,c.cents,c.method,coalesce(ro.mode,ap.mode) AS mode,ro.environment,
+ ${session.replace('ap.starts_at', 'coalesce(ro.starts_at,ap.starts_at)')} AS session,
+ CASE WHEN c.source='asaas' AND c.state IN ('open','late') AND (ra.state IS DISTINCT FROM 'connected' OR ro.environment IS DISTINCT FROM $4::text) THEN 'review'
+ WHEN c.source='asaas' AND c.state NOT IN ('open','late') THEN c.state
+ WHEN c.state='paid' THEN 'paid' WHEN ap.status='cancelled' THEN 'cancelled'
  WHEN c.state='open' AND c.due<($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date THEN 'late' ELSE c.state END AS state`
-export const statement = (simulation: boolean) => `ARRAY(SELECT row_to_json(item) FROM (
- SELECT ${projection} FROM patient_charges c ${linked}
- WHERE c.source='${simulation ? 'simulation' : 'manual'}' AND c.psychologist_id=v.psychologist_id AND c.patient_id=v.id AND c.state<>'confirming'
+export const statement = (
+  simulation: boolean,
+  mode: 'sandbox' | 'production' | null,
+) => `ARRAY(SELECT row_to_json(item) FROM (
+ SELECT ${projection.replace('$4::text', mode == null ? 'NULL' : mode === 'production' ? "'production'" : "'sandbox'")} FROM patient_charges c ${linked}
+ WHERE c.source${simulation ? "='simulation'" : "<>'simulation'"} AND c.psychologist_id=v.psychologist_id AND c.patient_id=v.id AND c.state<>'confirming'
  ORDER BY c.due DESC,c.id) item) AS charges`
 
 async function locked(tx: PoolClient, owner: string, key: string, byReference = false) {
@@ -115,17 +124,20 @@ export function chargeRoutes(
     const owner = await authorize(req, reply)
     if (!owner) return
     empty.parse(req.query)
-    const data = await ownerWrite(db, owner, req, (tx) =>
-      tx.query(
+    return ownerWrite(db, owner, req, async (tx) => {
+      const ready = mail.receiverMode
+        ? (await tx.query(readyReceiver, [owner, mail.receiverMode])).rows[0]
+        : undefined
+      const data = await tx.query(
         `SELECT to_char($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=$1),$2),'YYYY-MM-DD') AS today,
  ARRAY(SELECT row_to_json(item) FROM (
- SELECT ${projection},p.name,c.sent,
+ SELECT ${projection},p.name,c.sent,p.portal_password IS NOT NULL AS activated, (ro.environment=$4::text AND ra.state='connected') AS connected,(c.source='asaas' AND ro.issuing_at IS NULL AND ro.stop_at IS NULL AND ro.version=ra.version AND ra.state='connected' AND ro.environment=$4::text AND c.due>=($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date) AS resume,
  ARRAY(SELECT json_build_object('state',r.state,'author',a.name,'at',r.recorded_at)
  FROM manual_receipts r JOIN accounts a ON a.id=r.actor
  WHERE r.organization_id=c.psychologist_id AND r.patient_id=c.patient_id AND r.charge_id=c.id
  ORDER BY r.recorded_at,r.state) AS history FROM patient_charges c ${linked}
  JOIN patients p ON p.id=c.patient_id AND p.psychologist_id=c.psychologist_id
- WHERE c.psychologist_id=$1 AND c.source=$4 ORDER BY c.due,c.id) item) AS items,
+ WHERE c.psychologist_id=$1 AND c.source${mail.simulation ? "='simulation'" : "<>'simulation'"} ORDER BY c.due,c.id) item) AS items,
  ARRAY(SELECT row_to_json(choice) FROM (
  SELECT ap.id AS appointment_id,ap.patient_id,ap.revision,p.name,${session} AS session,coalesce(p.fee_cents,av.fee_cents) AS fee_cents
  FROM appointments ap JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id
@@ -133,10 +145,14 @@ export function chargeRoutes(
  WHERE ap.psychologist_id=$1 AND ap.status<>'cancelled' AND NOT EXISTS
  (SELECT FROM patient_charges c WHERE c.psychologist_id=$1 AND c.appointment_id=ap.id)
  ORDER BY ap.starts_at DESC,ap.id) choice) AS choices`,
-        [owner, zone, clock(), mail.simulation ? 'simulation' : 'manual'],
-      ),
-    )
-    return { ...data.rows[0], simulation: mail.simulation }
+        [owner, zone, clock(), mail.receiverMode],
+      )
+      return {
+        ...data.rows[0],
+        simulation: mail.simulation,
+        receiver: ready ? { version: ready.version, environment: ready.environment } : undefined,
+      }
+    })
   })
 
   async function record(tx: PoolClient, org: string, actor: string, id: string) {
@@ -329,7 +345,7 @@ export function chargeRoutes(
             rows: [item],
           } = await tx.query(
             `WITH viewer AS (${viewer} FOR SHARE OF a,p,s)
- SELECT ${projection},c.psychologist_id FROM viewer v JOIN patient_charges c ON c.psychologist_id=v.psychologist_id AND c.patient_id=v.id
+ SELECT ${projection.replace('$4::text', 'NULL')},c.psychologist_id FROM viewer v JOIN patient_charges c ON c.psychologist_id=v.psychologist_id AND c.patient_id=v.id
  ${linked} WHERE c.source='simulation' AND c.id=$4 AND c.state IN ('open','late') AND ap.status<>'cancelled' FOR UPDATE OF c FOR SHARE OF ap`,
             [portalToken(req), zone, clock(), id],
           )

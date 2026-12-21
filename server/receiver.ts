@@ -1,6 +1,12 @@
-import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto'
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { taxId } from '../contracts.ts'
 import type { Platform } from './asaas.ts'
@@ -8,7 +14,12 @@ import { ownerWrite, requireOwner } from './owner-access.ts'
 import type { Owner } from './portal-access.ts'
 
 type Mode = Platform['mode']
-export type ReceiverConfig = { mode: Mode; master: Buffer; http: typeof fetch }
+export type ReceiverConfig = {
+  mode: Mode
+  master: Buffer
+  http: typeof fetch
+  webhook?: { origin: string; email: string }
+}
 export function receiverFromEnv(): ReceiverConfig | null {
   const { ASAAS_RECEIVER_ENV: mode, ASAAS_RECEIVER_ENCRYPTION_KEY: key } = process.env
   if (!mode && !key) return null
@@ -25,7 +36,17 @@ export function receiverFromEnv(): ReceiverConfig | null {
     ].some((k) => k?.toLowerCase() === key.toLowerCase())
   )
     throw new Error('Revise o ambiente e a chave de proteção exclusiva dos recebimentos.')
-  return { mode, master: Buffer.from(key, 'hex'), http: fetch }
+  const { ASAAS_RECEIVER_ORIGIN: origin, ASAAS_RECEIVER_ALERT_EMAIL: email } = process.env
+  if (!origin && !email) return { mode, master: Buffer.from(key, 'hex'), http: fetch }
+  if (
+    !origin ||
+    !/^https:\/\/[a-z0-9.-]+$/.test(origin) ||
+    new URL(origin).origin !== origin ||
+    !email ||
+    !z.email().safeParse(email).success
+  )
+    throw new Error('Revise a origem e o e-mail de alertas do Asaas B.')
+  return { mode, master: Buffer.from(key, 'hex'), http: fetch, webhook: { origin, email } }
 }
 
 // A carteira autenticada identifica a conta. Nunca escolher o primeiro de vários resultados.
@@ -143,6 +164,17 @@ export function receiverRoutes(
       const row = mode ? (await tx.query<Account>(current, [org, mode])).rows[0] : undefined
       return {
         enabled,
+        automation:
+          enabled && config?.webhook && row?.state === 'connected'
+            ? (
+                await tx.query(
+                  'SELECT FROM receiver_hooks WHERE organization_id=$1 AND environment=$2 AND provisioned=$3',
+                  [org, mode, row.version],
+                )
+              ).rowCount
+              ? 'ready'
+              : 'setup'
+            : null,
         mode: mode ?? null,
         version: row?.version ?? 0,
         state: row?.state ?? 'absent',
@@ -295,3 +327,80 @@ export function receiverRoutes(
     })
   }
 }
+
+export type Receiving = { config: ReceiverConfig; platform: Platform }
+export function payerTag(master: Buffer, reference: string, name: string, document: string) {
+  return tag(
+    master,
+    'payer/' + JSON.stringify([reference, name.trim().normalize('NFC').toUpperCase(), document]),
+  )
+}
+
+// Autenticação da fila não usa a credencial da plataforma nem faz chamadas externas.
+export function authenticHook(config: ReceiverConfig, org: string, row: Account, token: string) {
+  try {
+    const secret = unseal(
+      config.master,
+      context(org, config.mode, row.wallet, row.version),
+      row.sealed,
+    ).hook
+    return timingSafeEqual(
+      Buffer.from(tag(config.master, secret)),
+      Buffer.from(tag(config.master, token)),
+    )
+  } catch {
+    return false
+  }
+}
+
+export async function receiverClient(
+  tx: PoolClient,
+  { config, platform }: Receiving,
+  org: string,
+  wallet: string,
+  version?: number,
+) {
+  const { mode, master } = config
+  const account = (
+    await tx.query<Account>(
+      `SELECT * FROM receiver_accounts WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND state='connected' FOR SHARE`,
+      [org, mode, wallet],
+    )
+  ).rows[0]
+  if (!account || (version !== undefined && version !== account.version))
+    throw new Error('Conta indisponível')
+  const keys = unseal(master, context(org, mode, wallet, account.version), account.sealed)
+  const proof = await verify(config, platform, keys.key)
+  if (
+    proof.wallet !== wallet ||
+    proof.holder !== account.holder_tag ||
+    !(
+      await tx.query(
+        `SELECT FROM receiver_platforms WHERE environment=$1 AND wallet=$2 AND key_check=$3`,
+        [mode, proof.platformWallet, tag(master, 'master/' + mode)],
+      )
+    ).rowCount
+  )
+    throw new Error('Identidade não confirmada')
+  const base =
+    mode === 'production' ? 'https://api.asaas.com/v3/' : 'https://api-sandbox.asaas.com/v3/'
+  const request = async (path: string, method = 'GET', body?: object): Promise<unknown> => {
+    if (!/^(customers|payments|webhooks)([/?]|$)/.test(path) || path.includes('..'))
+      throw new Error('Recurso indisponível')
+    const res = await config.http(base + path, {
+      method,
+      headers: {
+        access_token: keys.key,
+        'User-Agent': 'Psique/1.0',
+        'Content-Type': 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!res.ok) throw new Error('Operação não confirmada')
+    return res.json()
+  }
+  return { request, hook: keys.hook, version: account.version }
+}
+export type ReceiverClient = Awaited<ReturnType<typeof receiverClient>>

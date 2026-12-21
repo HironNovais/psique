@@ -3,17 +3,21 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import type { Membership } from '../contracts.ts'
 import { fixture, seedOffice, seedSession } from './fixture.ts'
+import { fakeReceiver, invoices } from './receiver-fake.ts'
 import { fakePlatform } from './platform-fake.ts'
 import { asaas, Refused } from '../server/asaas.ts'
 import { initialize } from '../server/db.ts'
 import { tokenHash } from '../server/auth.ts'
 import { syncBilling } from '../server/billing.ts'
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, independent?: ReturnType<typeof fakeReceiver>) {
   let now = '2032-01-31T12:00Z'
   const fake = fakePlatform(),
     p = fake.provider
-  const { app, admin, db } = await fixture(t, false, () => new Date(now), null, p)
+  if (independent) p.walletForSeparation = independent.platform.walletForSeparation
+  const { app, admin, db } = await fixture(t, false, () => new Date(now), null, p, undefined, {
+    receiver: independent?.receiver,
+  })
   const a = await seedOffice(db, 'a@example.test', '22/1111')
   const b = await seedOffice(db, 'b@example.test', '22/2222')
   await seedSession(db, 'a', a.id)
@@ -100,7 +104,12 @@ async function setup(t: TestContext) {
   }
 }
 test('Encerramento concorrente, fim de mês, dívida, portal e recontratação em outra modalidade', async (t) => {
-  const { app, db, fake, p, a, info, send, buy, stop, sync, event, at } = await setup(t)
+  const independent = fakeReceiver()
+  const transport = invoices(independent)
+  const { app, db, fake, p, a, info, send, buy, stop, sync, event, at } = await setup(
+    t,
+    independent,
+  )
   assert.equal((await buy()).statusCode, 201)
   const bills = fake.invoices.get('sub_test1')!
   bills[0].status = 'RECEIVED'
@@ -167,6 +176,51 @@ test('Encerramento concorrente, fim de mês, dívida, portal e recontratação e
       .statusCode,
     200,
   )
+  // A nova assinatura da plataforma deve preservar a mesma sessão e fatura B.
+  const mode = 'sandbox'
+  assert.equal(
+    (
+      await send('receiver/connect', {
+        key: independent.issue(),
+        version: 0,
+        mode,
+        consent: 'dedicated',
+        document: independent.control.document,
+      })
+    ).statusCode,
+    200,
+  )
+  assert.equal((await send('receiver/webhook', { version: 1, mode })).statusCode, 200)
+  const visit = (
+    await db.query(
+      "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) SELECT psychologist_id,id,'2032-04-30T15:00Z','2032-04-30T15:50Z','Online' FROM patients WHERE psychologist_id=$1 RETURNING id AS appointment_id,patient_id,revision",
+      [a.psychologist_id],
+    )
+  ).rows[0]
+  assert.equal(
+    (
+      await send('receiver/charges', {
+        ...visit,
+        method: 'Pix',
+        amount: '125',
+        payer: 'Pagador Exemplo',
+        document: '12345678909',
+        due: '2032-05-01',
+        version: 1,
+        environment: mode,
+        consent: 'issue',
+      })
+    ).statusCode,
+    201,
+  )
+  const original = (await db.query('SELECT charge_id FROM receiver_orders')).rows[0]
+  const via = () =>
+    app.inject({
+      url: '/api/portal/invoices/' + original.charge_id,
+      cookies: { psique_patient: 'patient' },
+    })
+  const link = await via()
+  assert.equal(link.statusCode, 302)
   assert.equal((await buy()).statusCode, 409)
   const attempts = await Promise.all([
     buy('BOLETO', current.ticket!),
@@ -185,6 +239,9 @@ test('Encerramento concorrente, fim de mês, dívida, portal e recontratação e
   await initialize(db)
   assert.equal((await db.query('select from platform_conversions')).rowCount, 2)
   assert.equal((await db.query('select from platform_subscriptions')).rowCount, 2)
+  assert.equal((await via()).headers.location, link.headers.location)
+  assert.deepEqual(transport.settings.posts, ['webhooks', 'customers', 'payments'])
+  assert.equal(independent.control.unexpected, false)
   assert.equal((await info()).invoices.length, 5)
   assert.equal((await info('b')).invoices.length, 0)
 })

@@ -1322,11 +1322,106 @@ CREATE OR REPLACE TRIGGER protect_receipts BEFORE UPDATE OR DELETE ON manual_rec
  FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
 CREATE OR REPLACE FUNCTION protect_charge_source() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- IF OLD.source<>NEW.source OR (OLD.source='manual' AND (OLD.state<>'open' OR NEW.state<>'paid'
+ IF OLD.source<>NEW.source OR (OLD.source='asaas' AND
+ to_jsonb(OLD)-'state'-'sent'<>to_jsonb(NEW)-'state'-'sent') OR (OLD.source='manual' AND (OLD.state<>'open' OR NEW.state<>'paid'
  OR to_jsonb(OLD)-'state'<>to_jsonb(NEW)-'state')) THEN
- RAISE EXCEPTION 'Origem ou lançamento manual imutável';
+ RAISE EXCEPTION 'Origem ou dados da cobrança imutáveis';
  END IF;
  RETURN NEW;
 END $$;
 CREATE OR REPLACE TRIGGER keep_charge_source BEFORE UPDATE ON patient_charges
  FOR EACH ROW EXECUTE FUNCTION protect_charge_source();
+
+-- A reserva original continua única por consulta. IDs externos só existem
+-- no contexto completo da conta recebedora.
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='patient_charges'::regclass AND conname='receiver_states') THEN
+ ALTER TABLE patient_charges DROP CONSTRAINT charge_origin, DROP CONSTRAINT patient_charges_state_check;
+ ALTER TABLE patient_charges ADD CONSTRAINT receiver_states CHECK
+ (state IN ('confirming','open','paid','late') OR
+ (source='asaas' AND state IN ('review','stopping','cancelled','refunded','dispute','confirmed'))),
+ ADD CONSTRAINT charge_origin CHECK(
+ (source='manual' AND payment_id IS NULL AND state IN ('open','paid') AND sent=0
+    AND reference LIKE 'manual-b-%' AND method IN ('Pix','Boleto','Cartão','Dinheiro','Transferência'))
+ OR (source='simulation' AND (state='confirming')=(payment_id IS NULL)
+    AND method IN ('Pix','Boleto','Cartão'))
+ OR (source='asaas' AND payment_id IS NULL AND reference LIKE 'psique-b-%'
+    AND method IN ('Pix','Boleto','Cartão')));
+ END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS receiver_hooks (
+ organization_id uuid NOT NULL, environment text NOT NULL, wallet text NOT NULL,
+ route uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(), remote_id text,
+ provisioned integer, actor uuid NOT NULL, reserved_at timestamptz NOT NULL,
+ PRIMARY KEY(organization_id,environment,wallet),
+ FOREIGN KEY(organization_id,environment,wallet) REFERENCES receiver_accounts(organization_id,environment,wallet),
+ FOREIGN KEY(organization_id,actor) REFERENCES memberships(organization_id,account_id)
+);
+CREATE TABLE IF NOT EXISTS receiver_orders (
+ organization_id uuid NOT NULL, environment text NOT NULL, wallet text NOT NULL,
+ charge_id uuid PRIMARY KEY, patient_id uuid NOT NULL, actor uuid NOT NULL,
+ version integer NOT NULL, reserved_at timestamptz NOT NULL,
+ payer_tag text NOT NULL, customer_id text, payment_id text,
+ starts_at timestamptz NOT NULL, mode text NOT NULL,
+ issuing_at timestamptz, stop_at timestamptz, delete_at timestamptz,
+ remote_state text, retry_at timestamptz NOT NULL,
+ UNIQUE(environment,wallet,customer_id), UNIQUE(environment,wallet,payment_id),
+ UNIQUE(organization_id,environment,wallet,charge_id),
+ FOREIGN KEY(organization_id,environment,wallet) REFERENCES receiver_accounts(organization_id,environment,wallet),
+ FOREIGN KEY(organization_id,patient_id,charge_id) REFERENCES patient_charges(psychologist_id,patient_id,id),
+ FOREIGN KEY(organization_id,actor) REFERENCES memberships(organization_id,account_id),
+ CHECK(issuing_at IS NULL OR customer_id IS NOT NULL),
+ CHECK(payment_id IS NULL OR issuing_at IS NOT NULL),
+ CHECK(delete_at IS NULL OR (payment_id IS NOT NULL AND stop_at IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS receiver_due ON receiver_orders(environment,retry_at);
+CREATE TABLE IF NOT EXISTS receiver_events (
+ organization_id uuid NOT NULL, environment text NOT NULL, wallet text NOT NULL,
+ event_id text NOT NULL, charge_id uuid NOT NULL, kind text NOT NULL, received_at timestamptz NOT NULL,
+ PRIMARY KEY(environment,wallet,event_id),
+ FOREIGN KEY(organization_id,environment,wallet,charge_id) REFERENCES receiver_orders(organization_id,environment,wallet,charge_id)
+);
+CREATE TABLE IF NOT EXISTS receiver_history (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, charge_id uuid NOT NULL REFERENCES receiver_orders(charge_id),
+ action text NOT NULL, state text NOT NULL, recorded_at timestamptz NOT NULL, actor uuid
+);
+CREATE OR REPLACE TRIGGER protect_receiver_history BEFORE UPDATE OR DELETE ON receiver_history
+ FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+CREATE OR REPLACE TRIGGER protect_receiver_events BEFORE UPDATE OR DELETE ON receiver_events
+ FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+
+-- Mudança de consulta retira a segunda via na mesma transação. Conclusão
+-- isolada preserva a dívida. Nunca desfazer o pedido ao voltar ao horário.
+CREATE OR REPLACE FUNCTION stop_changed_invoice() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.status='cancelled' OR (OLD.starts_at,OLD.ends_at,OLD.mode,OLD.professional_id)
+ IS DISTINCT FROM (NEW.starts_at,NEW.ends_at,NEW.mode,NEW.professional_id) THEN
+ UPDATE receiver_orders o SET stop_at=clock_timestamp(),retry_at='-infinity'
+ FROM patient_charges c WHERE c.psychologist_id=NEW.psychologist_id AND c.appointment_id=NEW.id
+ AND o.organization_id=c.psychologist_id AND o.charge_id=c.id AND o.stop_at IS NULL;
+ UPDATE patient_charges SET state='stopping' WHERE psychologist_id=NEW.psychologist_id
+ AND appointment_id=NEW.id AND source='asaas' AND state IN ('confirming','review','open','late');
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER withdraw_receiver_link AFTER UPDATE ON appointments
+ FOR EACH ROW EXECUTE FUNCTION stop_changed_invoice();
+
+-- Identidade da ordem e decisões já tomadas sobrevivem a rotação e reconexão.
+CREATE OR REPLACE FUNCTION protect_receiver_order() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF (OLD.organization_id,OLD.environment,OLD.wallet,OLD.charge_id,OLD.patient_id,OLD.actor,
+     OLD.version,OLD.reserved_at,OLD.payer_tag,OLD.starts_at,OLD.mode)
+ IS DISTINCT FROM (NEW.organization_id,NEW.environment,NEW.wallet,NEW.charge_id,NEW.patient_id,
+     NEW.actor,NEW.version,NEW.reserved_at,NEW.payer_tag,NEW.starts_at,NEW.mode)
+ OR (OLD.customer_id IS NOT NULL AND OLD.customer_id IS DISTINCT FROM NEW.customer_id)
+ OR (OLD.payment_id IS NOT NULL AND OLD.payment_id IS DISTINCT FROM NEW.payment_id)
+ OR (OLD.issuing_at IS NOT NULL AND OLD.issuing_at IS DISTINCT FROM NEW.issuing_at)
+ OR (OLD.stop_at IS NOT NULL AND OLD.stop_at IS DISTINCT FROM NEW.stop_at)
+ OR (OLD.delete_at IS NOT NULL AND OLD.delete_at IS DISTINCT FROM NEW.delete_at)
+ THEN RAISE EXCEPTION 'Reserva de cobrança imutável'; END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER preserve_receiver_order BEFORE UPDATE ON receiver_orders
+ FOR EACH ROW EXECUTE FUNCTION protect_receiver_order();

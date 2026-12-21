@@ -1,3 +1,5 @@
+import type { Receiving } from './receiver.ts'
+import { payable } from './receiver-invoice.ts'
 import { noticeLetter, trialNotices } from './notifications.ts'
 import type { Platform } from './asaas.ts'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
@@ -121,6 +123,7 @@ export async function queueCharge(
 }
 
 export type Mail = ReturnType<typeof createMail>
+
 export function createMail(
   db: Pool,
   setup: MailSetup,
@@ -128,6 +131,7 @@ export function createMail(
   zone: string,
   simulation: boolean,
   mode: Platform['mode'] | null = null,
+  receiving: Receiving | null = null,
 ) {
   const minutes = z.coerce
     .number()
@@ -260,7 +264,27 @@ export function createMail(
       }
     }
     if (j.kind === 'patient_charge') {
-      if (!simulation) return
+      if (!simulation) {
+        if (
+          !receiving ||
+          !(await payable(tx, receiving, j.psychologist_id, j.patient_id, j.charge_id, clock, zone))
+        )
+          return
+        const who = (
+          await tx.query(
+            'SELECT p.email ' + recipient + ' AND p.portal_password IS NOT NULL FOR SHARE OF p,a',
+            keys,
+          )
+        ).rows[0]
+        if (!who) return
+        return {
+          ...base,
+          ...who,
+          subject: 'Fatura disponível no portal',
+          text: 'Entre no portal e confira o extrato antes de pagar.',
+          path: '/portal/financeiro',
+        }
+      }
       const {
         rows: [c],
       } = await tx.query(
@@ -365,7 +389,19 @@ export function createMail(
         await tx.query('BEGIN')
         await tx.query('SELECT FROM mail_outbox WHERE id=$1 FOR UPDATE', [job.id])
       }
-      const letter = await render(tx, job)
+      let letter
+      try {
+        letter = await render(tx, job)
+      } catch (error) {
+        if (job.kind !== 'patient_charge' || simulation) throw error
+        // Uma falha temporária na consulta ao Asaas não bloqueia o restante da fila.
+        await tx.query(
+          "UPDATE mail_outbox SET attempts=attempts+1,retry_at=clock_timestamp()+interval '5 minutes',state=CASE WHEN attempts>=11 THEN 'discarded' ELSE 'pending' END WHERE id=$1",
+          [job.id],
+        )
+        await tx.query('COMMIT')
+        return true
+      }
       if (letter) {
         try {
           await setup.delivery.publish(job.id, letter)
@@ -425,5 +461,15 @@ export function createMail(
       clearTimeout(timer)
     }
   }
-  return { issue, run, flush, start, reminders, notices, simulation, minutes }
+  return {
+    issue,
+    run,
+    flush,
+    start,
+    reminders,
+    notices,
+    simulation,
+    minutes,
+    receiverMode: receiving?.config.webhook ? receiving.config.mode : null,
+  }
 }

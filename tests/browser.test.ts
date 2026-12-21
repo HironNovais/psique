@@ -1,4 +1,4 @@
-import { fakeReceiver } from './receiver-fake.ts'
+import { fakeReceiver, invoices } from './receiver-fake.ts'
 import { tokenHash } from '../server/auth.ts'
 import { seedSession } from './fixture.ts'
 import { readdir, readFile } from 'node:fs/promises'
@@ -1606,6 +1606,7 @@ test('Aparência do consultório, contato público, portal e preferência de lem
 
 test('Conta independente do consultório, verificação, recebimento manual e extrato do paciente', async (t) => {
   const fake = fakeReceiver()
+  const provider = invoices(fake)
   const { db, app } = await fixture(
     t,
     true,
@@ -1675,11 +1676,51 @@ test('Conta independente do consultório, verificação, recebimento manual e ex
   await capture(page, 'receber-historico')
   await page.keyboard.press('Escape')
   await page.goto(url + '/painel/integracoes')
+  await btn('Configurar webhook').click()
+  await submit('Configurar webhook')
+  await page.getByText('Webhook verificado.', { exact: true }).waitFor()
+  await capture(page, 'emitir-conta')
+  await db.query(
+    `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
+ SELECT psychologist_id,id,'2032-03-09T14:00Z','2032-03-09T14:50Z','Online' FROM patients WHERE psychologist_id=$1`,
+    [org.psychologist_id],
+  )
+  await page.getByRole('link', { name: 'Ver lançamentos' }).click()
+  await btn('Fatura Asaas').press('Enter')
+  await capture(page, 'emitir-novo')
+  await submit('Emitir fatura')
+  await modal.getByText('Confirme para emitir a fatura.').waitFor()
+  await capture(page, 'emitir-erro')
+  await modal.getByLabel('Nome do pagador').fill('Responsável Exemplo')
+  await modal.getByLabel('CPF ou CNPJ do pagador').fill('12.abc.345/01de-35')
+  await modal.getByRole('checkbox').check()
+  await submit('Emitir fatura')
+  await btn('Reenviar link').waitFor()
+  await capture(page, 'emitir-lista')
+  await btn('Reenviar link').click()
+  await page.getByText('Fatura verificada. Aviso do extrato registrado na fila local.').waitFor()
+  await portal.reload()
+  const via = portal.getByRole('link', { name: '2ª via Pix' })
+  await via.waitFor()
+  await capture(portal, 'emitir-extrato')
+  const location = await via.getAttribute('href')
+  assert.ok(location?.startsWith('/api/portal/invoices/'))
+  const response = await portal.request.get(url + location, { maxRedirects: 0 })
+  assert.equal(response.status(), 302)
+  assert.match(response.headers().location, /^https:\/\/sandbox\.asaas\.com\/i\//)
+  const row = (await db.query('SELECT wallet,payment_id FROM receiver_orders')).rows[0]
+  provider.records(row.wallet).get('payments/' + row.payment_id)!.status = 'RECEIVED'
+  await btn('Conciliar').click()
+  await page.getByText('Situação consultada no Asaas.').waitFor()
+  await portal.reload()
+  await portal.getByText('Pago', { exact: true }).nth(1).waitFor()
+  await capture(portal, 'emitir-pago')
+  await page.goto(url + '/painel/integracoes')
   await btn('Desconectar Asaas').click()
   await submit('Desconectar Asaas')
   await page.getByText('Acesso removido', { exact: true }).waitFor()
   await portal.reload()
-  await portal.getByText('Pago', { exact: true }).waitFor()
+  await portal.getByText('Pago', { exact: true }).nth(1).waitFor()
   await capture(portal, 'receber-pago')
   assert.equal(fake.control.unexpected, false)
 })

@@ -2,7 +2,7 @@ import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { fixture, seedOffice, seedMember, seedSession } from './fixture.ts'
-import { fakeReceiver } from './receiver-fake.ts'
+import { fakeReceiver, invoices } from './receiver-fake.ts'
 import { initialize } from '../server/db.ts'
 import { tokenHash } from '../server/auth.ts'
 import { taxId } from '../contracts.ts'
@@ -11,8 +11,9 @@ import { createApp } from '../server/app.ts'
 import { localDelivery } from '../server/mail.ts'
 import { localCharges } from '../server/charge-provider.ts'
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, hosted = false) {
   const fake = fakeReceiver()
+  const remote = hosted ? invoices(fake) : undefined
   let now = new Date('2032-03-04T18:00Z')
   const clock = () => now
   const { app, db, admin, outbox } = await fixture(
@@ -96,6 +97,7 @@ async function setup(t: TestContext) {
     advance: () => {
       now = new Date(+now + 86400000)
     },
+    remote,
     ...fake,
   }
 }
@@ -215,6 +217,8 @@ test('Sessão e autorização financeira sob lock, separação de papéis e cred
     for (const [path, payload] of [
       ['receiver', undefined],
       ['receiver/connect', submit(issue())],
+      ['receiver/charges', data],
+      ['receiver/webhook', {}],
       ['charges/manual', data],
       ['charges', undefined],
     ] as const)
@@ -453,4 +457,392 @@ test('Cancelamento, estorno da transação de auditoria e cobrança de provedor 
   assert.equal((await receive(sim.id)).statusCode, 404)
   assert.equal((await call('charges/manual', q)).statusCode, 409)
   assert.equal((await db.query('SELECT FROM manual_receipts')).rowCount, 1)
+})
+
+async function billing(t: TestContext, offline = false) {
+  const f = await setup(t, true)
+  const remote = f.remote!
+  const wallet = randomUUID()
+  const connect = async (user = 'a', id = wallet, version = 0) => {
+    assert.equal(
+      (await f.call('receiver/connect', f.submit(f.issue(id), version), user)).statusCode,
+      200,
+    )
+  }
+  const enable = (user = 'a', version = 1) => f.call('receiver/webhook', f.simple(version), user)
+  await connect()
+  if (!offline) assert.equal((await enable()).statusCode, 200)
+  const create = async (user = 'a', method = 'Pix') => {
+    const { state, ...order } = await f.order(user)
+    return {
+      ...order,
+      method,
+      payer: 'Pagador Teste',
+      document: '12.abc.345/01de-35',
+      version: 1,
+      environment: 'sandbox',
+      consent: 'issue',
+    }
+  }
+  const emit = (data: object, user = 'a') => f.call('receiver/charges', data, user)
+  const items = async (user = 'a') => (await f.call('charges', undefined, user)).json().items
+  const portal = async (user = 'a') => (await f.call('portal/me', undefined, user)).json().charges
+  const via = (id: string, user = 'a') => f.call('portal/invoices/' + id, undefined, user)
+  const action = (id: string, op = 'reconcile', user = 'a') =>
+    f.call('receiver/charges/' + id + '/' + op, {}, user)
+  const resource = (prefix = 'payments', id = wallet) =>
+    [...remote.records(id)].find(([key]) => key.startsWith(prefix + '/'))![1]
+  const worker = f.app.getDecorator<() => Promise<void>>('runReceiver')
+  const hook = (
+    type: string,
+    evt = 'evt_' + randomUUID(),
+    payment = resource(),
+    to = wallet,
+    source = wallet,
+  ) =>
+    f.app.inject({
+      url: remote.hooks.get(to)!.url,
+      method: 'POST',
+      headers: { 'asaas-access-token': remote.hooks.get(source)!.token },
+      payload: { event: 'PAYMENT_' + type, id: evt, payment },
+    })
+  return {
+    ...f,
+    ...remote,
+    wallet,
+    connect,
+    enable,
+    create,
+    emit,
+    items,
+    portal,
+    via,
+    action,
+    resource,
+    worker,
+    hook,
+  }
+}
+
+test('B • webhook reservado uma vez, segredo trocado no mesmo recurso e conta A revalidada', async (t) => {
+  const f = await billing(t, true)
+  const input = await f.create()
+  assert.equal((await f.emit(input)).statusCode, 409)
+  f.settings.lost = 'webhooks'
+  assert.equal((await f.enable()).statusCode, 409)
+  await Promise.all([f.enable(), f.enable()])
+  assert.deepEqual(f.settings.posts, ['webhooks'])
+  const original = f.hooks.get(f.wallet)!
+  const proof = f.platform.walletForSeparation
+  f.platform.walletForSeparation = async () => ({
+    hasMore: false,
+    totalCount: 1,
+    data: [{ id: randomUUID() }],
+  })
+  assert.equal((await f.emit(input)).statusCode, 409)
+  f.platform.walletForSeparation = proof
+  const wh = f.resource('webhooks')
+  wh.interrupted = true
+  assert.equal((await f.emit(input)).statusCode, 409)
+  wh.interrupted = false
+  assert.equal((await f.call('receiver/rotate', f.submit(f.issue(f.wallet), 1))).statusCode, 200)
+  assert.equal((await f.emit(input)).statusCode, 409)
+  assert.equal((await f.enable('a', 2)).statusCode, 200)
+  assert.equal(f.hooks.get(f.wallet)!.url, original.url)
+  assert.ok(f.hooks.get(f.wallet)!.token !== original.token)
+  assert.equal(
+    (
+      await f.app.inject({
+        method: 'POST',
+        url: original.url,
+        headers: { 'asaas-access-token': original.token },
+        payload: {},
+      })
+    ).statusCode,
+    401,
+  )
+  assert.equal((await f.emit({ ...input, version: 2 })).statusCode, 201)
+  assert.deepEqual(f.settings.posts, ['webhooks', 'customers', 'payments'])
+})
+
+test('B • emissão concorrente, pagador separado, extrato, reenvio, isolamento e reexecução do esquema', async (t) => {
+  const f = await billing(t)
+  const input = await f.create()
+  const b = randomUUID()
+  await f.connect('b', b)
+  await f.enable('b')
+  const second = await f.create('b', 'Boleto')
+  await f.order('q')
+  await f.db.query(
+    "UPDATE organizations SET billing_blocked=true,billing_grace_until='2030-01-01' WHERE id=$1",
+    [f.a.psychologist_id],
+  )
+  assert.equal((await f.emit({ ...input, creditCard: {} })).statusCode, 400)
+  assert.equal((await f.emit(input, 'b')).statusCode, 409)
+  assert.deepEqual(
+    (await Promise.all([f.emit(input), f.emit(input)])).map((r) => r.statusCode).sort(),
+    [201, 409],
+  )
+  assert.equal((await f.emit(second, 'b')).statusCode, 201)
+  assert.equal(f.resource('payments', b).billingType, 'BOLETO')
+  assert.equal(f.resource('customers').cpfCnpj, '12ABC34501DE35')
+  assert.equal(f.resource('customers').notificationDisabled, true)
+  assert.equal(f.resource().billingType, 'PIX')
+  const [item] = await f.items()
+  assert.equal(item.state, 'open')
+  assert.equal(item.sent, 1)
+  assert.equal((await f.portal())[0].id, item.id)
+  assert.doesNotMatch(
+    JSON.stringify([await f.portal(), item]),
+    /Pagador Teste|12ABC|invoiceUrl|https:|cus_|pay_|wallet/,
+  )
+  for (const user of ['b', 'q']) assert.equal((await f.via(item.id, user)).statusCode, 404)
+  assert.equal((await f.action(item.id, 'resend', 'b')).statusCode, 404)
+  assert.equal((await f.via(item.id)).headers.location, f.resource().invoiceUrl)
+  assert.equal((await f.action(item.id, 'resend')).statusCode, 200)
+  assert.equal((await f.items())[0].sent, 2)
+  const { readdir, readFile } = await import('node:fs/promises')
+  for (const file of await readdir(f.outbox)) {
+    const data = await readFile(f.outbox + '/' + file, 'utf8')
+    assert.doesNotMatch(data, /Pagador|12ABC|https:|asaas.com|cus_|pay_/)
+    assert.match(data, /portal\/financeiro/)
+  }
+  assert.equal((await f.hook('RECEIVED', undefined, undefined, b)).statusCode, 401)
+  await f.hook('RECEIVED', undefined, f.resource('payments', b))
+  assert.equal((await f.db.query('SELECT FROM receiver_events')).rowCount, 0)
+  const evt = 'evt_' + randomUUID()
+  await Promise.all([f.hook('RECEIVED', evt), f.hook('RECEIVED', evt)])
+  await f.worker()
+  assert.equal((await f.items())[0].state, 'open')
+  assert.equal((await f.db.query('SELECT FROM receiver_events')).rowCount, 1)
+  f.resource().status = 'RECEIVED'
+  await f.hook('OVERDUE')
+  await f.worker()
+  assert.equal((await f.items())[0].state, 'paid')
+  assert.equal((await f.call('me')).json().billing_blocked, true)
+  assert.equal((await f.items('b'))[0].state, 'open')
+  await initialize(f.db)
+  await initialize(f.db)
+  assert.equal((await f.portal())[0].state, 'paid')
+  assert.equal((await f.db.query('SELECT FROM receiver_events')).rowCount, 2)
+  assert.equal((await f.db.query('SELECT FROM platform_events')).rowCount, 0)
+  assert.equal((await f.via(item.id)).statusCode, 404)
+})
+
+for (const kind of ['customers', 'payments']) {
+  test('B • POST incerto de ' + kind + ', busca paginada e retomada sem duplicar', async (t) => {
+    const f = await billing(t)
+    f.settings.hidden = f.settings.lost = kind
+    assert.equal((await f.emit(await f.create())).statusCode, 202)
+    const [item] = await f.items()
+    assert.equal(item.state, 'review')
+    await f.action(item.id)
+    f.settings.hidden = ''
+    if (kind === 'payments') {
+      f.settings.conflict = true
+      assert.equal((await f.action(item.id)).statusCode, 202)
+      f.settings.conflict = false
+    }
+    const action = kind === 'customers' ? 'resume' : 'reconcile'
+    if (kind === 'customers') {
+      await f.action(item.id)
+      assert.deepEqual(f.settings.posts, ['webhooks', 'customers'])
+    }
+    await Promise.all([f.action(item.id, action), f.action(item.id, action)])
+    assert.deepEqual(f.settings.posts, ['webhooks', 'customers', 'payments'])
+    assert.equal((await f.items())[0].state, 'open')
+    assert.equal((await f.items())[0].sent, 1)
+  })
+}
+test('B • cartão recusado, vínculo divergente, confirmação, disputa e estorno preservam reserva', async (t) => {
+  const f = await billing(t)
+  const data = await f.create('a', 'Cartão')
+  await f.emit(data)
+  const [item] = await f.items()
+  const pay = f.resource(),
+    customer = f.resource('customers')
+  assert.equal(pay.billingType, 'CREDIT_CARD')
+  await f.hook('CREDIT_CARD_CAPTURE_REFUSED')
+  await f.worker()
+  assert.equal((await f.via(item.id)).statusCode, 302)
+  assert.equal((await f.emit(data)).statusCode, 409)
+  for (const [row, key, value] of [
+    [pay, 'customer', 'cus_fake'],
+    [pay, 'value', 99],
+    [pay, 'billingType', 'PIX'],
+    [pay, 'externalReference', 'other'],
+    [pay, 'invoiceUrl', 'https://sandbox.asaas.com.evil.test/i/test'],
+    [pay, 'dueDate', '2032-03-05'],
+    [customer, 'cpfCnpj', '12345678909'],
+    [customer, 'name', 'Outra pessoa'],
+  ] as const) {
+    const before = row[key]
+    row[key] = value
+    assert.equal((await f.via(item.id)).statusCode, 404)
+    row[key] = before
+  }
+  for (const [status, state] of [
+    ['CONFIRMED', 'confirmed'],
+    ['RECEIVED', 'paid'],
+    ['CHARGEBACK_DISPUTE', 'dispute'],
+    ['REFUNDED', 'refunded'],
+  ]) {
+    pay.status = status
+    await f.action(item.id)
+    assert.equal((await f.portal())[0].state, state)
+    assert.equal((await f.via(item.id)).statusCode, 404)
+  }
+  assert.equal(
+    (await f.call('charges/' + item.id + '/receive', { cents: 15740, consent: 'received' }))
+      .statusCode,
+    404,
+  )
+  assert.equal((await f.emit(data)).statusCode, 409)
+})
+
+for (const scenario of ['cancel', 'race', 'refused', 'completed', 'revoked']) {
+  test('B • alteração de consulta e baixa canônica · ' + scenario, async (t) => {
+    const f = await billing(t)
+    const data = await f.create()
+    await f.emit(data)
+    const [item] = await f.items()
+    f.settings.payOnDelete = scenario === 'race'
+    f.settings.blockDelete = scenario === 'refused'
+    if (scenario === 'revoked') {
+      await f.call('receiver/revoke', f.simple(1))
+      assert.equal((await f.portal())[0].state, 'review')
+    }
+    const update =
+      scenario === 'cancel'
+        ? "starts_at=starts_at+interval '1 day',ends_at=ends_at+interval '1 day'"
+        : scenario === 'completed'
+          ? "status='completed'"
+          : "status='cancelled'"
+    await f.db.query('UPDATE appointments SET ' + update + ' WHERE id=$1', [data.appointment_id])
+    if (scenario === 'completed') {
+      assert.equal((await f.via(item.id)).statusCode, 302)
+      return
+    }
+    assert.equal((await f.via(item.id)).statusCode, 404)
+    await f.worker()
+    if (scenario === 'revoked') {
+      assert.equal(f.settings.deletes, 0)
+      await f.connect('a', f.wallet, 2)
+    }
+    await Promise.all([f.action(item.id), f.action(item.id)])
+    assert.equal(f.settings.deletes, 1)
+    assert.equal(
+      (await f.items())[0].state,
+      scenario === 'race' ? 'paid' : scenario === 'refused' ? 'stopping' : 'cancelled',
+    )
+    assert.equal((await f.via(item.id)).statusCode, 404)
+  })
+}
+
+test('B • segunda via e fila revalidam conta, vencimento e pagabilidade mesmo após falha', async (t) => {
+  const f = await billing(t)
+  await f.emit(await f.create())
+  const [item] = await f.items()
+  const enqueue = async () =>
+    (
+      await f.db.query(
+        "INSERT INTO mail_outbox(kind,psychologist_id,patient_id,charge_id,resend) SELECT 'patient_charge',psychologist_id,patient_id,id,true FROM patient_charges WHERE id=$1 RETURNING id",
+        [item.id],
+      )
+    ).rows[0].id
+  const mail = f.app.getDecorator<import('../server/mail.ts').Mail>('mail')
+  const job = await enqueue()
+  f.control.offline = true
+  await mail.run(job)
+  assert.equal(
+    (await f.db.query('SELECT state FROM mail_outbox WHERE id=$1', [job])).rows[0].state,
+    'pending',
+  )
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  f.control.offline = false
+  await f.db.query("UPDATE mail_outbox SET retry_at='-infinity' WHERE id=$1", [job])
+  await mail.run(job)
+  assert.equal((await f.items())[0].sent, 2)
+  const queued = await enqueue()
+  f.advance()
+  await mail.run(queued)
+  assert.equal((await f.items())[0].sent, 2)
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  assert.equal((await f.action(item.id, 'resend')).statusCode, 404)
+  assert.equal((await f.portal())[0].state, 'late')
+})
+
+test('B • rotação e revogação sob lock impedem uso da chave antiga durante emissão e reenvio', async (t) => {
+  const f = await billing(t)
+  const input = await f.create()
+  const tx = await f.db.connect()
+  try {
+    await tx.query('BEGIN')
+    await tx.query('SELECT FROM organizations WHERE id=$1 FOR NO KEY UPDATE', [f.a.psychologist_id])
+    const attempts = Promise.all([
+      f.emit(input),
+      f.call('receiver/rotate', f.submit(f.issue(f.wallet), 1)),
+    ])
+    const pid = (await tx.query('SELECT pg_backend_pid() AS id')).rows[0].id
+    const start = Date.now()
+    while (
+      !(await f.db.query('SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))', [pid]))
+        .rowCount
+    ) {
+      if (Date.now() - start > 5000) throw Error('Espera não observada')
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    await tx.query(
+      "UPDATE receiver_accounts SET state='revoked',sealed=NULL,version=2 WHERE organization_id=$1",
+      [f.a.psychologist_id],
+    )
+    await tx.query('COMMIT')
+    for (const res of await attempts) assert.equal(res.statusCode, 409)
+    assert.deepEqual(f.settings.posts, ['webhooks'])
+  } finally {
+    await tx.query('ROLLBACK')
+    tx.release()
+  }
+  await f.connect('a', f.wallet, 2)
+  await f.enable('a', 3)
+  await f.emit({ ...input, version: 3 })
+  const [item] = await f.items()
+  assert.equal((await f.call('receiver/rotate', f.submit(f.issue(f.wallet), 3))).statusCode, 200)
+  await f.enable('a', 4)
+  assert.equal((await f.via(item.id)).statusCode, 302)
+  await f.call('receiver/revoke', f.simple(4))
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  assert.equal((await f.action(item.id, 'resend')).statusCode, 202)
+  assert.equal((await f.items())[0].sent, 1)
+})
+
+test('B • primeira leitura indisponível fixa IDs e impede substituição por outra fatura', async (t) => {
+  const f = await billing(t)
+  f.settings.unreadable = 'customers'
+  assert.equal((await f.emit(await f.create())).statusCode, 202)
+  const [item] = await f.items()
+  const saved = async () =>
+    (
+      await f.db.query('SELECT customer_id,payment_id FROM receiver_orders WHERE charge_id=$1', [
+        item.id,
+      ])
+    ).rows[0]
+  assert.equal((await saved()).customer_id, f.resource('customers').id)
+  f.settings.unreadable = 'payments'
+  await f.action(item.id, 'resume')
+  const original = f.resource()
+  assert.equal((await saved()).payment_id, original.id)
+  await assert.rejects(f.db.query("UPDATE receiver_orders SET payment_id='pay_other'"))
+  await assert.rejects(f.db.query('UPDATE patient_charges SET cents=1'))
+  f.settings.unreadable = ''
+  const rows = f.records(f.wallet)
+  rows.delete('payments/' + original.id)
+  rows.set('payments/pay_other', { ...original, id: 'pay_other', status: 'RECEIVED' })
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'review')
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  rows.set('payments/' + original.id, original)
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'open')
+  assert.deepEqual(f.settings.posts, ['webhooks', 'customers', 'payments'])
 })

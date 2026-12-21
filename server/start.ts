@@ -21,6 +21,14 @@ if (process.argv.includes('--bootstrap')) {
     host: process.env.HOST ?? '127.0.0.1',
     port: Number(process.env.PORT ?? 3000),
   })
+  const sync = app.hasDecorator('runReceiver')
+    ? app.getDecorator<() => Promise<void>>('runReceiver')
+    : null
+  const timer = sync
+    ? setInterval(() => {
+        void sync().catch(() => console.error('Conciliação B pendente.'))
+      }, 15000)
+    : undefined
   const stopMail = app.getDecorator<Mail>('mail').start()
   const platform = platformFromEnv()
   const stopBilling = platform ? startBilling(db, platform) : undefined
@@ -28,6 +36,7 @@ if (process.argv.includes('--bootstrap')) {
   const stop = google ? startCalendar(db, google, () => new Date()) : undefined
   console.log('Psique em', url)
   async function close() {
+    clearInterval(timer)
     stopMail()
     stopBilling?.()
     stop?.()

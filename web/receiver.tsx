@@ -13,10 +13,12 @@ type ReceiverState = {
   mode: 'sandbox' | 'production' | null
   version: number
   enabled: boolean
+  automation?: 'ready' | 'setup' | null
   suffix?: string
   checked?: string
 }
 const actions = {
+  webhook: 'Configurar webhook',
   connect: 'Conectar Asaas',
   rotate: 'Trocar chave',
   verify: 'Verificar conexão',
@@ -73,6 +75,11 @@ function Edit({
               documento é usado para verificar o titular.
             </small>
           </>
+        ) : action === 'webhook' ? (
+          <p>
+            Receber atualizações de cobranças nesta conta? O Psique verificará o webhook reservado
+            ao consultório. Em caso de falha, volte aqui para conciliar a configuração.
+          </p>
         ) : action === 'revoke' ? (
           <p>
             O Psique apagará a credencial local e manterá o histórico. Revogue a chave também no
@@ -107,11 +114,13 @@ export function Receiver({ simulation }: { simulation: boolean }) {
   }
   function done() {
     notify(
-      action === 'revoke'
-        ? 'Acesso local removido. Revogue a chave no Asaas.'
-        : action === 'rotate'
-          ? 'Chave substituída. Revogue a chave anterior no Asaas.'
-          : 'Conta verificada no Asaas.',
+      action === 'webhook'
+        ? 'Webhook verificado.'
+        : action === 'revoke'
+          ? 'Acesso local removido. Revogue a chave no Asaas.'
+          : action === 'rotate'
+            ? 'Chave substituída. Revogue a chave anterior no Asaas.'
+            : 'Conta verificada no Asaas.',
     )
     close()
   }
@@ -162,13 +171,16 @@ export function Receiver({ simulation }: { simulation: boolean }) {
           <p>Cobranças de pacientes em simulação local.</p>
         ) : stored ? (
           <p>
-            Esta conta é exclusiva dos recebimentos do consultório. A emissão automática ainda não
-            está disponível.
+            {data.automation === 'ready'
+              ? 'Webhook verificado. Emita faturas em Cobranças.'
+              : data.automation === 'setup'
+                ? 'Configure o webhook para emitir faturas e acompanhar os recebimentos.'
+                : 'Emissão indisponível. Confira a configuração do servidor e a conexão.'}
           </p>
         ) : (
           <p>
             Use sua própria conta Asaas. Se precisar, crie a conta diretamente no site do Asaas e
-            gere uma chave de API. A emissão automática ainda não está disponível.
+            gere uma chave de API para clientes, cobranças e webhooks.
           </p>
         )}
         <div className="actions">
@@ -179,6 +191,7 @@ export function Receiver({ simulation }: { simulation: boolean }) {
           {data.enabled &&
             (stored ? (
               <>
+                {data.automation === 'setup' && button('webhook')}
                 {button('rotate')}
                 {button('verify', true)}
               </>

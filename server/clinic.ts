@@ -36,6 +36,7 @@ export async function clinicRoutes(
   clock: () => Date,
   zone: string,
   simulation: boolean,
+  receiverMode: 'sandbox' | 'production' | null,
 ) {
   await appointmentRoutes(app, db, authorize, clock, zone)
   app.get('/api/summary', async (req, reply) => {
@@ -45,7 +46,9 @@ export async function clinicRoutes(
       ? `(SELECT count(*)::int FROM patients WHERE psychologist_id=$1 AND professional_id=$2) AS patients,
              (SELECT count(*)::int FROM patient_charges c JOIN appointments ap
                ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id
-               WHERE c.source=$3 AND c.psychologist_id=$1 AND c.state IN ('open','late') AND ap.status<>'cancelled') AS outstanding,
+               WHERE (c.source=$3 OR ($3='manual' AND c.source='asaas' AND EXISTS(
+ SELECT FROM receiver_orders o JOIN receiver_accounts r USING(organization_id,environment,wallet)
+ WHERE o.organization_id=c.psychologist_id AND o.charge_id=c.id AND o.environment=$4 AND r.state='connected'))) AND c.psychologist_id=$1 AND c.state IN ('open','late') AND ap.status<>'cancelled') AS outstanding,
              (SELECT count(*)::int FROM leads WHERE psychologist_id=$1 AND merged_into IS NULL) AS contacts,`
       : ''
     return (
@@ -55,7 +58,7 @@ export async function clinicRoutes(
         [
           scope.org,
           scope.professional,
-          ...(scope.owner ? [simulation ? 'simulation' : 'manual'] : []),
+          ...(scope.owner ? [simulation ? 'simulation' : 'manual', receiverMode] : []),
         ],
       )
     ).rows[0]

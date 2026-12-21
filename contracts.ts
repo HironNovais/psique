@@ -431,20 +431,42 @@ export const manualCharge = chargeOrder.extend({
 export type ChargeMethod = z.infer<typeof chargeOrder>['method']
 export type Charge = {
   id: string
-  source: 'manual' | 'simulation'
+  source: 'manual' | 'simulation' | 'asaas'
+  environment?: 'sandbox' | 'production'
   method: z.infer<typeof manualCharge>['method']
   cents: number
   due: string
   session: string
   mode: string
-  state: 'open' | 'late' | 'paid' | 'cancelled' | 'confirming'
+  state:
+    | 'open'
+    | 'late'
+    | 'paid'
+    | 'cancelled'
+    | 'confirming'
+    | 'review'
+    | 'stopping'
+    | 'refunded'
+    | 'dispute'
+    | 'confirmed'
 }
 export type ClinicCharge = Charge & {
+  resume?: boolean
+  activated?: boolean
+  connected?: boolean
   name: string
   sent: number
   history: { state: 'open' | 'paid'; author: string; at: string }[]
 }
+export const hostedOrder = chargeOrder.extend({
+  payer: z.string().trim().min(2, 'Informe o nome do pagador.').max(100, 'Use até 100 caracteres.'),
+  document: taxId,
+  version: z.int().positive(),
+  environment: z.enum(['sandbox', 'production']),
+  consent: z.literal('issue'),
+})
 export type ChargeList = {
+  receiver?: { version: number; environment: 'sandbox' | 'production' }
   simulation: boolean
   today: string
   items: ClinicCharge[]

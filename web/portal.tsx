@@ -200,7 +200,7 @@ function Overview({
               </>
             ) : (
               <>
-                {due.length} em aberto · <a href="/portal/financeiro">Ver extrato manual</a>
+                {due.length} em aberto · <a href="/portal/financeiro">Ver extrato</a>
               </>
             )}
           </small>

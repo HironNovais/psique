@@ -4,7 +4,7 @@ import { z } from 'zod'
 export const customerId = z.string().regex(/^cus_[\w-]{1,120}$/)
 export const subscriptionId = z.string().regex(/^sub_[\w-]{1,120}$/)
 export const paymentId = z.string().regex(/^pay_[\w-]{1,120}$/)
-const money = z
+export const money = z
   .number()
   .positive()
   .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 0.000001)

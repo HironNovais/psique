@@ -56,7 +56,7 @@ export function Overview({
       icon: Wallet,
       value: due && total(due),
       hint: due
-        ? due.length + (charges.data?.simulation ? ' em aberto · Simulação' : ' em aberto · Manual')
+        ? due.length + (charges.data?.simulation ? ' em aberto · Simulação' : ' em aberto')
         : charges.data
           ? 'Indisponível'
           : '—',
@@ -128,7 +128,7 @@ export function Overview({
             </div>
           ))}
           <a className="compact" href="/painel/cobrancas">
-            {charges.data?.simulation ? 'Ver cobranças simuladas' : 'Ver lançamentos manuais'}{' '}
+            {charges.data?.simulation ? 'Ver cobranças simuladas' : 'Ver lançamentos'}{' '}
             <ArrowRight size={14} />
           </a>
         </section>

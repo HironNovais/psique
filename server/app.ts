@@ -1,3 +1,5 @@
+import { receivingRoutes } from './receiver-orders.ts'
+import { receiverHook } from './receiver-hooks.ts'
 import { receiverRoutes, receiverFromEnv, type ReceiverConfig } from './receiver.ts'
 import { notificationRoutes } from './notifications.ts'
 import { appearance, preferenceRoutes } from './preferences.ts'
@@ -55,7 +57,15 @@ export async function createApp(
     platform?.mode !== 'production' &&
     (!process.env.ASAAS_PLATFORM_ENV || process.env.ASAAS_PLATFORM_ENV === 'sandbox')
   const delivery = setup ?? (await localSetup(resolve('private/outbox')))
-  const mail = createMail(db, delivery, clock, zone, simulation, platform?.mode ?? null)
+  const receiving =
+    !simulation &&
+    receiver &&
+    platform &&
+    platform.mode === receiver.mode &&
+    platform.walletForSeparation
+      ? { config: receiver, platform }
+      : null
+  const mail = createMail(db, delivery, clock, zone, simulation, platform?.mode ?? null, receiving)
   const app = Fastify({ bodyLimit: 8192 })
   await app.register(cookie)
   await app.register(rateLimit, { global: false })
@@ -88,6 +98,7 @@ export async function createApp(
     if (
       request.routeOptions.url !== webhookPath &&
       request.routeOptions.url !== chargeHook &&
+      request.routeOptions.url !== receiverHook &&
       !['GET', 'HEAD'].includes(request.method) &&
       request.headers['x-psique'] !== '1'
     ) {
@@ -232,6 +243,13 @@ export async function createApp(
     platform,
     simulation,
   )
+  if (receiving)
+    receivingRoutes(
+      app,
+      { db, b: receiving, clock, zone },
+      async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
+      mail,
+    )
   chargeRoutes(
     app,
     db,
@@ -258,7 +276,7 @@ export async function createApp(
   const care = careAccess(app, db, (req, reply) => authorize(req, reply, 'profile'), clock, zone)
   await googleRoutes(app, db, care, google, clock)
   await portalRoutes(app, db, mail, clock, zone, care)
-  await clinicRoutes(app, db, care, clock, zone, simulation)
+  await clinicRoutes(app, db, care, clock, zone, simulation, mail.receiverMode)
   app.get('/api/me', async (req, reply) => {
     const user = await authorize(req, reply, 'profile')
     if (!user) return

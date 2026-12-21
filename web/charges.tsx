@@ -10,6 +10,11 @@ const session = (value: string) => day(value) + ' · ' + value.slice(11)
 export const unpaid = (item: Charge) => item.state === 'open' || item.state === 'late'
 export const total = (items: Charge[]) => money(items.reduce((sum, c) => sum + c.cents, 0))
 const states = {
+  confirmed: 'Confirmado',
+  review: 'Em revisão',
+  stopping: 'Retirada pendente',
+  refunded: 'Estornado',
+  dispute: 'Em análise',
   paid: 'Recebido',
   open: 'Pendente',
   late: 'Vencido',
@@ -31,31 +36,49 @@ function Status({ state, portal = false }: { state: Charge['state']; portal?: bo
   )
 }
 
-type Result = { pending?: boolean; paid?: boolean; manual?: boolean }
+type Result = {
+  hosted?: boolean
+  queued?: boolean
+  pending?: boolean
+  paid?: boolean
+  manual?: boolean
+}
 function NewCharge({
+  hosted,
   data,
   close,
   saved,
 }: {
+  hosted: boolean
   data: ChargeList
   close: () => void
   saved: (res: Result) => void
 }) {
   const [selected, select] = useState(data.choices[0]?.appointment_id)
   const item = data.choices.find((c) => c.appointment_id === selected)
-  const manual = !data.simulation
-  const form = useForm<Result>(manual ? 'charges/manual' : 'charges', saved, 'POST', {
-    appointment_id: selected,
-    patient_id: item?.patient_id,
-    revision: item?.revision,
-  })
+  const manual = !data.simulation && !hosted
+  const form = useForm<Result>(
+    hosted ? 'receiver/charges' : manual ? 'charges/manual' : 'charges',
+    saved,
+    'POST',
+    {
+      ...(hosted ? data.receiver : {}),
+      appointment_id: selected,
+      patient_id: item?.patient_id,
+      revision: item?.revision,
+    },
+  )
   return (
     <Modal
-      title={manual ? 'Lançamento manual' : 'Nova cobrança'}
+      title={hosted ? 'Fatura Asaas' : manual ? 'Lançamento manual' : 'Nova cobrança'}
       subtitle={
-        manual
-          ? 'Registre um valor a receber ou já recebido fora do Psique. O paciente verá o lançamento no extrato.'
-          : 'Simulação local · Sem envio externo ou movimentação de dinheiro.'
+        hosted
+          ? data.receiver?.environment === 'sandbox'
+            ? 'Sandbox · Sem pagamento real.'
+            : 'Produção · O valor será cobrado na conta do consultório.'
+          : manual
+            ? 'Registre um valor a receber ou já recebido fora do Psique. O paciente verá o lançamento no extrato.'
+            : 'Simulação local · Sem envio externo ou movimentação de dinheiro.'
       }
       close={close}
       pending={form.pending}
@@ -118,7 +141,23 @@ function NewCharge({
               </>
             ),
           })}
-          {manual ? (
+          {hosted ? (
+            <>
+              <div className="pair">
+                {form.field('payer', 'Nome do pagador', { autoComplete: 'off' })}
+                {form.field('document', 'CPF ou CNPJ do pagador', { autoComplete: 'off' })}
+              </div>
+              <small>
+                O pagador pode ser outra pessoa. Confira se pode compartilhar esses dados com o
+                Asaas e a fatura com o paciente. Cartão somente no Asaas.
+              </small>
+              <label className="invoiceConsent">
+                <input type="checkbox" name="consent" value="issue" />
+                Confiro o pagador, a consulta e o valor e autorizo a emissão.
+              </label>
+              {form.errors.consent && <span className="error">Confirme para emitir a fatura.</span>}
+            </>
+          ) : manual ? (
             <>
               {form.field('state', 'Situação', {
                 choices: (
@@ -142,7 +181,13 @@ function NewCharge({
               Cancelar
             </button>
             <button className="primary" disabled={!item || form.pending}>
-              {form.pending ? 'Salvando…' : manual ? 'Salvar lançamento' : 'Gerar cobrança'}
+              {form.pending
+                ? 'Salvando…'
+                : hosted
+                  ? 'Emitir fatura'
+                  : manual
+                    ? 'Salvar lançamento'
+                    : 'Gerar cobrança'}
             </button>
           </div>
         </form>
@@ -218,7 +263,7 @@ export function Charges({
   const { data, error } = feed
   const [filter, setFilter] = useState<Charge['state']>()
   const [detail, show] = useState<ClinicCharge>()
-  const [creating, create] = useState(false)
+  const [creating, create] = useState<false | 'hosted' | 'default'>(false)
   const [pending, setPending] = useState('')
   const [failure, fail] = useState('')
   const [notice, notify] = useState('')
@@ -228,26 +273,39 @@ export function Charges({
     if (creating) setFilter(undefined)
     fail('')
     notify(
-      result.manual
-        ? result.paid
-          ? 'Recebimento manual registrado.'
-          : 'Lançamento manual registrado.'
-        : result.pending
-          ? 'Aguardando confirmação. Use Conciliar para consultar a reserva sem gerar outra cobrança.'
-          : result.paid
-            ? 'Pagamento simulado confirmado.'
-            : 'Link do extrato registrado para entrega na caixa local privada.',
+      result.hosted
+        ? result.pending
+          ? 'Confirmação pendente. Confira a conta e retome a reserva.'
+          : result.queued
+            ? 'Fatura verificada. Aviso do extrato registrado na fila local.'
+            : 'Situação consultada no Asaas.'
+        : result.manual
+          ? result.paid
+            ? 'Recebimento manual registrado.'
+            : 'Lançamento manual registrado.'
+          : result.pending
+            ? 'Aguardando confirmação. Use Conciliar para consultar a reserva sem gerar outra cobrança.'
+            : result.paid
+              ? 'Pagamento simulado confirmado.'
+              : 'Link do extrato registrado para entrega na caixa local privada.',
     )
     refresh()
   }
-  async function act(item: ClinicCharge) {
+  async function act(item: ClinicCharge, reconcile = false) {
     if (pending) return
     setPending(item.id)
     notify('')
     try {
       saved(
         await api<Result>(
-          'charges/' + item.id + (item.state === 'confirming' ? '/reconcile' : '/resend'),
+          (item.source === 'asaas' ? 'receiver/' : '') +
+            'charges/' +
+            item.id +
+            (item.resume
+              ? '/resume'
+              : reconcile || item.state === 'confirming'
+                ? '/reconcile'
+                : '/resend'),
           {},
         ),
       )
@@ -271,7 +329,10 @@ export function Charges({
           <p>
             {data.simulation
               ? 'Simulação local · Cobranças de consultas sem pagamentos reais.'
-              : 'Registros manuais · Sem emissão pelo Asaas.'}
+              : data.receiver
+                ? 'Registros manuais e Asaas · ' +
+                  (data.receiver.environment === 'sandbox' ? 'Sandbox' : 'Produção')
+                : 'Registros manuais · Emissão Asaas indisponível.'}
           </p>
         </div>
         <div className="agendaTabs" role="group" aria-label="Filtrar cobranças">
@@ -281,7 +342,16 @@ export function Charges({
             </button>
           ))}
         </div>
-        <button className="primary" onClick={() => create(true)}>
+        {data.receiver && (
+          <button className="primary" onClick={() => create('hosted')}>
+            <Plus />
+            Fatura Asaas
+          </button>
+        )}
+        <button
+          className={data.receiver ? 'secondary' : 'primary'}
+          onClick={() => create('default')}
+        >
           <Plus />
           {data.simulation ? 'Nova cobrança' : 'Novo lançamento'}
         </button>
@@ -294,7 +364,7 @@ export function Charges({
       )}
       <section
         className="indicators billTotals chargeTotals"
-        aria-label={data.simulation ? 'Totais simulados' : 'Totais manuais'}
+        aria-label={data.simulation ? 'Totais simulados' : 'Totais do consultório'}
       >
         {filters.map((f) => (
           <div
@@ -328,6 +398,13 @@ export function Charges({
                     Sessão · {day(c.session)}
                     <small>
                       {c.session.slice(11)} · {c.method}
+                      {c.source === 'asaas'
+                        ? c.environment === 'sandbox'
+                          ? ' · Sandbox'
+                          : ' · Asaas'
+                        : c.source === 'manual'
+                          ? ' · Manual'
+                          : ''}
                     </small>
                   </td>
                   <td data-label="Vencimento">{day(c.due)}</td>
@@ -338,7 +415,37 @@ export function Charges({
                     <Status state={c.state} />
                   </td>
                   <td>
-                    {c.source === 'manual' ? (
+                    {c.source === 'asaas' ? (
+                      !c.connected ? (
+                        <small>Confira Integrações</small>
+                      ) : (
+                        <div className="invoiceActions">
+                          {!c.activated && c.state === 'open' && (
+                            <small>Ative o portal para enviar</small>
+                          )}
+                          {c.activated && c.state === 'open' && (
+                            <button
+                              className="secondary"
+                              disabled={!!pending}
+                              onClick={() => act(c)}
+                            >
+                              Reenviar link
+                            </button>
+                          )}
+                          <button
+                            className="secondary"
+                            disabled={!!pending}
+                            onClick={() => act(c, true)}
+                          >
+                            {pending === c.id
+                              ? 'Aguarde…'
+                              : c.resume
+                                ? 'Retomar emissão'
+                                : 'Conciliar'}
+                          </button>
+                        </div>
+                      )
+                    ) : c.source === 'manual' ? (
                       <button className="secondary" onClick={() => show(c)}>
                         {unpaid(c) ? 'Dar baixa' : 'Histórico'}
                       </button>
@@ -363,7 +470,14 @@ export function Charges({
         )}
       </section>
       {detail && <ManualHistory item={detail} close={() => show(undefined)} saved={saved} />}
-      {creating && <NewCharge data={data} saved={saved} close={() => create(false)} />}
+      {creating && (
+        <NewCharge
+          hosted={creating === 'hosted'}
+          data={data}
+          saved={saved}
+          close={() => create(false)}
+        />
+      )}
     </>
   )
 }
@@ -435,7 +549,9 @@ export function Statement({
         <p>
           {simulation
             ? 'Extrato e segunda via · Simulação local, sem pagamentos reais.'
-            : 'Extrato manual · Combine o pagamento diretamente com o consultório.'}
+            : charges.some((c) => c.source === 'asaas')
+              ? 'Faturas no Asaas e registros manuais do consultório.'
+              : 'Extrato manual · Combine o pagamento diretamente com o consultório.'}
         </p>
       </div>
       <section className="card billTable statement">
@@ -460,6 +576,11 @@ export function Statement({
                       <b>Sessão · {day(c.session)}</b>
                       <small>
                         {c.session.slice(11)} · {c.mode} · {c.method}
+                        {c.source === 'asaas'
+                          ? c.environment === 'sandbox'
+                            ? ' · Sandbox'
+                            : ' · Asaas'
+                          : ''}
                       </small>
                     </td>
                     <td data-label="Vencimento">{day(c.due)}</td>
@@ -472,6 +593,22 @@ export function Statement({
                     <td>
                       {c.source === 'manual' ? (
                         <small>Registro manual</small>
+                      ) : c.source === 'asaas' ? (
+                        c.state === 'open' ? (
+                          <a
+                            className="button primary"
+                            href={'/api/portal/invoices/' + c.id}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <Icon />
+                            2ª via {c.method}
+                          </a>
+                        ) : (
+                          <small>
+                            {c.state === 'late' ? 'Fale com o consultório' : 'Sem ações'}
+                          </small>
+                        )
                       ) : unpaid(c) ? (
                         <button className="primary" onClick={() => select(c.id)}>
                           <Icon />
