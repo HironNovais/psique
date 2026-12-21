@@ -802,14 +802,14 @@ END $$;
 -- A saída da equipe nunca transfere a autorização. Preservar o identificador
 -- estável e o histórico para uma reconexão explícita da mesma pessoa.
 CREATE OR REPLACE FUNCTION detach_professional() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE actor uuid;
+DECLARE actor uuid; tenant uuid;
 BEGIN
- IF TG_TABLE_NAME='memberships' THEN actor:=OLD.account_id; ELSE actor:=OLD.id; END IF;
- DELETE FROM google_oauth WHERE professional_id=actor;
- DELETE FROM google_connections WHERE professional_id=actor;
+ IF TG_TABLE_NAME='memberships' THEN actor:=OLD.account_id; tenant:=OLD.organization_id; ELSE actor:=OLD.id; END IF;
+ DELETE FROM google_oauth WHERE professional_id=actor AND (tenant IS NULL OR psychologist_id=tenant);
+ DELETE FROM google_connections WHERE professional_id=actor AND (tenant IS NULL OR psychologist_id=tenant);
  -- Preservar o histórico e exigir nova autorização pessoal para limpar eventos.
  UPDATE calendar_events SET state='remove',meet_url=NULL,next_try=now(),attempts=0
- WHERE professional_id=actor AND state NOT IN ('remove','remove_failed')
+ WHERE professional_id=actor AND (tenant IS NULL OR psychologist_id=tenant) AND state NOT IN ('remove','remove_failed')
  AND EXISTS(SELECT FROM appointments ap WHERE ap.psychologist_id=calendar_events.psychologist_id
    AND ap.id=calendar_events.appointment_id AND ap.status='scheduled'
    AND (ap.manual_meet_url IS NULL OR ap.manual_meet_url IS DISTINCT FROM calendar_events.meet_url));
@@ -820,3 +820,55 @@ CREATE OR REPLACE TRIGGER detach_member AFTER UPDATE OF active,role ON membershi
  EXECUTE FUNCTION detach_professional();
 CREATE OR REPLACE TRIGGER detach_account AFTER UPDATE OF active ON accounts
  FOR EACH ROW WHEN (OLD.active AND NOT NEW.active) EXECUTE FUNCTION detach_professional();
+
+-- Regras locais por profissional. Manter os campos antigos para atualizações
+-- compatíveis enquanto o perfil ainda usa o intervalo comum.
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS calendar_zone text;
+ALTER TABLE availability
+ ALTER COLUMN days DROP NOT NULL, ALTER COLUMN starts_at DROP NOT NULL, ALTER COLUMN ends_at DROP NOT NULL,
+ ADD COLUMN IF NOT EXISTS weekly jsonb,
+ ADD COLUMN IF NOT EXISTS exceptions jsonb NOT NULL DEFAULT '[]',
+ ADD COLUMN IF NOT EXISTS gap integer NOT NULL DEFAULT 0 CHECK(gap BETWEEN 0 AND 1440),
+ ADD COLUMN IF NOT EXISTS rules_version integer NOT NULL DEFAULT 1;
+UPDATE availability a SET weekly=(
+ SELECT jsonb_object_agg(d::text,jsonb_build_array(jsonb_build_object(
+ 'start',to_char(a.starts_at,'HH24:MI'),'end',to_char(a.ends_at,'HH24:MI'))))
+ FROM unnest(a.days) d) WHERE weekly IS NULL AND days IS NOT NULL;
+
+-- Há lacuna se a hora civil não volta ao valor original. Em uma dobra,
+-- dois deslocamentos distintos antes/depois da transição produzem a mesma
+-- hora. Testar os deslocamentos reais também cobre mudanças de meia hora.
+CREATE OR REPLACE FUNCTION unique_local(wall timestamp, zone_name text)
+RETURNS boolean LANGUAGE sql STABLE STRICT AS $$
+ WITH offsets AS (
+   SELECT DISTINCT (sample AT TIME ZONE zone_name)-(sample AT TIME ZONE 'UTC') AS delta
+   FROM (VALUES ((wall AT TIME ZONE zone_name)-interval '36 hours'),
+                (wall AT TIME ZONE zone_name),
+                ((wall AT TIME ZONE zone_name)+interval '36 hours')) AS times(sample)
+ )
+ SELECT count(*)=1 FROM offsets WHERE ((wall-delta) AT TIME ZONE 'UTC') AT TIME ZONE zone_name=wall
+$$;
+
+CREATE OR REPLACE FUNCTION slot_issue(a availability, wall timestamp, minutes integer, zone_name text)
+RETURNS text LANGUAGE plpgsql STABLE AS $$
+DECLARE
+ windows jsonb;
+ finish timestamp:=wall+make_interval(mins=>minutes);
+ until_time timestamp:=finish+make_interval(mins=>a.gap);
+ instant timestamptz:=wall AT TIME ZONE zone_name;
+BEGIN
+ IF a.weekly IS NULL THEN RETURN 'Configure a disponibilidade antes de agendar.'; END IF;
+ IF wall::date<>until_time::date THEN RETURN 'A sessão e o intervalo devem terminar no mesmo dia.'; END IF;
+ SELECT x->'windows' INTO windows FROM jsonb_array_elements(a.exceptions) x
+ WHERE wall::date BETWEEN (x->>'from')::date AND (x->>'to')::date;
+ windows:=coalesce(windows,a.weekly->(extract(isodow FROM wall)::int::text),'[]');
+ IF jsonb_array_length(windows)=0 THEN RETURN 'Não há atendimento neste dia.'; END IF;
+ IF NOT EXISTS(SELECT FROM jsonb_array_elements(windows) w WHERE wall::time >= (w->>'start')::time
+    AND until_time::time <= (w->>'end')::time)
+ THEN RETURN 'A sessão e o intervalo precisam caber no mesmo período disponível.'; END IF;
+ IF NOT unique_local(wall,zone_name) OR NOT unique_local(finish,zone_name)
+    OR (a.gap>0 AND NOT unique_local(until_time,zone_name))
+    OR (instant+make_interval(mins=>minutes+a.gap)) AT TIME ZONE zone_name<>until_time
+ THEN RETURN 'Horário inexistente, ambíguo ou com mudança de fuso durante a sessão ou o intervalo.'; END IF;
+ RETURN NULL;
+END $$;

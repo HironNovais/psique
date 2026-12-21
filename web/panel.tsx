@@ -37,7 +37,8 @@ import { Billing } from './billing.tsx'
 import { SignupReviews, TrialNotice, trialText } from './signup.tsx'
 import { Team } from './team.tsx'
 import { Integrations, MeetingDialog } from './google.tsx'
-import { Overview, PatientDialog, Patients, Settings } from './clinic.tsx'
+import { Settings } from './settings.tsx'
+import { Overview, PatientDialog, Patients } from './clinic.tsx'
 import { Agenda, BookingDialog, type ScheduleAction, type Filter } from './agenda.tsx'
 import type { Patient, Summary, CalendarData, ChargeList } from '../contracts.ts'
 
@@ -53,6 +54,7 @@ const navigation = [
   { title: 'Integrações', path: '/painel/integracoes', icon: Plug },
 ]
 type Directory = {
+  zone: string
   choices: { id: string; name: string; active: boolean; self: boolean }[]
   restricted: boolean
 }
@@ -925,9 +927,13 @@ export function Panel() {
                   <p className="notice">Agenda inativa.</p>
                 ) : (
                   <Settings
+                    key={summary.data.availability?.rules_version ?? 0}
+                    zone={directory.data!.zone}
                     limited={staff}
                     data={summary.data.availability}
-                    saved={(availability) => {
+                    saved={(availability, zone) => {
+                      directory.setData((d) => d && { ...d, zone })
+                      refresh((n) => n + 1)
                       summary.setData((s) => s && { ...s, availability })
                       setNotice('Disponibilidade salva.')
                     }}

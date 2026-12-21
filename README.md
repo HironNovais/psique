@@ -145,7 +145,18 @@ Envie outro contato só com `+55 (11) 98765-4321`. Depois combine esse número c
 
 ### Conferir o consultório
 
-Em **Visão Geral**, abra **Disponibilidade** e escolha os dias, um intervalo de atendimento comum a esses dias, a duração em minutos e o valor em reais. Em **Pacientes**, use **Novo paciente**. Confira o valor sugerido, salve e busque por nome ou e-mail. Na tabela, use as ações de editar e excluir. No celular, deslize a tabela para ver as últimas colunas. O cadastro interno não envia convites nem gera uma conta de portal.
+Em **Disponibilidade**, defina os dias e horários do profissional, a duração em minutos e, como titular, o valor em reais. Em **Pacientes**, use **Novo paciente**. Confira o valor sugerido, salve e busque por nome ou e-mail. Na tabela, use as ações de editar e excluir. No celular, deslize a tabela para ver as últimas colunas. O cadastro interno não envia convites nem gera uma conta de portal.
+
+### Conferir horários, séries e revisão
+
+1. Em **Disponibilidade**, escolha o responsável. Cada profissional edita seus horários. O titular também define o valor padrão de cada perfil e o fuso IANA do consultório inteiro. Gestão e secretaria podem coordenar reservas dentro dos horários publicados. Para testar, configure segunda das 09:00 às 12:00 e das 14:00 às 18:00, duração de 50 minutos e intervalo de 10. Use **Adicionar período** para separar turnos. Dias sem períodos ficam fechados.
+2. Em **Exceções por data**, feche uma segunda futura. Informe a mesma data nos dois campos ou um intervalo inclusivo para férias. Use **Abrir horário especial** para substituir os horários daquele dia ou faixa. São até 120 exceções sem sobreposição e até 12 períodos por dia. Cada período deve comportar a duração padrão e o intervalo.
+3. Em **Novo Agendamento**, reserve às 11:00 na segunda anterior ao fechamento. Ajuste a duração se necessário. Para repetir, escolha semanal ou quinzenal e de 2 a 52 sessões, contando a primeira. Confira as datas recusadas e a ausência de reserva parcial. Ajuste a série e confirme. Cada ocorrência pode ser reagendada ou cancelada individualmente. Reagendar preserva a duração original salvo edição explícita. A restrição de novas consultas bloqueia também séries.
+4. Altere um turno para excluir uma sessão já marcada. Em **Agenda → Revisar**, confira o motivo e decida se deve reagendar, cancelar ou manter a reserva como está. O aviso permanece enquanto existir conflito em consulta agendada ainda não encerrada. O titular deve revisar a agenda de cada profissional após uma mudança de fuso.
+
+A sessão inteira e o intervalo posterior precisam caber em um único período do mesmo dia. O servidor recusa colisões, horas inexistentes ou ambíguas e sessões ou intervalos que cruzem a mudança de horário. A série mantém a hora civil mesmo quando o deslocamento UTC muda entre semanas. Se outro usuário alterar os horários ou o fuso enquanto o formulário estiver aberto, atualize a página e confira os dados antes de confirmar.
+
+Na atualização do esquema, horários antigos passam a um período por dia selecionado, sem intervalo adicional. O formato antigo da API só pode editar perfis que ainda usam o horário comum. Novas gravações enviam a versão das regras e o fuso exibido. O valor padrão sugere valores futuros. Alterá-lo preserva os valores registrados nos pacientes e nas cobranças.
 
 ### Conferir o portal e a agenda
 
@@ -155,7 +166,7 @@ Em **Visão Geral**, abra **Disponibilidade** e escolha os dias, um intervalo de
 4. Use **Google Meet** na agenda para conferir a validação de um link manual de teste no formato `https://meet.google.com/abc-defg-hij`. Reagende a consulta online e confira que o estado continua **Link manual**. A desconexão do Google e a expiração da autorização também preservam a sala manual. Adotar uma URL automática como manual mantém o evento de origem enquanto a sala estiver em uso. Após reagendar, consulte o horário no Psique, pois o evento de origem pode conservar o horário anterior. Cancelar, mudar para presencial e remover o link retiram o acesso. Não entre em uma sala real. Compare a disponibilidade do botão antes e dentro da janela. O teste automatizado verifica o redirecionamento local sem segui-lo.
 5. Com dois psicólogos, repita o cadastro com o mesmo e-mail de paciente e senhas diferentes. Confira a separação de contatos, agenda e extrato. Teste a recuperação pela opção **Esqueci minha senha** do perfil correto e verifique que a senha anterior deixa de funcionar.
 
-O fuso técnico é `CLINIC_TIMEZONE=America/Sao_Paulo` para toda a instalação. Defina um identificador IANA antes de agendar. Trocar o fuso muda a apresentação dos instantes já gravados.
+O fuso inicial segue `CLINIC_TIMEZONE` (padrão `America/Sao_Paulo`) até o titular escolher outro em **Disponibilidade**. A troca muda o horário exibido na agenda, no portal, nos dados de sessão do extrato e em novos lembretes. Os instantes das consultas, links manuais e valores registrados permanecem intactos. Vencimentos e regras financeiras continuam na referência da instalação, independente da edição do calendário.
 
 ### Recuperar a senha em ambiente local
 

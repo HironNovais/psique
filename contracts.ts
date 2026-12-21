@@ -134,7 +134,62 @@ export const workingHours = z
     message: 'O intervalo precisa comportar uma sessão.',
   })
 export const availability = workingHours.safeExtend({ fee })
-export type Availability = Omit<z.output<typeof availability>, 'fee'> & { fee_cents: number }
+const civilDate = z.iso
+  .date('Informe uma data válida.')
+  .refine((value) => !value.startsWith('0000-'), 'Informe uma data válida.')
+const count = z
+  .union([
+    z
+      .string()
+      .regex(/^(0|[1-9]\d{0,3})$/)
+      .transform(Number),
+    z.number().int(),
+  ])
+  .pipe(z.number().min(0).max(1440))
+const lengthMinutes = count.refine((n) => n > 0, 'Informe uma duração positiva.')
+const periods = z.array(z.strictObject({ start: clock, end: clock })).max(12)
+export type Period = z.infer<typeof periods>[number]
+const exception = z.strictObject({ from: civilDate, to: civilDate, windows: periods })
+export type Exception = z.infer<typeof exception>
+export const advancedHours = z
+  .strictObject({
+    weekly: z.record(z.string().regex(/^[1-7]$/), periods),
+    exceptions: z.array(exception).max(120),
+    duration: lengthMinutes,
+    gap: count,
+    rules_version: z.number().int().nonnegative(),
+    expected_zone: z.string().min(1).max(100),
+  })
+  .superRefine((data, ctx) => {
+    const issue = (field: string, message: string) =>
+      ctx.addIssue({ code: 'custom', path: [field], message })
+    function check(windows: Period[], field: string) {
+      let last = ''
+      for (const { start, end } of [...windows].sort((a, b) => a.start.localeCompare(b.start))) {
+        if (start < last) issue(field, 'Os períodos não podem se sobrepor.')
+        if (minutes(end) - minutes(start) < data.duration + data.gap)
+          issue(field, 'Cada período precisa comportar uma sessão e o intervalo.')
+        last = end
+      }
+    }
+    for (const windows of Object.values(data.weekly)) check(windows, 'weekly')
+    let last = ''
+    for (const item of [...data.exceptions].sort((a, b) => a.from.localeCompare(b.from))) {
+      if (item.from > item.to || item.from <= last)
+        issue('exceptions', 'Revise a ordem e a sobreposição das datas especiais.')
+      check(item.windows, 'exceptions')
+      last = item.to
+    }
+  })
+export const ownerHours = advancedHours.safeExtend({ fee, zone: z.string().min(1).max(100) })
+export type Availability = {
+  weekly: Record<string, Period[]>
+  exceptions: Exception[]
+  gap: number
+  duration: number
+  rules_version: number
+  fee_cents?: number | null
+}
 export type Summary = {
   patients: number
   outstanding: number
@@ -147,9 +202,20 @@ const slot = z.strictObject({
     .date('Informe uma data válida.')
     .refine((value) => !value.startsWith('0000-'), 'Informe uma data válida.'),
   time: clock,
+  duration: lengthMinutes.optional(),
+  expected_zone: z.string().max(100).optional(),
+  rules_version: z.number().int().nonnegative().optional(),
   mode: z.enum(['Online', 'Presencial'], 'Escolha a modalidade.'),
 })
-export const booking = slot.extend({ patient_id: z.uuid('Escolha um paciente.') })
+export const booking = slot.extend({
+  patient_id: z.uuid('Escolha um paciente.'),
+  repeat: z
+    .strictObject({
+      weeks: z.union([z.literal(1), z.literal(2)]),
+      count: z.number().int().min(2).max(52),
+    })
+    .optional(),
+})
 const revision = z.number().int().positive()
 export const rescheduling = slot.extend({ revision })
 export const transition = z.strictObject({ status: z.enum(['completed', 'cancelled']), revision })
@@ -169,6 +235,7 @@ export type Appointment = {
   request_note: string | null
   call_access: CallAccess
   conference: CalendarState
+  review?: string | null
   this_week: boolean
 }
 export type CalendarData = { today: string; zone: string; items: Appointment[] }
@@ -182,7 +249,7 @@ export const confirmLink = resetPassword
     path: ['confirmation'],
     message: 'As senhas precisam ser iguais.',
   })
-export const sessionRequest = slot.pick({ date: true, time: true }).extend({
+export const sessionRequest = slot.pick({ date: true, time: true, expected_zone: true }).extend({
   revision,
   note: z.string().trim().max(300, 'Use até 300 caracteres.').optional(),
 })

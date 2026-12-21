@@ -59,26 +59,73 @@ async function reserve(
     if (!patient.rowCount)
       throw new BookingError('Escolha um paciente do consultório.', 'patient_id', 400)
   }
-  // PostgreSQL interpreta a data civil no fuso do consultório e verifica o fim do intervalo também.
   const {
-    rows: [slot],
+    rows: [policy],
   } = await db.query(
-    `WITH local_slot AS (SELECT $2::date + $3::time AS wall),
-   instant AS (SELECT wall,wall AT TIME ZONE $4 AS start FROM local_slot)
-   SELECT start, start + duration*interval '1 minute' AS finish,
-     extract(isodow FROM wall)=ANY(days) AS open,
-     wall::time>=starts_at AND wall + duration*interval '1 minute' <= wall::date + ends_at AS fits,
-     (start AT TIME ZONE $4)=wall AND
-     ((start + duration*interval '1 minute') AT TIME ZONE $4)=wall + duration*interval '1 minute' AS valid
-   FROM availability CROSS JOIN instant WHERE psychologist_id=$1 AND professional_id=$5 FOR SHARE OF availability`,
-    [owner, input.date, input.time, zone, professional],
+    `SELECT a.*,coalesce(o.calendar_zone,$3) AS zone FROM availability a
+  JOIN organizations o ON o.id=a.psychologist_id WHERE a.psychologist_id=$1 AND a.professional_id=$2 FOR SHARE OF a`,
+    [owner, professional, zone],
   )
-  if (!slot) throw new BookingError('Configure a disponibilidade antes de agendar.')
-  if (slot.start <= clock())
-    throw new BookingError('Escolha uma data e horário futuros.', 'date', 400)
-  if (!slot.open) throw new BookingError('Não há atendimento neste dia.', 'date', 400)
-  if (!slot.valid || !slot.fits)
-    throw new BookingError('A sessão inteira precisa caber no horário disponível.', 'time', 400)
+  if (!policy) throw new BookingError('Configure a disponibilidade antes de agendar.')
+  if (
+    (input.expected_zone ?? zone) !== policy.zone ||
+    (input.rules_version !== undefined && input.rules_version !== policy.rules_version)
+  )
+    throw new BookingError(
+      'A disponibilidade ou o fuso mudou. Atualize a agenda antes de confirmar.',
+    )
+  const duration =
+    input.duration ?? (original ? (original.ends_at - original.starts_at) / 60000 : policy.duration)
+  const repeat = 'repeat' in input ? input.repeat : undefined
+  const patient = 'patient_id' in input ? input.patient_id : original.patient_id
+  // A série avança por datas civis. A linearização é o bloqueio do consultório.
+  // Conferir todas as ocorrências antes da primeira escrita, incluindo a pausa.
+  const { rows: slots } = await db.query(
+    `WITH dates AS (
+    SELECT ($3::date + n*$4::int*7)+$5::time AS wall FROM generate_series(0,$6::int-1) n
+  ), instants AS (
+    SELECT wall,wall AT TIME ZONE $7 AS start FROM dates
+  )
+  SELECT wall::date::text AS date,start,start+make_interval(mins=>$8) AS finish,
+   slot_issue(a,wall,$8,$7) AS issue,
+   EXISTS(SELECT FROM appointments ap WHERE ap.psychologist_id=$1 AND ap.status<>'cancelled'
+   AND ap.id IS DISTINCT FROM $9 AND (ap.professional_id=$2 OR ap.patient_id=$10)
+   AND ap.starts_at < start+make_interval(mins=>$8+a.gap)
+   AND ap.ends_at > start-make_interval(mins=>a.gap)) AS conflict
+  FROM instants CROSS JOIN availability a WHERE a.psychologist_id=$1 AND a.professional_id=$2 ORDER BY wall`,
+    [
+      owner,
+      professional,
+      input.date,
+      repeat?.weeks ?? 1,
+      input.time,
+      repeat?.count ?? 1,
+      policy.zone,
+      duration,
+      id,
+      patient,
+    ],
+  )
+  const now = clock()
+  const issues: string[] = []
+  for (const slot of slots) {
+    const message =
+      slot.date.length !== 10
+        ? 'Data fora do limite.'
+        : slot.start <= now
+          ? 'Escolha uma data e horário futuros.'
+          : (slot.issue ?? (slot.conflict ? 'O horário coincide com outra consulta.' : null))
+    if (!message) continue
+    if (!repeat)
+      throw new BookingError(
+        message,
+        slot.issue?.includes('dia') ? 'date' : 'time',
+        slot.conflict && !slot.issue ? 409 : 400,
+      )
+    issues.push(slot.date.split('-').reverse().join('/') + ' · ' + message)
+  }
+  if (issues.length) throw new BookingError('Nenhuma sessão foi reservada. ' + issues.join(' '))
+  const slot = slots[0]
   if (
     original?.request_status === 'pending' &&
     original.starts_at.getTime() === slot.start.getTime()
@@ -94,27 +141,19 @@ async function reserve(
     original.mode === input.mode
   )
     return { id, revision: original.revision, status: original.status, unchanged: true }
-  const conflict = await db.query(
-    `SELECT 1 FROM appointments WHERE psychologist_id=$1 AND status<>'cancelled'
-   AND starts_at < $3 AND ends_at > $2 AND id IS DISTINCT FROM $4 AND (professional_id=$5 OR patient_id=$6) LIMIT 1`,
-    [
-      owner,
-      slot.start,
-      slot.finish,
-      id,
-      professional,
-      'patient_id' in input ? input.patient_id : original.patient_id,
-    ],
-  )
-  if (conflict.rowCount) throw new BookingError('O horário coincide com outra consulta.', 'time')
-  if ('patient_id' in input) {
-    return (
-      await db.query(
-        `INSERT INTO appointments (psychologist_id,patient_id,starts_at,ends_at,mode,professional_id)
-     VALUES ($1,$2,$3,$4,$5,$6) RETURNING id,revision,status`,
-        [owner, input.patient_id, slot.start, slot.finish, input.mode, professional],
+  if (!id) {
+    const created = []
+    for (const occurrence of slots) {
+      const {
+        rows: [item],
+      } = await db.query(
+        `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,professional_id)
+      VALUES ($1,$2,$3,$4,$5,$6) RETURNING id,revision,status`,
+        [owner, patient, occurrence.start, occurrence.finish, input.mode, professional],
       )
-    ).rows[0]
+      created.push(item)
+    }
+    return repeat ? { ...created[0], occurrences: created } : created[0]
   }
   return (
     await db.query(
@@ -175,9 +214,20 @@ export async function appointmentRoutes(
       if (!scope) return
       const owner = scope.org
       const now = clock()
+      const localZone = (
+        await db.query('SELECT coalesce(calendar_zone,$2) AS zone FROM organizations WHERE id=$1', [
+          owner,
+          zone,
+        ])
+      ).rows[0].zone
       const { rows } = await db.query<Appointment>(
         `WITH agenda AS (
-      SELECT ap.id,p.name AS patient,ap.mode,ap.status,ap.revision,ap.request_status,${scope.coordinator ? '' : 'ap.request_note,'}
+      SELECT CASE WHEN ap.status='scheduled' AND ap.ends_at>$3 THEN coalesce(
+        slot_issue(av,ap.starts_at AT TIME ZONE $2,(extract(epoch FROM ap.ends_at-ap.starts_at)/60)::int,$2),
+        CASE WHEN av.gap>0 AND EXISTS(SELECT FROM appointments other WHERE other.psychologist_id=ap.psychologist_id AND other.professional_id=ap.professional_id
+          AND other.id<>ap.id AND other.status<>'cancelled' AND other.starts_at<ap.ends_at+make_interval(mins=>av.gap)
+          AND other.ends_at>ap.starts_at-make_interval(mins=>av.gap)) THEN 'Intervalo insuficiente entre consultas.' END) END AS review,
+       ap.id,p.name AS patient,ap.mode,ap.status,ap.revision,ap.request_status,${scope.coordinator ? '' : 'ap.request_note,'}
        CASE WHEN $8::boolean THEN ${callAccess} ELSE 'unavailable' END AS call_access,
        CASE WHEN NOT $8::boolean THEN 'none' WHEN ap.manual_meet_url IS NOT NULL THEN 'manual'
         WHEN e.state='ready' THEN 'ready'
@@ -191,13 +241,18 @@ export async function appointmentRoutes(
        ap.ends_at<=$3::timestamptz AS ended,
        date_trunc('week',ap.starts_at AT TIME ZONE $2)=date_trunc('week',$3::timestamptz AT TIME ZONE $2) AS this_week
       FROM appointments ap JOIN patients p ON p.psychologist_id=ap.psychologist_id AND p.id=ap.patient_id
+      LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id AND av.professional_id=ap.professional_id
       LEFT JOIN calendar_events e ON e.psychologist_id=ap.psychologist_id AND e.professional_id=ap.professional_id AND e.appointment_id=ap.id AND ${currentEvent}
       LEFT JOIN google_connections g ON g.psychologist_id=ap.psychologist_id AND g.professional_id=ap.professional_id
       WHERE ap.psychologist_id=$1 AND ap.professional_id=$7 AND (NOT $9::boolean OR (ap.status='scheduled' AND ap.ends_at>$3)))
      SELECT * FROM agenda WHERE NOT $6::boolean OR this_week ORDER BY date,time,id`,
-        [owner, zone, now, ...window, week, scope.professional, scope.self, scope.coordinator],
+        [owner, localZone, now, ...window, week, scope.professional, scope.self, scope.coordinator],
       )
-      return { today: day.format(now), zone, items: rows }
+      return {
+        today: new Intl.DateTimeFormat('sv-SE', { timeZone: localZone }).format(now),
+        zone: localZone,
+        items: rows,
+      }
     }
   }
   app.get(path, list(false))
@@ -224,7 +279,8 @@ export async function appointmentRoutes(
           ? await changeStatus(client, scope, clock, req)
           : await reserve(client, scope, zone, clock, req)
       if (!result.unchanged && (req.method !== 'PATCH' || result.status === 'cancelled'))
-        await calendarChanged(client, owner, result.id, clock(), scope.professional)
+        for (const item of result.occurrences ?? [result])
+          await calendarChanged(client, owner, item.id, clock(), scope.professional)
       await client.query('COMMIT')
       return reply.code(req.method === 'POST' ? 201 : 200).send(result)
     } catch (error) {

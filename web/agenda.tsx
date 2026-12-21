@@ -1,10 +1,11 @@
+import { useEffect, useRef, useState } from 'react'
 import { CalendarClock, Plus, Info } from 'lucide-react'
 import type { Appointment, CalendarData, Patient, Summary } from '../contracts.ts'
 import { meetingLabels } from './google.tsx'
 import { Feedback, Load, Modal, useData, useForm } from './common.tsx'
 
 export type Filter =
-  'Hoje' | 'Próximas' | 'Realizadas' | 'Canceladas' | 'Anteriores' | 'Solicitações'
+  'Hoje' | 'Próximas' | 'Realizadas' | 'Canceladas' | 'Anteriores' | 'Solicitações' | 'Revisar'
 export type ScheduleAction =
   | { type: 'call'; item: Appointment }
   | { type: 'new' }
@@ -13,7 +14,6 @@ type Open = (action: ScheduleAction) => void
 
 const dateLabel = (date: string) => date.split('-').reverse().join('/')
 const labels = { scheduled: 'Agendada', completed: 'Realizada', cancelled: 'Cancelada' }
-const days = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
 
 function category(item: Appointment, today: string): Filter {
   if (item.status === 'completed') return 'Realizadas'
@@ -57,6 +57,7 @@ export function SessionCard({
           {scheduled && personal && item.mode === 'Online' && !item.ended && (
             <p>{meetingLabels[item.conference]}</p>
           )}
+          {item.review && <p className="reviewWarning">Revisar horário · {item.review}</p>}
           {item.request_status === 'pending' && item.requested_date && (
             <div className="requested">
               <strong>Reagendamento solicitado</strong>
@@ -137,11 +138,14 @@ export function Agenda({
     tabs.push('Anteriores')
   if (filter === 'Solicitações' || calendar.items.some((item) => item.request_status === 'pending'))
     tabs.push('Solicitações')
+  if (filter === 'Revisar' || calendar.items.some((item) => item.review)) tabs.push('Revisar')
   const items = calendar.items.filter(
     (item) =>
-      (filter === 'Solicitações'
-        ? item.request_status === 'pending'
-        : category(item, calendar.today) === filter) &&
+      (filter === 'Revisar'
+        ? !!item.review
+        : filter === 'Solicitações'
+          ? item.request_status === 'pending'
+          : category(item, calendar.today) === filter) &&
       item.patient.toLowerCase().includes(query.trim().toLowerCase()),
   )
   if (filter !== 'Hoje' && filter !== 'Próximas') items.reverse()
@@ -215,6 +219,17 @@ export function BookingDialog({
   const declining = action.type === 'declined'
   const cancelling = action.type === 'cancelled'
   const schedule = summary.availability
+  const [date, chooseDate] = useState(item?.requested_date ?? item?.date ?? calendar.today)
+  const [weeks, repeat] = useState(0)
+  const [count, setCount] = useState('4')
+  const special = schedule?.exceptions.find((x) => x.from <= date && date <= x.to)
+  const windows =
+    special?.windows ?? schedule?.weekly[new Date(date + 'T12:00Z').getUTCDay() || 7] ?? []
+  // O formulário é vinculado à configuração que o profissional viu ao abrir.
+  const [expected] = useState({
+    expected_zone: calendar.zone,
+    rules_version: schedule?.rules_version,
+  })
   const patients = useData<Patient[]>(!item && schedule ? 'patients' : null)
   const names = new Set<string>()
   const repeated = new Set<string>()
@@ -233,17 +248,21 @@ export function BookingDialog({
         : 'Marcar como realizada?'
   const method = !item ? 'POST' : editing ? 'PUT' : 'PATCH'
   const extra = !item
-    ? {}
+    ? { ...expected, ...(weeks ? { repeat: { weeks, count: Number(count) } } : {}) }
     : settingTime
-      ? { revision: item.revision }
+      ? { ...expected, revision: item.revision }
       : { revision: item.revision, status: action.type }
-  const { field, submit, error, pending } = useForm(
+  const { field, submit, error, pending, errors } = useForm(
     'appointments' + (item ? '/' + item.id : ''),
     (_, submitted) => {
       if (settingTime) {
         const date = String(submitted.date)
         saved(
-          (editing ? 'Consulta reagendada' : 'Consulta agendada') +
+          (weeks
+            ? count + ' consultas agendadas. Primeira sessão'
+            : editing
+              ? 'Consulta reagendada'
+              : 'Consulta agendada') +
             ' para ' +
             dateLabel(date) +
             ' às ' +
@@ -264,9 +283,17 @@ export function BookingDialog({
     extra,
   )
 
+  const alert = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (error && !Object.keys(errors).length) alert.current?.scrollIntoView({ block: 'nearest' })
+  }, [error, errors])
   const controls = (
     <>
-      <Feedback error={error} />
+      {error && (
+        <div ref={alert}>
+          <Feedback error={error} />
+        </div>
+      )}
       <div className="actions">
         <button type="button" onClick={close} disabled={pending}>
           {settingTime ? 'Cancelar' : 'Voltar'}
@@ -288,7 +315,12 @@ export function BookingDialog({
     </>
   )
   return (
-    <Modal title={title} subtitle={'Horários em ' + calendar.zone} close={close} pending={pending}>
+    <Modal
+      title={title}
+      subtitle={'Horários em ' + expected.expected_zone}
+      close={close}
+      pending={pending}
+    >
       {!settingTime && item ? (
         <form onSubmit={submit}>
           <div>
@@ -344,7 +376,15 @@ export function BookingDialog({
           )}
         </div>
       ) : (
-        <form onSubmit={submit} noValidate>
+        <form
+          onSubmit={submit}
+          noValidate
+          onChange={(e) => {
+            const target = e.target
+            if (!(target instanceof HTMLInputElement)) return
+            if (target.name === 'date') chooseDate(target.value)
+          }}
+        >
           {responsible && (
             <p>
               Profissional · <strong>{responsible}</strong>
@@ -387,23 +427,57 @@ export function BookingDialog({
               defaultValue: item?.requested_time ?? item?.time,
             })}
           </div>
-          {field('mode', 'Modalidade', {
-            defaultValue: item?.mode,
-            choices: (
-              <>
-                <option>Online</option>
-                <option>Presencial</option>
-              </>
-            ),
-          })}
+          <div className="pair">
+            {field('duration', 'Duração (minutos)', {
+              defaultValue: item?.duration ?? schedule.duration,
+              inputMode: 'numeric',
+            })}
+            {field('mode', 'Modalidade', {
+              defaultValue: item?.mode,
+              choices: (
+                <>
+                  <option>Online</option>
+                  <option>Presencial</option>
+                </>
+              ),
+            })}
+          </div>
+          {!item && (
+            <div className="pair">
+              <label>
+                Repetição
+                <select value={weeks} onChange={(e) => repeat(Number(e.target.value))}>
+                  <option value="0">Não repetir</option>
+                  <option value="1">Semanal</option>
+                  <option value="2">Quinzenal</option>
+                </select>
+              </label>
+              {weeks > 0 && (
+                <label>
+                  Total de sessões
+                  <input
+                    type="number"
+                    min="2"
+                    max="52"
+                    value={count}
+                    onChange={(e) => setCount(e.target.value)}
+                  />
+                </label>
+              )}
+            </div>
+          )}
+          {!!weeks && (
+            <p>
+              De 2 a 52 sessões, incluindo a primeira. Se houver conflito, nenhuma será reservada.
+            </p>
+          )}
+          {errors.repeat && <p className="error">Informe de 2 a 52 sessões.</p>}
           <div className="notice">
             <Info />
-            {schedule.days
-              .slice()
-              .sort()
-              .map((n) => days[n - 1])
-              .join(', ')}{' '}
-            · {schedule.starts_at} às {schedule.ends_at} · {schedule.duration} min
+            {windows.length
+              ? windows.map((w) => w.start + ' às ' + w.end).join(' · ')
+              : 'Dia fechado'}{' '}
+            · Intervalo de {schedule.gap} min
           </div>
           {controls}
         </form>

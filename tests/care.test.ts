@@ -282,3 +282,63 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
     { code: '23514' },
   )
 })
+
+test('Saída de um vínculo retira somente o Google daquela organização. Desativação de identidade vale para todas', async (t) => {
+  const { db } = await fixture(t)
+  const first = (await seedOffice(db, 'a@example.test', '01/3001')).psychologist_id
+  const second = (await seedOffice(db, 'b@example.test', '01/3002')).psychologist_id
+  const { id } = await seedMember(db, first, 'professional', 'pro@example.test', secret())
+  const tx = await db.connect()
+  try {
+    await tx.query('BEGIN')
+    // Simular um vínculo futuro apenas no esquema descartável, sem alterar o contrato da aplicação.
+    await tx.query('ALTER TABLE memberships DROP CONSTRAINT memberships_account_id_key')
+    await tx.query(
+      "INSERT INTO memberships(organization_id,account_id,role) VALUES($1,$2,'professional')",
+      [second, id],
+    )
+    await tx.query("INSERT INTO professional_profiles VALUES($1,$2,'Teste','consulting',null)", [
+      second,
+      id,
+    ])
+    await tx.query(`
+    INSERT INTO sessions SELECT organization_id::text,account_id,0,now()+interval '1 hour',organization_id FROM memberships WHERE role='professional';
+    INSERT INTO google_oauth SELECT organization_id,token_hash,token_hash,'fixture',expires_at,account_id FROM sessions;
+    INSERT INTO google_connections SELECT organization_id,'fixture',null,account_id FROM sessions;
+    INSERT INTO patients(psychologist_id,professional_id,name,email,frequency)
+    SELECT organization_id,account_id,'Paciente','p@example.test','Semanal' FROM sessions;
+    INSERT INTO appointments(psychologist_id,professional_id,patient_id,starts_at,ends_at,mode)
+    SELECT psychologist_id,professional_id,id,now()+interval '1 day',now()+interval '25 hours','Online' FROM patients;
+    INSERT INTO calendar_events(psychologist_id,professional_id,appointment_id,state,meet_url)
+    SELECT psychologist_id,professional_id,id,'ready','https://meet.google.com/abc-defg-hij' FROM appointments;`)
+    async function remaining(orgs: string[]) {
+      for (const source of [
+        'google_oauth',
+        'google_connections',
+        "calendar_events WHERE state='ready' AND meet_url IS NOT NULL",
+      ])
+        assert.deepEqual(
+          (
+            await tx.query('SELECT psychologist_id FROM ' + source + ' ORDER BY psychologist_id')
+          ).rows.map((r) => r.psychologist_id),
+          orgs,
+        )
+      assert.equal(
+        (await tx.query("SELECT FROM calendar_events WHERE state='remove' AND meet_url IS NULL"))
+          .rowCount,
+        2 - orgs.length,
+      )
+    }
+    await remaining([first, second].sort())
+    await tx.query(
+      'UPDATE memberships SET active=false WHERE organization_id=$1 AND account_id=$2',
+      [first, id],
+    )
+    await remaining([second])
+    await tx.query('UPDATE accounts SET active=false WHERE id=$1', [id])
+    await remaining([])
+  } finally {
+    await tx.query('ROLLBACK')
+    tx.release()
+  }
+})

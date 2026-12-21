@@ -46,15 +46,15 @@ export async function portalRoutes(
       rows: [data],
     } = await db.query(
       `WITH viewer AS (${viewer})
-    SELECT v.name,v.email,v.frequency,v.professional,v.professional_active,v.crp,${mail.simulation ? statement : "'[]'::json AS charges"},
-      to_char($3::timestamptz AT TIME ZONE $2,'YYYY-MM-DD') AS today,
+    SELECT coalesce(v.calendar_zone,$2) AS zone,v.name,v.email,v.frequency,v.professional,v.professional_active,v.crp,${mail.simulation ? statement : "'[]'::json AS charges"},
+      to_char($3::timestamptz AT TIME ZONE coalesce(v.calendar_zone,$2),'YYYY-MM-DD') AS today,
       ARRAY(SELECT row_to_json(item) FROM (
         SELECT ap.id,mode,status,revision,request_status,${callAccess} AS call_access,
-          to_char(starts_at AT TIME ZONE $2,'YYYY-MM-DD') AS date,
-          to_char(starts_at AT TIME ZONE $2,'HH24:MI') AS time,
-          to_char(ends_at AT TIME ZONE $2,'HH24:MI') AS end_time,
-          to_char(requested_at AT TIME ZONE $2,'YYYY-MM-DD') AS requested_date,
-          to_char(requested_at AT TIME ZONE $2,'HH24:MI') AS requested_time,
+          to_char(starts_at AT TIME ZONE coalesce(v.calendar_zone,$2),'YYYY-MM-DD') AS date,
+          to_char(starts_at AT TIME ZONE coalesce(v.calendar_zone,$2),'HH24:MI') AS time,
+          to_char(ends_at AT TIME ZONE coalesce(v.calendar_zone,$2),'HH24:MI') AS end_time,
+          to_char(requested_at AT TIME ZONE coalesce(v.calendar_zone,$2),'YYYY-MM-DD') AS requested_date,
+          to_char(requested_at AT TIME ZONE coalesce(v.calendar_zone,$2),'HH24:MI') AS requested_time,
           (extract(epoch FROM ends_at-starts_at)/60)::int AS duration,
           starts_at<=$3 AS started,ends_at<=$3 AS ended
         FROM appointments ap ${callJoin} WHERE ap.psychologist_id=v.psychologist_id AND ap.patient_id=v.id
@@ -62,7 +62,7 @@ export async function portalRoutes(
       [portalToken(req), zone, clock(), before, after],
     )
     if (!data) return reply.code(401).send(expired)
-    return { ...data, zone, simulation: mail.simulation }
+    return { ...data, simulation: mail.simulation }
   })
   app.post('/api/portal/appointments/:id/request', async (req, reply) => {
     z.strictObject({}).parse(req.query)
@@ -73,16 +73,16 @@ export async function portalRoutes(
       rows: [result],
     } = await db.query(
       `WITH viewer AS (${viewer} FOR SHARE OF a,p,s,m,actor),
-   proposed AS (SELECT $3::date+$4::time AS wall),
-   slot AS (SELECT wall AT TIME ZONE $5 AS instant,wall FROM proposed),
+   proposed AS (SELECT $3::date+$4::time AS wall,coalesce((SELECT calendar_zone FROM viewer),$5) AS tz),
+   slot AS (SELECT wall AT TIME ZONE tz AS instant,unique_local(wall,tz) AND tz=$9 AS valid FROM proposed),
    changed AS (
      UPDATE appointments ap SET request_status='pending',requested_at=slot.instant,request_note=$6,revision=revision+1
      FROM viewer v,slot WHERE v.professional_active AND ap.psychologist_id=v.psychologist_id AND ap.patient_id=v.id
      AND ap.id=$2 AND ap.revision=$7 AND ap.status='scheduled' AND ap.starts_at>$8::timestamptz
      AND ap.request_status IS DISTINCT FROM 'pending' AND ap.starts_at<>slot.instant
-     AND slot.instant>$8 AND slot.instant AT TIME ZONE $5=slot.wall RETURNING ap.id)
+     AND slot.instant>$8 AND slot.valid RETURNING ap.id)
    SELECT EXISTS(SELECT FROM viewer) AS authenticated,EXISTS(SELECT FROM changed) AS sent,
-    slot.instant>$8 AND slot.instant AT TIME ZONE $5=slot.wall AS valid FROM slot`,
+    slot.instant>$8 AND slot.valid AS valid FROM slot`,
       [
         portalToken(req),
         id,
@@ -92,6 +92,7 @@ export async function portalRoutes(
         input.note || null,
         input.revision,
         clock(),
+        input.expected_zone ?? zone,
       ],
     )
     if (!result.authenticated) return reply.code(401).send(expired)

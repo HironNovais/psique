@@ -112,7 +112,7 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
     return Promise.all(
       names.map(async (name) => {
         const { rows } = await db.query(
-          `SELECT to_jsonb(t)-'reviewed_by'-'team_invite_id'-'professional_id'-'signup_id' AS record FROM ${name} t ORDER BY record`,
+          `SELECT to_jsonb(t)-'reviewed_by'-'team_invite_id'-'professional_id'-'signup_id'-'weekly'-'exceptions'-'gap'-'rules_version'-'calendar_zone' AS record FROM ${name} t ORDER BY record`,
         )
         assert.ok(rows.length, name)
         return rows
@@ -139,6 +139,14 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
       0,
     )
   }
+  for (const row of (await db.query('SELECT weekly,exceptions,gap,rules_version FROM availability'))
+    .rows)
+    assert.deepEqual(row, {
+      weekly: { 1: [{ start: '08:00', end: '18:00' }] },
+      exceptions: [],
+      gap: 0,
+      rules_version: 1,
+    })
   const after = [
     ...tables,
     'sessions',

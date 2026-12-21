@@ -50,7 +50,7 @@ export function careAccess(
     const {
       rows: [office],
     } = await db.query(
-      'SELECT billing_restricted(billing_blocked,billing_grace_until,$2,trial_expired(id,$3)) AS restricted FROM organizations WHERE id=$1 AND active',
+      'SELECT calendar_zone,billing_restricted(billing_blocked,billing_grace_until,$2,trial_expired(id,$3)) AS restricted FROM organizations WHERE id=$1 AND active',
       [
         actor.organization_id,
         new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(now),
@@ -61,6 +61,7 @@ export function careAccess(
     return {
       choices: rows.filter((r) => r.active || actor.membership_role === 'owner'),
       restricted: office.restricted,
+      zone: office.calendar_zone ?? zone,
     }
   })
   return async (req, reply) => {

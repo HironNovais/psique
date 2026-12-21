@@ -358,8 +358,10 @@ function RequestDialog({
   close: () => void
   saved: () => void
 }) {
+  const [zone] = useState(data.zone)
   const form = useForm('portal/appointments/' + item.id + '/request', saved, 'POST', {
     revision: item.revision,
+    expected_zone: zone,
   })
   return (
     <Modal
@@ -383,9 +385,7 @@ function RequestDialog({
             placeholder="Informe sua preferência de horário."
           />
         </div>
-        <p>
-          Horários em {data.zone}. A sessão atual continua marcada até a confirmação do consultório.
-        </p>
+        <p>Horários em {zone}. A sessão atual continua marcada até a confirmação do consultório.</p>
         <Feedback error={form.error} />
         <div className="actions">
           <button type="button" disabled={form.pending} onClick={close}>

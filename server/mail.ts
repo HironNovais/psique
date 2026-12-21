@@ -206,7 +206,7 @@ export function createMail(
       return
     }
     const keys = [j.psychologist_id, j.patient_id]
-    const recipient = ` FROM patients p JOIN clinics a USING(psychologist_id) JOIN professional_profiles pr ON pr.organization_id=p.psychologist_id AND pr.account_id=p.professional_id
+    const recipient = ` FROM patients p JOIN organizations a ON a.id=p.psychologist_id JOIN professional_profiles pr ON pr.organization_id=p.psychologist_id AND pr.account_id=p.professional_id
     WHERE p.psychologist_id=$1 AND p.id=$2 AND a.active`
     if (j.kind === 'patient_invite' || j.kind === 'patient_reset') {
       const invite = j.kind === 'patient_invite'
@@ -258,7 +258,9 @@ export function createMail(
     const {
       rows: [p],
     } = await tx.query(
-      'SELECT p.email,pr.display_name AS professional ' + recipient + ' FOR SHARE OF p,a',
+      'SELECT p.email,pr.display_name AS professional,a.calendar_zone ' +
+        recipient +
+        ' FOR SHARE OF p,a',
       keys,
     )
     if (!p) return
@@ -273,8 +275,10 @@ export function createMail(
       }
     const delay = clock().getTime() + lead - j.session_start.getTime()
     if (delay < 0 || delay >= grace) return
+    const localZone = p.calendar_zone ?? zone
+    delete p.calendar_zone
     const date = j.session_start.toLocaleString('pt-BR', {
-      timeZone: zone,
+      timeZone: localZone,
       dateStyle: 'short',
       timeStyle: 'short',
     })
@@ -282,11 +286,15 @@ export function createMail(
       ...base,
       ...p,
       starts_at: j.session_start,
-      zone,
+      zone: localZone,
       path: '/portal/sessoes',
       subject: 'Lembrete de horário',
       text:
-        'Seu horário está marcado para ' + date + ' (' + zone + '). Confira os detalhes no portal.',
+        'Seu horário está marcado para ' +
+        date +
+        ' (' +
+        localZone +
+        '). Confira os detalhes no portal.',
     }
   }
 

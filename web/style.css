@@ -1491,3 +1491,81 @@ nav .button[aria-current] {
     gap: 16px;
   }
 }
+
+.schedule label:has(> select),
+.schedule label:has(> input:not([type='checkbox'])) {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.schedule input,
+.schedule select {
+  min-width: 0;
+  max-width: 100%;
+}
+.schedule .dayPeriods {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 16px;
+  display: grid;
+  gap: 10px;
+}
+.dayPeriods legend {
+  padding: 0 6px;
+  color: var(--dark);
+}
+.period {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) 44px;
+  gap: 12px;
+  align-items: end;
+}
+.period button {
+  padding: 0;
+}
+.dayPeriods button,
+.hoursExceptions > button {
+  justify-self: start;
+}
+.period button {
+  justify-self: stretch;
+}
+.hoursExceptions {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.hoursExceptions h2 {
+  font-size: 16px;
+}
+.addPeriod {
+  color: var(--action);
+  font-size: 13px;
+  padding: 8px 0;
+}
+.schedule .pair > * {
+  min-width: 0;
+}
+.sessionInfo .reviewWarning {
+  color: #854d0e;
+  background: #fef3c7;
+  padding: 5px 10px;
+  border-radius: 10px;
+  max-width: 380px;
+}
+@media (max-width: 520px) {
+  .schedule .dayPeriods {
+    padding: 12px;
+  }
+  .schedule .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .period {
+    gap: 8px;
+    grid-template-columns: minmax(0, 1fr) 44px;
+  }
+  .period label:first-child {
+    grid-column: 1/-1;
+  }
+}

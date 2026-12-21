@@ -29,7 +29,7 @@ type Stored = ChargeRequest & {
   messageId?: string
 }
 const linked = `JOIN appointments ap ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id`
-const session = `to_char(ap.starts_at AT TIME ZONE $2,'YYYY-MM-DD HH24:MI')`
+const session = `to_char(ap.starts_at AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=ap.psychologist_id),$2),'YYYY-MM-DD HH24:MI')`
 const projection = `c.id,c.due::text,c.cents,c.method,ap.mode,${session} AS session,
  CASE WHEN c.state='paid' THEN 'paid' WHEN ap.status='cancelled' THEN 'cancelled'
  WHEN c.state='open' AND c.due<($3::timestamptz AT TIME ZONE $2)::date THEN 'late' ELSE c.state END AS state`

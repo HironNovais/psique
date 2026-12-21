@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   ArrowRight,
 } from 'lucide-react'
-import type { Availability, Patient, Summary, CalendarData } from '../contracts.ts'
+import type { Patient, Summary, CalendarData } from '../contracts.ts'
 import { api, message, Feedback, useForm, initials, Modal } from './common.tsx'
 
 import { SessionCard, type ScheduleAction } from './agenda.tsx'
@@ -18,7 +18,6 @@ import { SessionCard, type ScheduleAction } from './agenda.tsx'
 import { money, unpaid, total, type ChargeFeed } from './charges.tsx'
 const inputFee = (cents?: number | null) =>
   cents == null ? '' : (cents / 100).toFixed(2).replace('.', ',')
-const weekdays = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo']
 
 export function Overview({
   data,
@@ -63,7 +62,10 @@ export function Overview({
       title: 'Duração da sessão',
       icon: Clock,
       value: schedule && schedule.duration + ' min',
-      hint: schedule ? 'Valor padrão de ' + money(schedule.fee_cents) : 'Configurar duração',
+      hint:
+        schedule?.fee_cents != null
+          ? 'Valor padrão de ' + money(schedule.fee_cents)
+          : 'Configurar duração',
       path: 'disponibilidade',
     },
   ]
@@ -142,7 +144,7 @@ export function PatientDialog({
   person?: Patient
   limited?: boolean
   responsible?: string
-  defaultFee?: number
+  defaultFee?: number | null
   saved: (person: Patient) => void
   close: () => void
 }) {
@@ -444,81 +446,5 @@ export function Patients({
         <DeletePatient person={deleting} close={() => setDeleting(undefined)} remove={remove} />
       )}
     </>
-  )
-}
-
-export function Settings({
-  limited,
-  data,
-  saved,
-}: {
-  limited?: boolean
-  data: Availability | null
-  saved: (value: Availability) => void
-}) {
-  const [days, setDays] = useState(data?.days ?? [])
-  const { field, submit, pending, error, errors } = useForm<Availability>(
-    'availability',
-    saved,
-    'PUT',
-    { days },
-  )
-  return (
-    <section className="card schedule">
-      <div className="sectionTitle">
-        <h2>Horários de atendimento</h2>
-        <p>Um intervalo por dia, igual para os dias selecionados.</p>
-      </div>
-      <form noValidate onSubmit={submit}>
-        <fieldset>
-          <legend>Dias da semana</legend>
-          <div className="weekdays">
-            {weekdays.map((day, index) => (
-              <label key={day}>
-                <input
-                  type="checkbox"
-                  checked={days.includes(index + 1)}
-                  aria-invalid={!!errors.days}
-                  onChange={(e) =>
-                    setDays(
-                      e.target.checked ? [...days, index + 1] : days.filter((d) => d !== index + 1),
-                    )
-                  }
-                />
-                {day}
-              </label>
-            ))}
-          </div>
-          {errors.days && <small className="error">{errors.days[0]}</small>}
-        </fieldset>
-        <div className="pair">
-          {field('starts_at', 'Início', { type: 'time', defaultValue: data?.starts_at })}
-          {field('ends_at', 'Fim', { type: 'time', defaultValue: data?.ends_at })}
-        </div>
-        <div className="pair">
-          {field('duration', 'Duração (minutos)', {
-            inputMode: 'numeric',
-            defaultValue: data?.duration,
-          })}
-          {!limited &&
-            field('fee', 'Valor padrão (R$)', {
-              inputMode: 'decimal',
-              defaultValue: inputFee(data?.fee_cents),
-            })}
-        </div>
-        {!limited && (
-          <p>
-            O valor padrão preenche novos cadastros de pacientes. Alterá-lo preserva os valores já
-            registrados.
-          </p>
-        )}
-        <Feedback error={error} />
-        <div className="actions">
-          <button className="primary" disabled={pending}>
-            {pending ? 'Salvando…' : 'Salvar disponibilidade'}
-          </button>
-        </div>
-      </form>
-    </section>
   )
 }

@@ -152,10 +152,10 @@ export async function accessRoutes(
 }
 
 // O escopo das consultas vem exclusivamente da sessão, inclusive nas mutações.
-export const viewer = `SELECT p.id,p.psychologist_id,p.name,p.email,p.frequency,pr.display_name AS professional,pr.crp,
+export const viewer = `SELECT a.calendar_zone,p.id,p.psychologist_id,p.name,p.email,p.frequency,pr.display_name AS professional,pr.crp,
     (m.active AND actor.active AND m.role IN ('owner','professional')) AS professional_active
   FROM patient_sessions s JOIN patients p ON p.id=s.patient_id AND p.psychologist_id=s.psychologist_id
-  JOIN clinics a ON a.psychologist_id=p.psychologist_id JOIN professional_profiles pr ON pr.organization_id=p.psychologist_id AND pr.account_id=p.professional_id
+  JOIN organizations a ON a.id=p.psychologist_id JOIN professional_profiles pr ON pr.organization_id=p.psychologist_id AND pr.account_id=p.professional_id
   JOIN memberships m ON m.organization_id=p.psychologist_id AND m.account_id=p.professional_id JOIN accounts actor ON actor.id=m.account_id
   WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND s.patient_version=p.portal_version
   AND s.clinic_version=a.portal_version AND a.active AND p.portal_password IS NOT NULL`
