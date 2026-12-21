@@ -54,6 +54,7 @@ export const lead = z
   })
 
 export type Profile = {
+  appearance?: Appearance
   trial?: Trial | null
   grace_until: string | null
   simulation: boolean
@@ -262,6 +263,10 @@ export type PortalSession = Omit<
   end_time: string
 }
 export type PortalData = {
+  appearance: Appearance | null
+  reminders: boolean
+  office_reminders: boolean
+  reminder_minutes: number
   simulation: boolean
   name: string
   email: string
@@ -491,3 +496,13 @@ export const signupActivation = resetPassword
         message: 'As senhas precisam ser iguais.',
       })
   })
+
+export const palettes = ['lilac', 'ocean', 'forest'] as const
+export type Appearance = { title: string; palette: (typeof palettes)[number]; logo: string | null }
+export type OfficeSettings = Appearance & {
+  portal_brand: boolean
+  reminders: boolean
+  minutes: number | null
+  default_minutes: number
+  revision: number
+}

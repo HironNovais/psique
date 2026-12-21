@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Inbox,
+  Settings2,
   LogOut,
   Menu,
   ShieldCheck,
@@ -37,6 +38,7 @@ import { Billing } from './billing.tsx'
 import { SignupReviews, TrialNotice, trialText } from './signup.tsx'
 import { Team } from './team.tsx'
 import { Integrations, MeetingDialog } from './google.tsx'
+import { Preferences } from './preferences.tsx'
 import { Settings } from './settings.tsx'
 import { Overview, PatientDialog, Patients } from './clinic.tsx'
 import { Agenda, BookingDialog, type ScheduleAction, type Filter } from './agenda.tsx'
@@ -51,6 +53,7 @@ const navigation = [
   { title: 'Contatos', path: '/painel/contatos', icon: Inbox },
   { title: 'Minha Assinatura', path: '/painel/assinatura', icon: CreditCard },
   { title: 'Equipe', path: '/painel/equipe', icon: Users },
+  { title: 'Configurações', path: '/painel/configuracoes', icon: Settings2 },
   { title: 'Integrações', path: '/painel/integracoes', icon: Plug },
 ]
 type Directory = {
@@ -112,7 +115,10 @@ function Sidebar({
   return (
     <div className="sidebar">
       <div className="row">
-        <Brand subtitle={admin ? 'Super Admin' : 'Painel Clínico'} />
+        <Brand
+          appearance={profile.appearance}
+          subtitle={admin ? 'Super Admin' : 'Painel Clínico'}
+        />
         {close && (
           <button aria-label="Fechar menu" onClick={close}>
             <X size={20} />
@@ -595,6 +601,7 @@ export function Panel() {
           )
             location.reload()
           else if (
+            JSON.stringify(next.appearance) !== JSON.stringify(profile.appearance) ||
             next.billing_blocked !== profile.billing_blocked ||
             next.trial?.state !== profile.trial?.state ||
             next.grace_until !== profile.grace_until
@@ -651,6 +658,7 @@ export function Panel() {
             'Minha Assinatura': 'Acompanhe seu plano e suas faturas do Psique.',
             'Assinaturas e faturas': 'Receita recorrente e pagamentos dos profissionais.',
             Equipe: 'Gerencie as funções e os acessos da sua equipe.',
+            Configurações: 'Identidade, portal e comunicações do consultório.',
             Integrações: 'Gerencie as conexões do consultório.',
             Disponibilidade: 'Horários e valores padrão para o atendimento.',
           }[title]
@@ -678,7 +686,7 @@ export function Panel() {
     setEditing(undefined)
   }
   return (
-    <div className="layout">
+    <div className="layout" data-palette={profile.appearance?.palette}>
       <aside>
         <Sidebar
           profile={profile}
@@ -724,6 +732,7 @@ export function Panel() {
             {(staff && !staffPage) ||
             readOnly ||
             (staff && title === 'Integrações') ||
+            title === 'Configurações' ||
             title === 'Equipe' ||
             (admin && finance) ? null : admin ? (
               <button ref={add} className="primary" onClick={() => setCreating(true)}>
@@ -881,6 +890,10 @@ export function Panel() {
                   feed={charges}
                   query={query}
                   refresh={() => refreshCharges((n) => n + 1)}
+                />
+              ) : title === 'Configurações' ? (
+                <Preferences
+                  apply={(appearance) => updateProfile((p) => p && { ...p, appearance })}
                 />
               ) : title === 'Integrações' ? (
                 <Integrations personalOnly={staff} simulation={profile.simulation} />

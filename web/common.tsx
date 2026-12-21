@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type SubmitEvent, type ReactNode } from 'react'
+import type { Appearance } from '../contracts.ts'
 import { Leaf, X } from 'lucide-react'
 
 export function useLinkToken() {
@@ -31,6 +32,10 @@ export const selected = scopedPage
   ? new URLSearchParams(location.search).get('professional_id')
   : null
 export const scopeSuffix = selected ? '?professional_id=' + encodeURIComponent(selected) : ''
+if (/^\/(painel|portal)(\/|$)/.test(location.pathname))
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) location.reload()
+  })
 const contexts = new Map<string, string>()
 export async function api<T>(
   path: string,
@@ -60,6 +65,7 @@ export async function api<T>(
   if (
     response.status === 401 &&
     (path === 'portal/me' ||
+      path === 'portal/reminders' ||
       path.startsWith('portal/appointments/') ||
       path.startsWith('portal/charges/'))
   )
@@ -191,13 +197,41 @@ export function useForm<T>(
   return { submit, field, pending, error, errors }
 }
 
-export function Brand({ subtitle }: { subtitle?: string }) {
-  return (
-    <a href="/" className="brand">
-      <span className="logo">
-        <Leaf size={18} />
+export function Brand({
+  subtitle,
+  appearance,
+  preview,
+}: {
+  subtitle?: string
+  appearance?: Appearance | null
+  preview?: boolean
+}) {
+  const content = (
+    <>
+      {appearance?.logo ? (
+        <img
+          className="officeLogo"
+          width="36"
+          height="36"
+          alt=""
+          src={'data:image/webp;base64,' + appearance.logo}
+        />
+      ) : (
+        <span className="logo">
+          <Leaf size={18} />
+        </span>
+      )}
+      <span>
+        {appearance?.title || 'Psique'}
+        {subtitle && <small>{subtitle}</small>}
       </span>
-      <span>Psique{subtitle && <small>{subtitle}</small>}</span>
+    </>
+  )
+  return preview ? (
+    <div className="brand">{content}</div>
+  ) : (
+    <a href="/" className="brand">
+      {content}
     </a>
   )
 }

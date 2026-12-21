@@ -1,3 +1,4 @@
+import { appearance, preferenceRoutes } from './preferences.ts'
 import { careAccess } from './care.ts'
 import { type SignupSettings, signupRoutes, signupReviewRoutes } from './signup.ts'
 import { teamRoutes } from './team.ts'
@@ -61,7 +62,7 @@ export async function createApp(
       .header('Referrer-Policy', 'no-referrer')
       .header(
         'Content-Security-Policy',
-        "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
       )
     // A aba vincula formulários à sessão que carregou o painel ou portal.
     // O identificador só detecta troca de cookie. A autorização continua no servidor.
@@ -202,6 +203,14 @@ export async function createApp(
     }
     return { ...user, simulation: user.role !== 'staff' && simulation }
   }
+  preferenceRoutes(
+    app,
+    db,
+    async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
+    mail.minutes,
+    today,
+    clock,
+  )
   signupRoutes(app, db, mail, clock, delivery.key, signup)
   teamRoutes(
     app,
@@ -233,6 +242,8 @@ export async function createApp(
     const user = await authorize(req, reply, 'profile')
     if (!user) return
     z.strictObject({}).parse(req.query)
+    if (user.organization_id)
+      return { ...user, appearance: await appearance(db, user.organization_id) }
     return user
   })
 
@@ -338,6 +349,7 @@ export async function createApp(
       '/portal/redefinir',
       '/painel',
       '/painel/equipe',
+      '/painel/configuracoes',
       '/equipe/aceitar',
       '/painel/cobrancas',
       '/painel/assinatura',

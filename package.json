@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "start": "node --env-file-if-exists=.env server/start.ts",
-    "test": "node --env-file-if-exists=.env --test tests/api.test.ts tests/care.test.ts tests/hours.test.ts tests/signup.test.ts tests/team.test.ts tests/organizations.test.ts tests/leads.test.ts tests/google.test.ts tests/billing.test.ts tests/charges.test.ts tests/mail.test.ts",
+    "test": "node --env-file-if-exists=.env --test tests/api.test.ts tests/care.test.ts tests/hours.test.ts tests/preferences.test.ts tests/signup.test.ts tests/team.test.ts tests/organizations.test.ts tests/leads.test.ts tests/google.test.ts tests/billing.test.ts tests/charges.test.ts tests/mail.test.ts",
     "test:browser": "npm run build && node --env-file-if-exists=.env --test tests/browser.test.ts"
   },
   "dependencies": {
@@ -22,6 +22,7 @@
     "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "sharp": "0.34.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {

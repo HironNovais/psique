@@ -1,5 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import sharp from 'sharp'
 import { chromium, type Page } from 'playwright'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -1308,5 +1309,133 @@ test('Disponibilidade avançada, conflito de série, horário especial e revisã
   await page.getByText(/Consulta reagendada/).waitFor()
   await button('Revisar').click()
   assert.equal(await page.getByRole('article').count(), 2)
+  assert.deepEqual(errors, [])
+})
+
+test('Aparência do consultório, contato público, portal e preferência de lembretes', async (t) => {
+  const { db, app } = await fixture(t, true, () => new Date('2032-03-01T11:00Z'))
+  const office = await seedOffice(db, 'exemplo@example.test', '01/9971', 'Profissional Exemplo')
+  const other = await seedOffice(db, 'outro@example.test', '01/9972', 'Outro Exemplo')
+  const pass = randomBytes(20).toString('hex')
+  const hash = await hashPassword(pass)
+  await db.query('UPDATE accounts SET password_hash=$1 WHERE id=$2', [hash, office.id])
+  await db.query(
+    `WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
+ VALUES($1,'Pessoa Exemplo','teste@example.test','Semanal',$2) RETURNING *)
+ INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
+ SELECT psychologist_id,id,'2032-03-02T14:00Z','2032-03-02T14:50Z','Online' FROM p`,
+    [office.psychologist_id, hash],
+  )
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const errors: string[] = []
+  async function tab() {
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'pt-BR' })
+    p.setDefaultTimeout(6000)
+    p.on('pageerror', (e) => errors.push(e.message))
+    p.on('request', (r) => {
+      if (!r.url().startsWith(url + '/') && !r.url().startsWith('data:'))
+        errors.push('Recurso externo')
+    })
+    return p
+  }
+  const page = await tab()
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto(url + '/entrar')
+  await page.getByLabel('E-mail', { exact: true }).fill('exemplo@example.test')
+  await page.getByLabel('Senha', { exact: true }).fill(pass)
+  await button('Entrar').click()
+  await page.getByRole('link', { name: 'Configurações' }).press('Enter')
+  const title = page.getByLabel('Nome de exibição')
+  const logo = page.getByLabel('Logotipo', { exact: true })
+  const save = button('Salvar configurações')
+  const brand = 'Consultório Horizonte'
+  await title.waitFor()
+  await capture(page, 'marca-padrao')
+  await title.fill('Clínica '.padEnd(60, 'x'))
+  await logo.setInputFiles({
+    name: 'falso.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('<svg onload="x()"/>'),
+  })
+  await page.getByText(/Logotipo inválido/).waitFor()
+  await capture(page, 'marca-erro')
+  await title.fill(brand)
+  const png = await sharp({
+    create: { width: 120, height: 120, channels: 3, background: '#096955' },
+  })
+    .composite([
+      { input: { create: { width: 64, height: 32, channels: 3, background: '#dcf5ec' } } },
+    ])
+    .png()
+    .toBuffer()
+  await logo.setInputFiles({ name: 'imagem.png', mimeType: 'image/png', buffer: png })
+  await page.locator('.brandPreview img').first().waitFor()
+  for (const color of ['Lilás', 'Oceano', 'Floresta']) {
+    await button(color).press('Enter')
+    const swatch = page.locator('.previewSession')
+    const ratio = await swatch.evaluate((el) => {
+      const rgb = getComputedStyle(el)
+        .backgroundColor.match(/\d+/g)!
+        .map((v) => Number(v) / 255)
+      const light = rgb.map((v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)))
+      return 1.05 / (0.05 + light[0] * 0.2126 + light[1] * 0.7152 + light[2] * 0.0722)
+    })
+    assert.ok(ratio >= 4.5)
+  }
+  await page.getByLabel('Antecedência em minutos').fill('45')
+  await save.click()
+  await page.getByText('Configurações salvas.').waitFor()
+  await page.reload()
+  await page.getByRole('button', { name: 'Floresta', pressed: true }).waitFor()
+  assert.equal(await page.getByLabel('Antecedência em minutos').inputValue(), '45')
+  await capture(page, 'marca-opcoes')
+  await button('Abrir menu').press('Enter')
+  await page.getByRole('dialog').locator('.brand').filter({ hasText: brand }).waitFor()
+  await page.getByRole('dialog').getByRole('link', { name: 'Visão Geral' }).press('Enter')
+  await page.waitForURL(url + '/painel')
+  await page.locator('.layout[data-palette=forest]').waitFor()
+  await page.getByText('Visão Geral', { exact: true }).last().waitFor()
+  await capture(page, 'marca-painel')
+  const contact = await tab()
+  await contact.goto(url + '/?consultorio=' + office.psychologist_id + '#contato')
+  await contact.locator('.contact').locator('.brand').filter({ hasText: brand }).waitFor()
+  await capture(contact, 'marca-contato')
+  await contact.getByLabel('Consultório', { exact: true }).selectOption(other.psychologist_id)
+  await contact.locator('.brandPreview').waitFor({ state: 'detached' })
+  assert.equal(await contact.locator('.officeLogo').count(), 0)
+  const patient = await tab()
+  await patient.goto(url + '/portal/entrar')
+  await patient.getByLabel('Consultório').selectOption(office.psychologist_id)
+  await patient.getByLabel('E-mail de acesso').fill('teste@example.test')
+  await patient.getByLabel('Senha', { exact: true }).fill(pass)
+  await patient.getByRole('button', { name: 'Entrar', exact: true }).click()
+  await patient.locator('.portal[data-palette=forest] .nextSession').waitFor()
+  await patient.locator('aside .officeLogo').evaluate(async (el) => {
+    await (el as HTMLImageElement).decode()
+  })
+  await capture(patient, 'marca-portal')
+  await patient.getByRole('button', { name: 'Abrir menu' }).click()
+  await patient.getByRole('link', { name: 'Meu Perfil' }).click()
+  const checkbox = patient.getByLabel('Receber lembretes de sessão por e-mail (45 min antes)')
+  await checkbox.press('Space')
+  await patient.getByRole('button', { name: 'Salvar alterações' }).click()
+  await patient.getByText('Preferência salva.').waitFor()
+  await patient.reload()
+  assert.equal(await checkbox.isChecked(), false)
+  await capture(patient, 'marca-perfil')
+  await page.goto(url + '/painel/configuracoes')
+  await button('Restaurar aparência padrão').click()
+  await save.click()
+  await page.getByText('Configurações salvas.').waitFor()
+  await patient.reload()
+  await patient.locator('.portal[data-palette=lilac]').waitFor()
+  assert.equal(await patient.locator('.officeLogo').count(), 0)
+  assert.equal(await checkbox.isChecked(), false)
+  await button('Abrir menu').press('Enter')
+  await button('Sair').click()
+  await page.waitForURL(url + '/entrar')
+  assert.equal(await page.locator('[data-palette]').count(), 0)
   assert.deepEqual(errors, [])
 })

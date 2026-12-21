@@ -872,3 +872,22 @@ BEGIN
  THEN RETURN 'Horário inexistente, ambíguo ou com mudança de fuso durante a sessão ou o intervalo.'; END IF;
  RETURN NULL;
 END $$;
+
+-- Preferências de apresentação independentes do cadastro e da identidade clínica.
+CREATE TABLE IF NOT EXISTS office_preferences (
+ organization_id uuid PRIMARY KEY REFERENCES organizations(id),
+ title text NOT NULL CHECK (char_length(title)<=60),
+ palette text NOT NULL CHECK (palette IN ('lilac','ocean','forest')),
+ portal_brand boolean NOT NULL,
+ logo bytea CHECK (octet_length(logo) BETWEEN 1 AND 262144),
+ reminders boolean NOT NULL,
+ minutes integer CHECK (minutes BETWEEN 1 AND 10080),
+ revision integer NOT NULL DEFAULT 1 CHECK (revision>0)
+);
+CREATE TABLE IF NOT EXISTS patient_preferences (
+ psychologist_id uuid NOT NULL,
+ patient_id uuid NOT NULL,
+ reminders boolean NOT NULL,
+ PRIMARY KEY(psychologist_id,patient_id),
+ FOREIGN KEY(psychologist_id,patient_id) REFERENCES patients(psychologist_id,id) ON DELETE CASCADE
+);

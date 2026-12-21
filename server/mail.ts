@@ -128,8 +128,7 @@ export function createMail(
     .min(1)
     .max(10080)
     .parse(setup.minutes ?? process.env.REMINDER_MINUTES ?? 1440)
-  const lead = minutes * 60000
-  const grace = Math.min(300000, lead / 2)
+
   const token = (id: string) =>
     createHmac('sha256', setup.key)
       .update('psique/mail/' + id)
@@ -140,18 +139,24 @@ export function createMail(
   }
 
   async function reminders() {
-    const now = clock().getTime()
     // A chave é o horário efetivo. Alterar uma solicitação sem mudar o horário não gera novo aviso.
     return (
       await db.query(
         `INSERT INTO mail_outbox(kind,psychologist_id,patient_id,appointment_id,session_start)
    SELECT 'session_reminder',ap.psychologist_id,ap.patient_id,ap.id,ap.starts_at
-   FROM appointments ap JOIN clinics a USING(psychologist_id)
-   JOIN account_access pro ON pro.organization_id=ap.psychologist_id AND pro.id=ap.professional_id
-   WHERE ap.status='scheduled' AND a.active AND pro.membership_role IN ('owner','professional')
-   AND ap.starts_at>$1 AND ap.starts_at<=$2
-   ON CONFLICT DO NOTHING`,
-        [new Date(now + lead - grace), new Date(now + lead)],
+   FROM appointments ap JOIN account_access pro ON pro.organization_id=ap.psychologist_id AND pro.id=ap.professional_id
+   LEFT JOIN office_preferences o ON o.organization_id=ap.psychologist_id
+   LEFT JOIN patient_preferences p ON p.psychologist_id=ap.psychologist_id AND p.patient_id=ap.patient_id
+   CROSS JOIN LATERAL (SELECT make_interval(mins=>coalesce(o.minutes,$2)) AS lead) t
+   WHERE ap.status='scheduled' AND pro.membership_role IN ('owner','professional')
+   AND coalesce(o.reminders,true) AND coalesce(p.reminders,true)
+   AND ap.starts_at>$1::timestamptz+t.lead-least(interval '5 minutes',t.lead/2) AND ap.starts_at<=$1::timestamptz+t.lead
+   AND NOT EXISTS(SELECT FROM mail_outbox j WHERE j.psychologist_id=ap.psychologist_id
+     AND j.appointment_id=ap.id AND j.session_start=ap.starts_at AND j.state<>'discarded')
+   ON CONFLICT (psychologist_id,appointment_id,session_start) DO UPDATE
+     SET state='pending',retry_at='-infinity'
+     WHERE mail_outbox.state='discarded'`,
+        [clock(), minutes],
       )
     ).rowCount
   }
@@ -206,6 +211,16 @@ export function createMail(
       return
     }
     const keys = [j.psychologist_id, j.patient_id]
+    // Mesma ordem de locks da agenda e das configurações.
+    if (
+      j.kind === 'session_reminder' &&
+      !(
+        await tx.query('SELECT FROM organizations WHERE id=$1 AND active FOR SHARE', [
+          j.psychologist_id,
+        ])
+      ).rowCount
+    )
+      return
     const recipient = ` FROM patients p JOIN organizations a ON a.id=p.psychologist_id JOIN professional_profiles pr ON pr.organization_id=p.psychologist_id AND pr.account_id=p.professional_id
     WHERE p.psychologist_id=$1 AND p.id=$2 AND a.active`
     if (j.kind === 'patient_invite' || j.kind === 'patient_reset') {
@@ -273,6 +288,20 @@ export function createMail(
         text: 'Confira a simulação no extrato do portal. Nenhum pagamento real é necessário.',
         path: '/portal/financeiro#simulacao-' + j.charge_id,
       }
+    // A consulta acima bloqueou paciente e organização até a publicação.
+    // Ler novamente após a espera inclusive quando ainda não havia preferências.
+    const {
+      rows: [prefs],
+    } = await tx.query(
+      `SELECT coalesce(o.minutes,$3) AS minutes FROM (VALUES (1)) seed(n)
+       LEFT JOIN office_preferences o ON o.organization_id=$1
+       LEFT JOIN patient_preferences p ON p.psychologist_id=$1 AND p.patient_id=$2
+       WHERE coalesce(p.reminders,true) AND coalesce(o.reminders,true)`,
+      [...keys, minutes],
+    )
+    if (!prefs) return
+    const lead = prefs.minutes * 60000
+    const grace = Math.min(300000, lead / 2)
     const delay = clock().getTime() + lead - j.session_start.getTime()
     if (delay < 0 || delay >= grace) return
     const localZone = p.calendar_zone ?? zone
@@ -371,5 +400,5 @@ export function createMail(
       clearTimeout(timer)
     }
   }
-  return { issue, run, flush, start, reminders, simulation }
+  return { issue, run, flush, start, reminders, simulation, minutes }
 }

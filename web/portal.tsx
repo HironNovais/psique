@@ -1,3 +1,4 @@
+import { PatientReminders } from './preferences.tsx'
 import { Statement, unpaid, total } from './charges.tsx'
 import { useRef, useState } from 'react'
 import {
@@ -305,7 +306,7 @@ function Sessions({ data, open }: { data: PortalData; open: Open }) {
   )
 }
 
-function Profile({ data }: { data: PortalData }) {
+function Profile({ data, update }: { data: PortalData; update: (reminders: boolean) => void }) {
   return (
     <>
       <div className="portalTitle">
@@ -342,6 +343,12 @@ function Profile({ data }: { data: PortalData }) {
           ))}
         </div>
         <p>Para corrigir seus dados, entre em contato com o consultório.</p>
+        <PatientReminders
+          enabled={data.reminders}
+          minutes={data.reminder_minutes}
+          allowed={data.office_reminders}
+          update={update}
+        />
       </section>
     </>
   )
@@ -403,7 +410,7 @@ function RequestDialog({
 export function Portal() {
   const drawer = useRef<HTMLDialogElement>(null)
   const [revision, refresh] = useState(0)
-  const { data, error } = useData<PortalData>('portal/me', revision, true)
+  const { data, error, setData } = useData<PortalData>('portal/me', revision, true)
   const [request, open] = useState<Session>()
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
@@ -427,7 +434,7 @@ export function Portal() {
   const sidebar = (mobile: boolean) => (
     <div className="sidebar">
       <div className="row">
-        <Brand subtitle="Área do Paciente" />
+        <Brand appearance={data.appearance} subtitle="Área do Paciente" />
         {mobile && (
           <button aria-label="Fechar menu" onClick={() => drawer.current?.close()}>
             <X />
@@ -469,7 +476,7 @@ export function Portal() {
     </div>
   )
   return (
-    <div className="public portal layout">
+    <div className="public portal layout" data-palette={data.appearance?.palette}>
       <aside>{sidebar(false)}</aside>
       <dialog
         ref={drawer}
@@ -490,7 +497,7 @@ export function Portal() {
           >
             <Menu />
           </button>
-          <strong>Psique · Portal do Paciente</strong>
+          <strong>{data.appearance?.title || 'Psique'} · Portal do Paciente</strong>
           <span className="avatar">{initials(data.name)}</span>
         </header>
         <main>
@@ -507,7 +514,7 @@ export function Portal() {
             </p>
           )}
           {location.pathname === '/portal/perfil' ? (
-            <Profile data={data} />
+            <Profile data={data} update={(reminders) => setData((p) => p && { ...p, reminders })} />
           ) : location.pathname === '/portal/financeiro' ? (
             <Statement
               simulation={data.simulation}

@@ -1,0 +1,241 @@
+[data-palette='ocean'] {
+  --action: #205ba6;
+  --dark: #164483;
+  --primary: #2568bd;
+  --soft: #e6f1ff;
+  --border: #bfd8fa;
+  --glow: 0 4px 14px #205ba62e;
+  --tint: #f4f8ff;
+}
+[data-palette='forest'] {
+  --action: #096955;
+  --dark: #075244;
+  --primary: #087864;
+  --soft: #dcf5ec;
+  --border: #acddce;
+  --glow: 0 4px 14px #0969552e;
+  --tint: #f3fbf8;
+}
+[data-palette='lilac'] {
+  --primary: #7c5cfa;
+  --action: #6543e8;
+  --dark: #5737d6;
+  --soft: #efeafe;
+  --border: #d9cffc;
+  --glow: 0 4px 14px #7c5cfa42;
+  --tint: #f7f5ff;
+}
+.portal[data-palette='lilac'] {
+  --action: #6a48f5;
+  --border: #ddd3fd;
+}
+[data-palette] .secondary:not(:hover),
+[data-palette] .mobile {
+  background: var(--tint);
+}
+[data-palette] .nextSession > div > span {
+  background: var(--dark);
+}
+[data-palette] input:focus-visible,
+[data-palette] select:focus-visible {
+  outline: 3px solid var(--dark);
+  outline-offset: 2px;
+}
+.brand,
+.brand > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.officeLogo {
+  object-fit: contain;
+  flex: none;
+  background: white;
+  border-radius: 8px;
+}
+.practiceForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(285px, 1fr);
+  align-items: start;
+  gap: 24px;
+}
+.practiceFields,
+.palettes {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  margin: 0;
+}
+.practiceSide,
+.practiceFields {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+.practiceSide {
+  position: sticky;
+  top: 98px;
+}
+.practiceCard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 24px;
+  min-width: 0;
+}
+.practiceCard h2 {
+  font-size: 17px;
+}
+.practiceCard label,
+.palettes legend {
+  font-weight: 600;
+  font-size: 13px;
+  color: #1e1b2e;
+}
+.practiceCard p {
+  line-height: 1.65;
+}
+.practiceCard p svg {
+  height: 15px;
+  width: 15px;
+  vertical-align: middle;
+}
+.practiceCard input:not([type='checkbox']) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 7px;
+  font-weight: 400;
+}
+.practiceCard input[type='file'] {
+  font-size: 12px;
+  padding: 8px;
+}
+.practiceCard input::file-selector-button {
+  border: 0;
+  border-radius: 7px;
+  background: var(--soft);
+  color: var(--dark);
+  padding: 7px;
+  cursor: pointer;
+}
+.palettes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.palettes legend {
+  margin-bottom: 8px;
+}
+.palettes button {
+  padding: 8px 12px;
+  font-size: 12px;
+  border-color: var(--border);
+  gap: 8px;
+}
+.palettes button[aria-pressed='true'] {
+  border-color: var(--dark);
+  color: var(--dark);
+  background: var(--soft);
+}
+.palettes button span {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--action);
+  color: white;
+}
+.practiceCard .preference,
+.patientPrefs .preference {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+.preference input {
+  flex: none;
+  min-height: 18px;
+  min-width: 18px;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--dark);
+  margin: 0;
+  cursor: pointer;
+}
+.practiceCard .button {
+  justify-content: flex-start;
+}
+.practiceCard .button svg:last-child {
+  margin-left: auto;
+}
+.brandPreview {
+  padding: 16px;
+  border: 1px solid var(--border);
+  background: var(--tint);
+  border-radius: 12px;
+  min-width: 0;
+}
+.previewSession {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  background: var(--action);
+  font-size: 14px;
+  font-weight: 700;
+  border-radius: 12px;
+  box-shadow: var(--glow);
+  color: white;
+  padding: 16px;
+}
+.patientPrefs {
+  display: grid;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.patientPrefs > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+.patientPrefs .primary:disabled {
+  opacity: 1;
+  cursor: default;
+  color: var(--muted);
+  background: var(--tint, #f7f5ff);
+  box-shadow: none;
+}
+.patientPrefs label {
+  color: inherit;
+}
+@media (max-width: 639px) {
+  .patientPrefs button {
+    width: 100%;
+  }
+}
+@media (max-width: 840px) {
+  .practiceForm {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .practiceFields,
+  .practiceSide {
+    display: contents;
+  }
+  .practiceSide > section:first-child {
+    grid-row: 2;
+  }
+
+  .practiceCard {
+    padding: 16px;
+  }
+  .practiceCard input:not([type='file']) {
+    font-size: 16px;
+  }
+}

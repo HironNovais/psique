@@ -1,4 +1,5 @@
 import type { Mail } from './mail.ts'
+import { portalBrand } from './preferences.ts'
 import { statement } from './charges.ts'
 import type { FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
@@ -46,7 +47,11 @@ export async function portalRoutes(
       rows: [data],
     } = await db.query(
       `WITH viewer AS (${viewer})
-    SELECT coalesce(v.calendar_zone,$2) AS zone,v.name,v.email,v.frequency,v.professional,v.professional_active,v.crp,${mail.simulation ? statement : "'[]'::json AS charges"},
+    SELECT ${portalBrand} AS appearance,
+    coalesce((SELECT minutes FROM office_preferences WHERE organization_id=v.psychologist_id),$6::integer) AS reminder_minutes,
+    coalesce((SELECT reminders FROM office_preferences WHERE organization_id=v.psychologist_id),true) AS office_reminders,
+    coalesce((SELECT reminders FROM patient_preferences WHERE psychologist_id=v.psychologist_id AND patient_id=v.id),true) AS reminders,
+    coalesce(v.calendar_zone,$2) AS zone,v.name,v.email,v.frequency,v.professional,v.professional_active,v.crp,${mail.simulation ? statement : "'[]'::json AS charges"},
       to_char($3::timestamptz AT TIME ZONE coalesce(v.calendar_zone,$2),'YYYY-MM-DD') AS today,
       ARRAY(SELECT row_to_json(item) FROM (
         SELECT ap.id,mode,status,revision,request_status,${callAccess} AS call_access,
@@ -59,10 +64,23 @@ export async function portalRoutes(
           starts_at<=$3 AS started,ends_at<=$3 AS ended
         FROM appointments ap ${callJoin} WHERE ap.psychologist_id=v.psychologist_id AND ap.patient_id=v.id
         ORDER BY starts_at,ap.id) item) AS items FROM viewer v`,
-      [portalToken(req), zone, clock(), before, after],
+      [portalToken(req), zone, clock(), before, after, mail.minutes],
     )
     if (!data) return reply.code(401).send(expired)
     return { ...data, simulation: mail.simulation }
+  })
+  app.put('/api/portal/reminders', async (req, reply) => {
+    z.strictObject({}).parse(req.query)
+    const { reminders } = z.strictObject({ reminders: z.boolean() }).parse(req.body)
+    const saved = await db.query(
+      `WITH viewer AS (${viewer} FOR SHARE OF a,s FOR UPDATE OF p)
+      INSERT INTO patient_preferences(psychologist_id,patient_id,reminders)
+      SELECT psychologist_id,id,$2 FROM viewer
+      ON CONFLICT(psychologist_id,patient_id) DO UPDATE SET reminders=$2`,
+      [portalToken(req), reminders],
+    )
+    if (!saved.rowCount) return reply.code(401).send(expired)
+    return { reminders }
   })
   app.post('/api/portal/appointments/:id/request', async (req, reply) => {
     z.strictObject({}).parse(req.query)

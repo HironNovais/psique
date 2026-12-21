@@ -16,7 +16,7 @@ import {
   UserRound,
 } from 'lucide-react'
 import { Signup, ActivateSignup } from './signup.tsx'
-import type { Professional, SignupInfo } from '../contracts.ts'
+import type { Appearance, Professional, SignupInfo } from '../contracts.ts'
 import { Brand, Feedback, Load, useData, useForm } from './common.tsx'
 import { PortalLogin, PortalLink } from './portal-access.tsx'
 import { GoogleReturn } from './google.tsx'
@@ -30,10 +30,19 @@ import '@fontsource/plus-jakarta-sans/latin-700.css'
 import './style.css'
 import './portal.css'
 import './site.css'
+import './preferences.css'
 
 function ContactForm() {
   const { data, error } = useData<Professional[]>('professionals')
   const [done, setDone] = useState(false)
+  const [selection, select] = useState<string | null>(null)
+  const requested = new URLSearchParams(location.search).get('consultorio')
+  const office =
+    data?.find((p) => p.psychologist_id === (selection ?? requested))?.psychologist_id ?? ''
+  const visual = useData<{ appearance: Appearance | null }>(
+    office ? 'professionals/' + office + '/appearance' : null,
+  )
+  const appearance = office ? visual.data?.appearance : null
   const form = useForm('leads', () => setDone(true))
   if (!data) return <Load error={error} />
   if (!data.length)
@@ -49,8 +58,19 @@ function ContactForm() {
       </div>
     )
   return (
-    <form noValidate onSubmit={form.submit}>
+    <form
+      noValidate
+      onSubmit={form.submit}
+      data-palette={appearance?.palette}
+      onChange={(e) => {
+        if (e.target instanceof HTMLSelectElement) {
+          visual.setData(undefined)
+          select(e.target.value)
+        }
+      }}
+    >
       {form.field('psychologist_id', 'Consultório', {
+        defaultValue: office,
         choices: (
           <>
             <option value="">Escolha um consultório</option>
@@ -63,6 +83,11 @@ function ContactForm() {
           </>
         ),
       })}
+      {appearance && (
+        <div className="brandPreview">
+          <Brand appearance={appearance} subtitle="Consultório selecionado" preview />
+        </div>
+      )}
       {form.field('name', 'Seu nome', {
         autoComplete: 'name',
         placeholder: 'Como podemos chamar você?',
@@ -364,6 +389,7 @@ const pages: Record<string, React.ReactNode> = {
   '/painel/integracoes': <Panel />,
   '/painel/google/retorno': <GoogleReturn />,
   '/equipe/aceitar': <AcceptTeam />,
+  '/painel/configuracoes': <Panel />,
   '/painel/equipe': <Panel />,
   '/painel/contatos': <Panel />,
   '/painel/agenda': <Panel />,
