@@ -1,6 +1,19 @@
 import { useEffect, useRef, useState, type SubmitEvent, type ReactNode } from 'react'
 import { Leaf, X } from 'lucide-react'
 
+export function useLinkToken() {
+  const [token] = useState(() => location.hash.slice(1))
+  useEffect(() => {
+    history.replaceState(null, '', location.pathname)
+    const followReplacement = () => {
+      if (location.hash) location.reload()
+    }
+    window.addEventListener('hashchange', followReplacement)
+    return () => window.removeEventListener('hashchange', followReplacement)
+  }, [])
+  return token
+}
+
 export function chargeFragment() {
   return /^#simulacao-[a-f0-9-]{36}$/.test(location.hash) ? location.hash : ''
 }

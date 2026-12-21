@@ -16,6 +16,7 @@ import { Brand, Feedback, Load, useData, useForm } from './common.tsx'
 import { PortalLogin, PortalLink } from './portal-access.tsx'
 import { GoogleReturn } from './google.tsx'
 import { Portal } from './portal.tsx'
+import { AcceptTeam } from './team.tsx'
 import { Panel } from './panel.tsx'
 import '@fontsource/plus-jakarta-sans/latin-400.css'
 import '@fontsource/plus-jakarta-sans/latin-500.css'
@@ -151,7 +152,7 @@ function Login() {
         <Brand />
         <div>
           <h1>Área profissional</h1>
-          <p>Acesso para psicólogos e Super Admin.</p>
+          <p>Acesso para profissionais, equipe e Super Admin.</p>
         </div>
         {location.search === '?expirada' && (
           <p role="status" className="notice">
@@ -241,6 +242,8 @@ const pages: Record<string, React.ReactNode> = {
   '/painel/assinatura': <Panel />,
   '/painel/integracoes': <Panel />,
   '/painel/google/retorno': <GoogleReturn />,
+  '/equipe/aceitar': <AcceptTeam />,
+  '/painel/equipe': <Panel />,
   '/painel/contatos': <Panel />,
   '/painel/agenda': <Panel />,
   '/painel/pacientes': <Panel />,

@@ -315,3 +315,74 @@ export type ChargeList = {
     fee_cents: number | null
   }[]
 }
+
+export const teamRole = z.enum(['professional', 'secretary', 'manager'], 'Escolha uma função.')
+export type TeamRole = z.infer<typeof teamRole>
+const assignment = {
+  role: teamRole,
+  activity: z.enum(['psychology', 'other'], 'Escolha a atividade.').optional(),
+  crp: psychologist.shape.crp.optional(),
+}
+function validAssignment(
+  data: { role: TeamRole; activity?: string; crp?: string },
+  ctx: z.RefinementCtx,
+) {
+  if ((data.role === 'professional') !== !!data.activity)
+    ctx.addIssue({
+      code: 'custom',
+      path: ['activity'],
+      message: 'Informe a atividade apenas para profissionais.',
+    })
+  if ((data.activity === 'psychology') !== !!data.crp)
+    ctx.addIssue({
+      code: 'custom',
+      path: ['crp'],
+      message: 'O CRP é obrigatório somente para psicologia.',
+    })
+}
+export const teamInvite = z
+  .strictObject({
+    name: name.refine((n) => !n.includes('\0'), 'Informe um nome válido.'),
+    email,
+    ...assignment,
+  })
+  .superRefine(validAssignment)
+export const teamRevision = z.strictObject({ revision })
+export const teamChange = teamRevision.extend(assignment).superRefine(validAssignment)
+export const teamAcceptance = linkCheck
+  .extend({
+    role: teamRole,
+    consent: z.literal('yes', 'Confirme a função e o consultório.'),
+    password: password.optional(),
+    confirmation: z.string().optional(),
+  })
+  .refine((v) => v.password === v.confirmation, {
+    path: ['confirmation'],
+    message: 'As senhas precisam ser iguais.',
+  })
+export type TeamDetails = {
+  name: string
+  email: string
+  role: TeamRole
+  activity: string | null
+  crp: string | null
+}
+export type TeamOffer = TeamDetails & {
+  organization: string
+  returning: boolean
+  expires_at: string
+}
+export type TeamEntry = TeamDetails & {
+  id: string
+  revision: number
+  state: 'active' | 'revoked' | 'pending' | 'expired'
+  expires_at?: string
+}
+export type TeamLog = {
+  id: string
+  name: string
+  role: TeamRole
+  action: 'invited' | 'resent' | 'cancelled' | 'accepted' | 'revoked'
+  occurred_at: string
+}
+export type TeamList = { members: TeamEntry[]; invites: TeamEntry[]; history: TeamLog[] }

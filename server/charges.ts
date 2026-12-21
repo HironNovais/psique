@@ -1,3 +1,4 @@
+import { transaction, ownerWrite } from './owner-access.ts'
 import { timingSafeEqual, randomUUID } from 'node:crypto'
 import { queueCharge, type Mail } from './mail.ts'
 import { z } from 'zod'
@@ -36,21 +37,6 @@ export const statement = `ARRAY(SELECT row_to_json(item) FROM (
  SELECT ${projection} FROM patient_charges c ${linked}
  WHERE c.psychologist_id=v.psychologist_id AND c.patient_id=v.id AND c.state<>'confirming'
  ORDER BY c.due DESC,c.id) item) AS charges`
-
-async function transaction<T>(db: Pool, work: (tx: PoolClient) => Promise<T>) {
-  const tx = await db.connect()
-  try {
-    await tx.query('BEGIN')
-    const result = await work(tx)
-    await tx.query('COMMIT')
-    return result
-  } catch (error) {
-    await tx.query('ROLLBACK')
-    throw error
-  } finally {
-    tx.release()
-  }
-}
 
 async function locked(tx: PoolClient, owner: string, key: string, byReference = false) {
   return (
@@ -178,21 +164,23 @@ export function chargeRoutes(
     // A reserva é confirmada antes do envio. Só o vencedor da restrição única pode criar.
     const {
       rows: [row],
-    } = await db.query<ChargeRequest & { id: string }>(
-      `INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due)
+    } = await ownerWrite(db, owner, req, (tx) =>
+      tx.query<ChargeRequest & { id: string }>(
+        `INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due)
  SELECT ap.psychologist_id,ap.patient_id,ap.id,$4,$5,$6 FROM appointments ap JOIN clinics a USING(psychologist_id)
  WHERE ap.psychologist_id=$1 AND ap.patient_id=$2 AND ap.id=$3 AND ap.revision=$7 AND ap.status<>'cancelled'
  AND a.active FOR SHARE OF ap,a
  ON CONFLICT(psychologist_id,appointment_id) DO NOTHING RETURNING id,psychologist_id,patient_id,appointment_id,reference,cents,method,due::text`,
-      [
-        owner,
-        input.patient_id,
-        input.appointment_id,
-        input.amount,
-        input.method,
-        input.due,
-        input.revision,
-      ],
+        [
+          owner,
+          input.patient_id,
+          input.appointment_id,
+          input.amount,
+          input.method,
+          input.due,
+          input.revision,
+        ],
+      ),
     )
     if (!row)
       return reply
@@ -222,7 +210,7 @@ export function chargeRoutes(
       empty.parse(req.query)
       empty.parse(req.body)
       const { id } = param.parse(req.params)
-      const result = await transaction(db, async (tx) => {
+      const result = await ownerWrite(db, owner, req, async (tx) => {
         const row = await locked(tx, owner, id)
         if (!row || row.state === 'paid' || (action === 'resend' && row.state === 'confirming'))
           return 'missing'

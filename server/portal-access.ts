@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto'
 import type { Mail } from './mail.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { Pool } from 'pg'
+import { ownerWrite } from './owner-access.ts'
+import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { confirmLink, linkCheck, portalLogin, portalRecovery } from '../contracts.ts'
 import { hashPassword, verifyPassword, tokenHash } from './auth.ts'
@@ -28,25 +29,28 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
     .max(1440)
     .parse(process.env.RESET_MINUTES ?? 30)
   // A conta sem senha só aceita convite. Após ativação, só aceita recuperação.
-  async function issue(clinic: string, target: string, invite: boolean) {
+  async function issue(clinic: string, target: string, request?: FastifyRequest) {
+    const invite = !!request
     const { id, hash } = mail.issue()
-    const result = await db.query(
-      `WITH recipient AS (
+    const write = (tx: Pool | PoolClient) =>
+      tx.query(
+        `WITH recipient AS (
       UPDATE patients p SET link_hash=$3,link_expires_at=clock_timestamp()+$4*interval '1 minute',
         link_clinic_version=a.portal_version
        FROM clinics a WHERE p.psychologist_id=$1 AND a.psychologist_id=p.psychologist_id AND a.active
        AND ${invite ? 'p.id=$2 AND p.portal_password IS NULL' : 'p.email=$2 AND p.portal_password IS NOT NULL'}
        RETURNING p.psychologist_id,p.id)
       INSERT INTO mail_outbox(id,kind,psychologist_id,patient_id) SELECT $5,$6,psychologist_id,id FROM recipient`,
-      [
-        clinic,
-        target,
-        hash,
-        invite ? hours * 60 : reset,
-        id,
-        invite ? 'patient_invite' : 'patient_reset',
-      ],
-    )
+        [
+          clinic,
+          target,
+          hash,
+          invite ? hours * 60 : reset,
+          id,
+          invite ? 'patient_invite' : 'patient_reset',
+        ],
+      )
+    const result = request ? await ownerWrite(db, clinic, request, write) : await write(db)
     if (result.rowCount) await mail.flush(id)
     return !!result.rowCount
   }
@@ -56,7 +60,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
     z.strictObject({}).parse(req.query)
     z.strictObject({}).parse(req.body ?? {})
     const { id } = z.strictObject({ id: z.uuid() }).parse(req.params)
-    if (!(await issue(clinic, id, true)))
+    if (!(await issue(clinic, id, req)))
       return reply.code(409).send({ message: 'Paciente indisponível ou com acesso já ativado.' })
     return reply.code(202).send({ local: true })
   })
@@ -64,7 +68,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
     const { email, psychologist_id } = portalRecovery.parse(req.body)
     const minimum = delay(200)
     try {
-      await issue(psychologist_id, email, false)
+      await issue(psychologist_id, email)
     } catch {
       console.error('Falha na caixa local de recuperação do portal.')
     }

@@ -1,3 +1,4 @@
+import { teamRoutes } from './team.ts'
 import { allowed, type Permission, registerPractice, directoryFields } from './organizations.ts'
 import { receiveLead, pendingReviews, keepSeparate } from './leads.ts'
 import { withCreationAccess } from './db.ts'
@@ -103,7 +104,10 @@ export async function createApp(
           .code(409)
           .send({ message: 'Revise os campos.', fields: { [field]: ['Já cadastrado.'] } })
       }
-      if (error.code === '23503' && error.constraint === 'appointment_patient') {
+      if (
+        error.code === '23503' &&
+        ['appointment_patient', 'assigned_patient'].includes(error.constraint ?? '')
+      ) {
         return reply.code(409).send({
           message:
             'Não é possível excluir este paciente. Há consultas vinculadas, inclusive no histórico.',
@@ -195,6 +199,13 @@ export async function createApp(
     }
     return { ...user, simulation: user.role !== 'staff' && simulation }
   }
+  teamRoutes(
+    app,
+    db,
+    async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
+    mail,
+    clock,
+  )
   chargeRoutes(
     app,
     db,
@@ -337,6 +348,8 @@ export async function createApp(
       '/portal/recuperar',
       '/portal/redefinir',
       '/painel',
+      '/painel/equipe',
+      '/equipe/aceitar',
       '/painel/cobrancas',
       '/painel/assinatura',
       '/painel/integracoes',

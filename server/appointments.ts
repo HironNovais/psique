@@ -1,3 +1,4 @@
+import { requireOwner } from './owner-access.ts'
 import { mayCreate } from './db.ts'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
@@ -203,6 +204,7 @@ export async function appointmentRoutes(
         [owner],
       )
       if (!lock.rowCount) throw new BookingError('Conta indisponível.', undefined, 403)
+      await requireOwner(client, owner, req)
       if (req.method === 'POST' && !(await mayCreate(client, owner, day.format(clock()))))
         throw new BookingError('Regularize a assinatura para criar consultas.', undefined, 403)
       const result =

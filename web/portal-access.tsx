@@ -1,7 +1,17 @@
 import { useEffect, useState } from 'react'
 import { MailCheck, LockKeyhole } from 'lucide-react'
 import type { Professional, LinkDetails } from '../contracts.ts'
-import { api, chargeFragment, Brand, Feedback, Load, message, useData, useForm } from './common.tsx'
+import {
+  useLinkToken,
+  api,
+  chargeFragment,
+  Brand,
+  Feedback,
+  Load,
+  message,
+  useData,
+  useForm,
+} from './common.tsx'
 
 export function PortalLogin({ recover = false }: { recover?: boolean }) {
   const [done, setDone] = useState(false)
@@ -73,20 +83,12 @@ export function PortalLogin({ recover = false }: { recover?: boolean }) {
 }
 
 export function PortalLink({ reset = false }: { reset?: boolean }) {
-  const [token] = useState(() => location.hash.slice(1))
+  const token = useLinkToken()
   const [details, setDetails] = useState<LinkDetails>()
   const [error, setError] = useState('')
   const [done, setDone] = useState(false)
   const endpoint = reset ? 'portal/password/reset' : 'portal/activate'
   useEffect(() => {
-    const followReplacement = () => {
-      if (location.hash) location.reload()
-    }
-    window.addEventListener('hashchange', followReplacement)
-    return () => window.removeEventListener('hashchange', followReplacement)
-  }, [])
-  useEffect(() => {
-    history.replaceState(null, '', location.pathname)
     if (!/^[0-9a-f]{64}$/.test(token)) {
       setError('Link incompleto. Solicite outro link.')
       return

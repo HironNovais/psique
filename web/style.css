@@ -1373,3 +1373,66 @@ nav .button[aria-current] {
     padding: 10px;
   }
 }
+
+.teamConsent {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+}
+.teamConsent input {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--dark);
+}
+.teamTable .sectionTitle {
+  flex-wrap: wrap;
+}
+.teamTable .actions {
+  gap: 4px;
+}
+.teamTable th:first-child {
+  width: 31%;
+}
+.teamTable th:last-child {
+  width: 26%;
+}
+.teamTable .actions button {
+  margin: 0;
+}
+@media (max-width: 800px) {
+  .teamTable .actions {
+    justify-content: flex-start;
+  }
+}
+
+.teamActivity {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 12px;
+}
+@media (max-width: 374px) {
+  .teamActivity input,
+  .teamActivity select {
+    padding-inline: 6px;
+  }
+  .teamActivity {
+    gap: 8px;
+  }
+}
+@media (max-height: 700px) {
+  dialog .teamForm {
+    gap: 10px;
+    padding: 14px 16px;
+  }
+  .teamForm .notice {
+    padding: 8px;
+  }
+  .teamForm .actions {
+    gap: 6px;
+  }
+  .teamForm .actions button {
+    padding-inline: 9px;
+  }
+}

@@ -10,7 +10,7 @@ import { fakePlatform } from './platform-fake.ts'
 import { syncBilling } from '../server/billing.ts'
 import { createApp } from '../server/app.ts'
 import { localDelivery } from '../server/mail.ts'
-import { fixture, seedMember } from './fixture.ts'
+import { fixture } from './fixture.ts'
 
 async function capture(page: Page, name: string) {
   for (const [width, height] of [
@@ -42,6 +42,18 @@ async function capture(page: Page, name: string) {
       [],
       name + ' ' + width + ' controles',
     )
+    if (name === 'equipe-convite') {
+      assert.ok(
+        await page
+          .locator('dialog[open] button.primary')
+          .evaluate(
+            (button) =>
+              button.getBoundingClientRect().bottom <=
+              button.closest('dialog')!.getBoundingClientRect().bottom,
+          ),
+        'Gerar convite visível em ' + width,
+      )
+    }
     if (name === 'contatos-revisao') {
       assert.ok(
         await page
@@ -150,30 +162,6 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
     await visitor.getByText('Contato enviado').waitFor()
   }
   assert.deepEqual(await visitor.context().cookies(), [])
-  const organization = (await db.query('SELECT id FROM organizations')).rows[0].id
-  const secretary = await seedMember(
-    db,
-    organization,
-    'secretary',
-    'equipe@example.test',
-    randomBytes(18).toString('hex'),
-  )
-  const team = await open()
-  await team.getByText('Área profissional').click()
-  await enter(team, secretary)
-  await button(team, 'Revisar').waitFor()
-  await capture(team, 'equipe-contatos')
-  await team.goto(url + '/painel/assinatura')
-  await team.getByRole('heading', { name: 'Contatos', exact: true }).waitFor()
-  assert.equal(await button(team, 'Novo paciente').count(), 0)
-  assert.equal(await team.getByText('Minha Assinatura').count(), 0)
-  await button(team, 'Abrir menu').click()
-  assert.deepEqual(await team.locator('dialog[open] nav a').allTextContents(), ['Contatos'])
-  await team.keyboard.press('Escape')
-  await db.query('UPDATE memberships SET active=false WHERE account_id=$1', [secretary.id])
-  await team.reload()
-  await team.waitForURL(url + '/entrar?expirada')
-  await team.close()
   await visitor.getByText('Área profissional').click()
   await enter(visitor, account)
   const menu = button(visitor, 'Abrir menu')
@@ -186,6 +174,84 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
       .click()
     await visitor.getByRole('heading', { name: label, level: 1 }).waitFor()
   }
+  await navigate('Equipe')
+  const secretary = { email: 'equipe@example.test', password: randomBytes(18).toString('hex') }
+  const teamFiles = new Set<string>()
+  async function teamLetter() {
+    const fresh = (await readdir(outbox)).filter((name) => !teamFiles.has(name))
+    assert.equal(fresh.length, 1)
+    teamFiles.add(fresh[0])
+    const letter = JSON.parse(await readFile(join(outbox, fresh[0]), 'utf8'))
+    assert.equal(letter.type, 'team_invite')
+    return url + letter.path
+  }
+  await button(visitor, 'Convidar integrante').click()
+  await visitor.getByLabel('Nome completo').fill('Renata Exemplo')
+  await visitor.getByLabel('E-mail do integrante').fill(secretary.email)
+  await visitor.getByLabel('Função', { exact: true }).selectOption('professional')
+  await visitor.getByLabel('Atividade', { exact: true }).selectOption('psychology')
+  await visitor.getByLabel('CRP', { exact: true }).waitFor()
+  await capture(visitor, 'equipe-convite')
+  await visitor.getByLabel('Função', { exact: true }).selectOption('secretary')
+  assert.equal(await visitor.getByLabel('CRP', { exact: true }).count(), 0)
+  await button(visitor, 'Gerar convite').click()
+  await button(visitor, 'Reenviar').waitFor()
+  await capture(visitor, 'equipe-pendente')
+  const original = await teamLetter()
+  await button(visitor, 'Reenviar').click()
+  await button(visitor, 'Confirmar reenvio').click()
+  await visitor.getByText('Convite reenviado', { exact: true }).waitFor()
+  const team = await open()
+  await team.goto(original)
+  await team.getByText(/Convite inválido ou vencido/).waitFor()
+  await team.goto(await teamLetter())
+  await button(team, 'Aceitar convite').waitFor()
+  assert.equal(team.url(), url + '/equipe/aceitar')
+  await capture(team, 'equipe-aceite')
+  await team.getByLabel('Criar senha').fill(secretary.password)
+  await team.getByLabel('Confirmar senha').fill(secretary.password)
+  await team.getByRole('checkbox').check()
+  await button(team, 'Aceitar convite').click()
+  await team.getByText(/Convite aceito/).waitFor()
+  await team.getByText('Entrar na área profissional').click()
+  await enter(team, secretary)
+  await button(team, 'Revisar').waitFor()
+  await capture(team, 'equipe-contatos')
+  await team.goto(url + '/painel/assinatura')
+  await team.getByRole('heading', { name: 'Contatos', exact: true }).waitFor()
+  assert.equal(await button(team, 'Novo paciente').count(), 0)
+  assert.equal(await team.getByText('Minha Assinatura').count(), 0)
+  await button(team, 'Abrir menu').click()
+  assert.deepEqual(await team.locator('dialog[open] nav a').allTextContents(), ['Contatos'])
+  await team.keyboard.press('Escape')
+  await visitor.reload()
+  await button(visitor, 'Revogar acesso').click()
+  await button(visitor, 'Confirmar revogação').click()
+  await visitor.getByText('Revogado', { exact: true }).waitFor()
+  await capture(visitor, 'equipe-revogada')
+  await team.reload()
+  await team.waitForURL(url + '/entrar?expirada')
+  await button(visitor, 'Convidar novamente').click()
+  await visitor.getByLabel('Função', { exact: true }).selectOption('professional')
+  await visitor.getByLabel('Atividade', { exact: true }).selectOption('other')
+  await button(visitor, 'Gerar novo convite').click()
+  await button(visitor, 'Reenviar').waitFor()
+  await team.goto(await teamLetter())
+  await team.getByText('Sua senha permanece a mesma.').waitFor()
+  assert.equal(await team.locator('input[type=password]').count(), 0)
+  await team.getByRole('checkbox').check()
+  await button(team, 'Aceitar convite').click()
+  await team.getByText(/Convite aceito/).waitFor()
+  await team.getByText('Entrar na área profissional').click()
+  await enter(team, secretary)
+  await team
+    .getByText(/Somente leitura/)
+    .first()
+    .waitFor()
+  await team.getByText('Contato de teste').first().waitFor()
+  assert.equal(await button(team, 'Revisar').count(), 0)
+  await team.close()
+  await navigate('Visão Geral')
   await visitor.getByText('Cadastros internos').waitFor()
   await capture(visitor, 'visao-vazia')
   await navigate('Disponibilidade')
@@ -368,7 +434,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await capture(visitor, 'recuperar')
   await button(visitor, 'Solicitar link').click()
   await visitor.getByText(/caixa de saída local/).waitFor()
-  const [file] = await readdir(outbox)
+  const [file] = (await readdir(outbox)).filter((name) => !teamFiles.has(name))
   const receipt = JSON.parse(await readFile(join(outbox, file), 'utf8'))
   assert.equal(receipt.email, account.email)
   await visitor.goto(url + receipt.path)
@@ -433,7 +499,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   const staffJoin = visitor.getByRole('link', { name: 'Entrar na Chamada' })
   assert.equal(await staffJoin.count(), 0)
   await navigate('Pacientes')
-  const used = new Set([file])
+  const used = new Set([file, ...teamFiles])
   async function delivery(type = 'patient_invite') {
     const fresh = (await readdir(outbox)).filter((name) => !used.has(name))
     assert.equal(fresh.length, 1)

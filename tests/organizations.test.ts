@@ -112,7 +112,7 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
     return Promise.all(
       names.map(async (name) => {
         const { rows } = await db.query(
-          `SELECT to_jsonb(t)-'reviewed_by' AS record FROM ${name} t ORDER BY to_jsonb(t)`,
+          `SELECT to_jsonb(t)-'reviewed_by'-'team_invite_id'-'professional_id' AS record FROM ${name} t ORDER BY record`,
         )
         assert.ok(rows.length, name)
         return rows
@@ -122,6 +122,15 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
   const before = await snapshot(tables)
   await initialize(db)
   assert.deepEqual(await snapshot(tables), before)
+  for (const table of ['patients', 'appointments', 'availability']) {
+    assert.equal(
+      (
+        await db.query(`SELECT FROM ${table} t JOIN memberships m ON m.organization_id=t.psychologist_id AND m.role='owner'
+    WHERE t.professional_id IS DISTINCT FROM m.account_id`)
+      ).rowCount,
+      0,
+    )
+  }
   const after = [
     ...tables,
     'sessions',

@@ -1,4 +1,5 @@
-import { withCreationAccess } from './db.ts'
+import { mayCreate } from './db.ts'
+import { ownerWrite } from './owner-access.ts'
 import { appointmentRoutes } from './appointments.ts'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
@@ -50,12 +51,14 @@ export async function clinicRoutes(
     if (!id) return
     const input = availability.parse(req.body)
     return (
-      await db.query(
-        `INSERT INTO availability (psychologist_id,days,starts_at,ends_at,duration,fee_cents)
+      await ownerWrite(db, id, req, (tx) =>
+        tx.query(
+          `INSERT INTO availability (psychologist_id,days,starts_at,ends_at,duration,fee_cents)
       VALUES ($1,$2,$3,$4,$5,$6)
       ON CONFLICT (psychologist_id) DO UPDATE SET days=$2,starts_at=$3,ends_at=$4,duration=$5,fee_cents=$6
       RETURNING ${schedule}`,
-        [id, input.days, input.starts_at, input.ends_at, input.duration, input.fee],
+          [id, input.days, input.starts_at, input.ends_at, input.duration, input.fee],
+        ),
       )
     ).rows[0]
   })
@@ -72,17 +75,15 @@ export async function clinicRoutes(
     const id = await owner(req, reply)
     if (!id) return
     const input = patient.parse(req.body)
-    const result = await withCreationAccess(
-      db,
-      id,
-      () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock()),
-      (tx) =>
-        tx.query(
-          `INSERT INTO patients (psychologist_id,name,email,frequency,fee_cents)
+    const result = await ownerWrite(db, id, req, async (tx) => {
+      const today = new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
+      if (!(await mayCreate(tx, id, today))) return null
+      return tx.query(
+        `INSERT INTO patients (psychologist_id,name,email,frequency,fee_cents)
      VALUES ($1,$2,$3,$4,$5) RETURNING ${fields}`,
-          [id, input.name, input.email, input.frequency, input.fee],
-        ),
-    )
+        [id, input.name, input.email, input.frequency, input.fee],
+      )
+    })
     if (!result)
       return reply.code(403).send({ message: 'Regularize a assinatura para cadastrar pacientes.' })
     return reply.code(201).send(result.rows[0])
@@ -105,15 +106,17 @@ export async function clinicRoutes(
     if (!ownerId) return
     const { id } = params.parse(req.params)
     const input = patient.parse(req.body)
-    const result = await db.query(
-      `UPDATE patients SET name=$3,email=$4,frequency=$5,fee_cents=$6,
+    const result = await ownerWrite(db, ownerId, req, (tx) =>
+      tx.query(
+        `UPDATE patients SET name=$3,email=$4,frequency=$5,fee_cents=$6,
        portal_password=CASE WHEN email=$4 THEN portal_password END,
        portal_version=portal_version+CASE WHEN email=$4 THEN 0 ELSE 1 END,
        link_hash=CASE WHEN email=$4 THEN link_hash END,
        link_clinic_version=CASE WHEN email=$4 THEN link_clinic_version END,
        link_expires_at=CASE WHEN email=$4 THEN link_expires_at END
       WHERE psychologist_id=$1 AND id=$2 RETURNING ${fields}`,
-      [ownerId, id, input.name, input.email, input.frequency, input.fee],
+        [ownerId, id, input.name, input.email, input.frequency, input.fee],
+      ),
     )
     return result.rows[0] ?? missing(reply)
   })
@@ -121,10 +124,9 @@ export async function clinicRoutes(
     const ownerId = await owner(req, reply)
     if (!ownerId) return
     const { id } = params.parse(req.params)
-    const result = await db.query('DELETE FROM patients WHERE psychologist_id=$1 AND id=$2', [
-      ownerId,
-      id,
-    ])
+    const result = await ownerWrite(db, ownerId, req, (tx) =>
+      tx.query('DELETE FROM patients WHERE psychologist_id=$1 AND id=$2', [ownerId, id]),
+    )
     if (!result.rowCount) return missing(reply)
     return { deleted: true }
   })

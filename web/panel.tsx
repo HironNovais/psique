@@ -31,6 +31,7 @@ import type { Profile, Contact, LeadReview, Account } from '../contracts.ts'
 
 import { Charges, unpaid } from './charges.tsx'
 import { Billing } from './billing.tsx'
+import { Team } from './team.tsx'
 import { Integrations, MeetingDialog } from './google.tsx'
 import { Overview, PatientDialog, Patients, Settings } from './clinic.tsx'
 import { Agenda, BookingDialog, type ScheduleAction, type Filter } from './agenda.tsx'
@@ -44,6 +45,7 @@ const navigation = [
   { title: 'Disponibilidade', path: '/painel/disponibilidade', icon: CalendarClock },
   { title: 'Contatos', path: '/painel/contatos', icon: Inbox },
   { title: 'Minha Assinatura', path: '/painel/assinatura', icon: CreditCard },
+  { title: 'Equipe', path: '/painel/equipe', icon: Users },
   { title: 'Integrações', path: '/painel/integracoes', icon: Plug },
 ]
 const billingPage = location.pathname === '/painel/assinatura'
@@ -591,6 +593,7 @@ export function Panel() {
         Contatos: 'Solicitações enviadas pelo formulário público.',
         'Minha Assinatura': 'Acompanhe seu plano e suas faturas do Psique.',
         'Assinaturas e faturas': 'Receita recorrente e pagamentos dos profissionais.',
+        Equipe: 'Gerencie as funções e os acessos da sua equipe.',
         Integrações: 'Gerencie as conexões do consultório.',
         Disponibilidade: 'Horários e valores padrão para o atendimento.',
       }[title]
@@ -661,7 +664,7 @@ export function Panel() {
                 </p>
               </div>
             </div>
-            {staff || (admin && finance) ? null : admin ? (
+            {staff || title === 'Equipe' || (admin && finance) ? null : admin ? (
               <button ref={add} className="primary" onClick={() => setCreating(true)}>
                 <UserPlus />
                 Novo psicólogo
@@ -758,6 +761,8 @@ export function Panel() {
                 />
               ) : title === 'Integrações' ? (
                 <Integrations simulation={profile.simulation} />
+              ) : title === 'Equipe' ? (
+                <Team />
               ) : title === 'Contatos' ? (
                 <Contacts />
               ) : !summary.data ? (

@@ -7,10 +7,16 @@ import { z } from 'zod'
 import { tokenHash } from './auth.ts'
 
 type Kind =
-  'account_reset' | 'patient_invite' | 'patient_reset' | 'patient_charge' | 'session_reminder'
+  | 'team_invite'
+  | 'account_reset'
+  | 'patient_invite'
+  | 'patient_reset'
+  | 'patient_charge'
+  | 'session_reminder'
 type Job = {
   id: string
   kind: Kind
+  team_invite_id: string
   psychologist_id: string
   patient_id: string
   account_id: string
@@ -152,6 +158,23 @@ export function createMail(
     const reset = {
       subject: 'Redefinição de senha',
       text: 'Abra o link privado para definir uma nova senha. Se você não solicitou a alteração, ignore esta mensagem.',
+    }
+    if (j.kind === 'team_invite') {
+      const {
+        rows: [invite],
+      } = await tx.query(
+        `SELECT email,expires_at FROM eligible_team_invites
+          WHERE organization_id=$1 AND id=$2 AND token_hash=$3 FOR SHARE`,
+        [j.psychologist_id, j.team_invite_id, tokenHash(token(j.id))],
+      )
+      if (!invite || invite.expires_at <= clock()) return
+      return {
+        ...base,
+        ...invite,
+        path: '/equipe/aceitar#' + token(j.id),
+        subject: 'Convite para a equipe do Psique',
+        text: 'Confira o consultório e a função antes de aceitar. Se não reconhecer o convite, ignore esta mensagem.',
+      }
     }
     if (j.kind === 'account_reset') {
       const {

@@ -1,7 +1,8 @@
+import { ownerWrite } from './owner-access.ts'
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import type { FastifyInstance, FastifyReply } from 'fastify'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool } from 'pg'
 import type { Owner } from './portal-access.ts'
 import { challenge, protect, reveal, meetLink, type GoogleConfig } from './google.ts'
 import {
@@ -24,26 +25,6 @@ const invalid = 'Autorização inválida, expirada ou cancelada. Inicie uma nova
 const limits = { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }
 const oidcNonce = (verifier: string) => challenge('psique:oidc:' + verifier)
 const secret = () => randomBytes(32).toString('base64url')
-
-async function locked<T>(db: Pool, owner: string, work: (client: PoolClient) => Promise<T>) {
-  const client = await db.connect()
-  try {
-    await client.query('BEGIN')
-    const lock = await client.query(
-      'SELECT id FROM organizations WHERE id=$1 AND active FOR UPDATE',
-      [owner],
-    )
-    if (!lock.rowCount) throw Object.assign(new Error(), { statusCode: 403 })
-    const result = await work(client)
-    await client.query('COMMIT')
-    return result
-  } catch (e) {
-    await client.query('ROLLBACK')
-    throw e
-  } finally {
-    client.release()
-  }
-}
 
 export async function googleRoutes(
   app: FastifyInstance,
@@ -77,16 +58,18 @@ export async function googleRoutes(
     if (!config) return disabled(reply)
     const state = secret(),
       verifier = secret()
-    await db.query(
-      `INSERT INTO google_oauth(psychologist_id,state_hash,session_hash,verifier,expires_at)
+    await ownerWrite(db, owner, req, (tx) =>
+      tx.query(
+        `INSERT INTO google_oauth(psychologist_id,state_hash,session_hash,verifier,expires_at)
     VALUES($1,$2,$3,$4,clock_timestamp()+interval '10 minutes')
     ON CONFLICT(psychologist_id) DO UPDATE SET state_hash=$2,session_hash=$3,verifier=$4,expires_at=excluded.expires_at`,
-      [
-        owner,
-        tokenHash(state),
-        tokenHash(req.cookies.psique!),
-        protect(config.key, 'pkce:' + owner, verifier),
-      ],
+        [
+          owner,
+          tokenHash(state),
+          tokenHash(req.cookies.psique!),
+          protect(config.key, 'pkce:' + owner, verifier),
+        ],
+      ),
     )
     return { url: config.provider.authorize(state, challenge(verifier), oidcNonce(verifier)) }
   })
@@ -100,7 +83,7 @@ export async function googleRoutes(
         code: z.string().max(4096).optional(),
       })
       .parse(req.body)
-    const ok = await locked(db, owner, async (client) => {
+    const ok = await ownerWrite(db, owner, req, async (client) => {
       const {
         rows: [entry],
       } = await client.query(
@@ -163,7 +146,7 @@ export async function googleRoutes(
   app.post(path + '/disconnect', limits, async (req, reply) => {
     const owner = await authorize(req, reply)
     if (!owner) return
-    const stored = await locked(db, owner, async (client) => {
+    const stored = await ownerWrite(db, owner, req, async (client) => {
       await client.query('DELETE FROM google_oauth WHERE psychologist_id=$1', [owner])
       const {
         rows: [record],
@@ -189,9 +172,11 @@ export async function googleRoutes(
     const owner = await authorize(req, reply)
     if (!owner) return
     if (!config) return disabled(reply)
-    await db.query(
-      `UPDATE calendar_events SET state='remove',next_try=now(),attempts=0 WHERE psychologist_id=$1 AND state='remove_failed'`,
-      [owner],
+    await ownerWrite(db, owner, req, (tx) =>
+      tx.query(
+        `UPDATE calendar_events SET state='remove',next_try=now(),attempts=0 WHERE psychologist_id=$1 AND state='remove_failed'`,
+        [owner],
+      ),
     )
     return { queued: true }
   })
@@ -206,7 +191,7 @@ export async function googleRoutes(
         z.strictObject({ action: z.enum(['generate', 'clear']), revision }),
       ])
       .parse(req.body)
-    const saved = await locked(db, owner, async (client) => {
+    const saved = await ownerWrite(db, owner, req, async (client) => {
       if (
         input.action === 'generate' &&
         (!config ||

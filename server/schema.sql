@@ -541,3 +541,131 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER organization_status BEFORE UPDATE OF active ON organizations
  FOR EACH ROW EXECUTE FUNCTION invalidate_organization();
+
+-- Equipe: um único vínculo por identidade. Nenhuma senha é criada no convite.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS email_verified_at timestamptz;
+ALTER TABLE memberships ADD COLUMN IF NOT EXISTS revision integer NOT NULL DEFAULT 1;
+CREATE OR REPLACE FUNCTION guard_membership() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF OLD.role='owner' AND (TG_OP='DELETE' OR NEW.role IS DISTINCT FROM OLD.role OR NOT NEW.active) THEN
+   RAISE EXCEPTION 'A titularidade é permanente nesta versão' USING ERRCODE='23514';
+ END IF;
+ IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+ IF (NEW.role,NEW.active) IS DISTINCT FROM (OLD.role,OLD.active) THEN
+   NEW.revision:=OLD.revision+1;
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER guard_membership BEFORE UPDATE OR DELETE ON memberships
+ FOR EACH ROW EXECUTE FUNCTION guard_membership();
+
+CREATE TABLE IF NOT EXISTS team_invites (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ organization_id uuid NOT NULL,
+ issuer_id uuid NOT NULL,
+ issuer_version integer NOT NULL,
+ target_id uuid,
+ target_revision integer,
+ email text NOT NULL CHECK (email=lower(btrim(email))),
+ name text NOT NULL,
+ role text NOT NULL CHECK (role IN ('professional','manager','secretary')),
+ activity text CHECK (activity IN ('psychology','other')),
+ crp text CHECK (crp ~ '^[0-9]{2}/[0-9]{1,8}$'),
+ token_hash text UNIQUE,
+ expires_at timestamptz NOT NULL,
+ revision integer NOT NULL DEFAULT 1,
+ state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','accepted','cancelled')),
+ UNIQUE(organization_id,id),
+ FOREIGN KEY(organization_id,issuer_id) REFERENCES memberships(organization_id,account_id),
+ FOREIGN KEY(organization_id,target_id) REFERENCES memberships(organization_id,account_id),
+ CHECK ((target_id IS NULL)=(target_revision IS NULL)),
+ CHECK (issuer_id IS DISTINCT FROM target_id),
+ CHECK ((state='pending')=(token_hash IS NOT NULL)),
+ CHECK ((role='professional')=(activity IS NOT NULL)),
+ CHECK ((activity IS NOT DISTINCT FROM 'psychology')=(crp IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pending_team_email ON team_invites(organization_id,email)
+ WHERE state='pending';
+CREATE TABLE IF NOT EXISTS team_audit (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ organization_id uuid NOT NULL,
+ actor_id uuid NOT NULL,
+ target_id uuid,
+ invite_id uuid,
+ action text NOT NULL CHECK (action IN ('invited','resent','cancelled','accepted','revoked')),
+ role text NOT NULL CHECK(role IN ('professional','manager','secretary')),
+ occurred_at timestamptz NOT NULL,
+ FOREIGN KEY(organization_id,actor_id) REFERENCES memberships(organization_id,account_id),
+ FOREIGN KEY(organization_id,target_id) REFERENCES memberships(organization_id,account_id),
+ FOREIGN KEY(organization_id,invite_id) REFERENCES team_invites(organization_id,id)
+);
+CREATE INDEX IF NOT EXISTS team_audit_recent ON team_audit(organization_id,id DESC);
+
+-- Convites de equipe referenciam apenas organização e convite. Mantém as
+-- restrições de destinatário dos tipos anteriores, inclusive recuperação.
+ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS team_invite_id uuid;
+DO $$ DECLARE rule record;
+BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='mail_outbox'::regclass AND conname='mail_team') THEN
+   FOR rule IN SELECT conname FROM pg_constraint WHERE conrelid='mail_outbox'::regclass AND contype='c'
+     AND (conname='mail_outbox_kind_check' OR (pg_get_constraintdef(oid) LIKE '%account_reset%'
+         AND pg_get_constraintdef(oid) LIKE '%patient_id IS NULL%'))
+   LOOP EXECUTE format('ALTER TABLE mail_outbox DROP CONSTRAINT %I',rule.conname); END LOOP;
+   ALTER TABLE mail_outbox
+     ADD CONSTRAINT mail_team FOREIGN KEY(psychologist_id,team_invite_id) REFERENCES team_invites(organization_id,id),
+     ADD CONSTRAINT mail_valid_kind CHECK(kind IN ('team_invite','account_reset','patient_invite','patient_reset','patient_charge','session_reminder')),
+     ADD CONSTRAINT mail_team_kind CHECK ((kind='team_invite')=(team_invite_id IS NOT NULL)),
+     ADD CONSTRAINT mail_patient_kind CHECK ((kind IN ('team_invite','account_reset'))=(patient_id IS NULL));
+ END IF;
+END $$;
+
+-- Até o escopo clínico por profissional estar completo, somente o titular
+-- responde pela agenda. O UUID do profissional é o da identidade no vínculo.
+DO $$ DECLARE relation text;
+BEGIN
+ FOREACH relation IN ARRAY ARRAY['patients','appointments','availability'] LOOP
+   IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid=relation::regclass AND attname='professional_id' AND NOT attisdropped) THEN
+    EXECUTE format('ALTER TABLE %I ADD COLUMN professional_id uuid',relation);
+    EXECUTE format('UPDATE %I t SET professional_id=m.account_id FROM memberships m
+      WHERE m.organization_id=t.psychologist_id AND m.role=''owner''',relation);
+    EXECUTE format('ALTER TABLE %I ALTER COLUMN professional_id SET NOT NULL,
+      ADD FOREIGN KEY(psychologist_id,professional_id) REFERENCES professional_profiles(organization_id,account_id)',relation);
+   END IF;
+ END LOOP;
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='appointments'::regclass AND conname='assigned_patient') THEN
+   ALTER TABLE patients ADD UNIQUE(psychologist_id,id,professional_id);
+   ALTER TABLE appointments ADD CONSTRAINT assigned_patient FOREIGN KEY(psychologist_id,patient_id,professional_id)
+    REFERENCES patients(psychologist_id,id,professional_id);
+ END IF;
+END $$;
+CREATE OR REPLACE FUNCTION assign_practice_owner() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE responsible uuid;
+BEGIN
+ SELECT account_id INTO STRICT responsible FROM memberships WHERE organization_id=NEW.psychologist_id AND role='owner';
+ IF NEW.professional_id IS NOT NULL AND NEW.professional_id<>responsible THEN
+  RAISE EXCEPTION 'Atribuição profissional indisponível' USING ERRCODE='23514';
+ END IF;
+ NEW.professional_id:=responsible;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER assign_owner BEFORE INSERT OR UPDATE OF psychologist_id,professional_id ON patients
+ FOR EACH ROW EXECUTE FUNCTION assign_practice_owner();
+CREATE OR REPLACE TRIGGER assign_owner BEFORE INSERT OR UPDATE OF psychologist_id,professional_id ON appointments
+ FOR EACH ROW EXECUTE FUNCTION assign_practice_owner();
+CREATE OR REPLACE TRIGGER assign_owner BEFORE INSERT OR UPDATE OF psychologist_id,professional_id ON availability
+ FOR EACH ROW EXECUTE FUNCTION assign_practice_owner();
+
+-- Links perdem validade quando o emissor perde acesso. Reenvio renova
+-- explicitamente a autorização com a sessão do titular atual.
+CREATE OR REPLACE VIEW eligible_team_invites AS
+ SELECT i.* FROM team_invites i
+ JOIN memberships m ON m.organization_id=i.organization_id AND m.account_id=i.issuer_id
+ JOIN accounts a ON a.id=i.issuer_id
+ JOIN organizations o ON o.id=i.organization_id
+ WHERE i.state='pending' AND a.active AND m.active AND m.role='owner' AND o.active
+ AND a.session_version=i.issuer_version
+ AND (i.target_id IS NULL OR EXISTS (
+   SELECT FROM memberships t JOIN accounts b ON b.id=t.account_id
+    WHERE t.organization_id=i.organization_id AND t.account_id=i.target_id
+    AND t.role<>'owner' AND NOT t.active AND t.revision=i.target_revision AND b.active AND b.email=i.email
+ ));
