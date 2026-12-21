@@ -2,17 +2,17 @@
 
 ## Escopo obrigatório
 
-Leia [o checklist](docs/MVP.md) e [a retomada](docs/context/RETOMADA.md) antes de começar. O [PDF original](docs/MVP.pdf) define o produto e prevalece em caso de divergência. Considere também o mapa de telas e os três pontos de atenção. Preserve as seis frentes, o texto e a ordem dos 21 itens.
+Leia [o checklist](docs/MVP.md) e [a retomada](docs/context/RETOMADA.md) antes de começar. O [PDF original](docs/MVP.pdf) define a base histórica; as [decisões expressas do proprietário de 21/12/2026](docs/context/OWNER_SETUP.md) complementam e prevalecem onde houver divergência. A continuidade integral dessas decisões e do MVP foi autorizada. Considere também o mapa de telas e os três pontos de atenção. Preserve as seis frentes, o texto e a ordem dos 21 itens.
 
-- Vincule cada entrega à frente, ao item ou à tela do mapa correspondente e ao perfil que a utiliza. Execute apenas o pedido autorizado. Uma caixa aberta não autoriza trabalho.
-- Use o checklist como único registro de andamento. Não crie outro painel, fila, numeração de tarefas ou mapa de dependências. Sugestões externas ao PDF aguardam decisão do proprietário.
-- O psicólogo é o cliente do Psique. O paciente entra por convite. Mantenha separados assinatura e cobrança de consulta. Não escolha um modelo de repasse sem decisão expressa.
-- Adie o desenho técnico da idempotência. Preserve o requisito do webhook na frente 6. Não condicione as demais entregas a esse detalhamento.
+- Vincule cada entrega à frente, ao item ou à tela do mapa correspondente e ao perfil que a utiliza. Execute os 21 itens e as ampliações explicitamente autorizadas, sem nova aprovação individual; não amplie o produto fora desse escopo.
+- Use o checklist como único registro de andamento. Não crie outro painel, fila, numeração de tarefas ou mapa de dependências. Somente propostas novas fora do PDF e das decisões autorizadas aguardam decisão do proprietário.
+- O profissional/organização é o cliente do Psique, com cadastro público automático; o paciente continua entrando por convite. Mantenha separados os dois fluxos: a plataforma recebe suas assinaturas e o profissional recebe consultas em sua própria conta Asaas independente. Não use conta centralizada, subcontas ou split no MVP.
+- Implemente e teste idempotência, conciliação, isolamento e falhas nos fluxos financeiros e na fila de mensagens. Não confunda credenciais/homologação pendentes com impedimento de implementação e testes locais.
 - Para interface, siga [Experiência](docs/EXPERIENCIA.md) e [as cores por superfície](docs/design/lilas.json). As artes orientam a apresentação. Compare desktop e celular com a referência disponível, registre diferenças e sinalize se não puder comparar.
 
 ## Responsabilidade e execução
 
-O proprietário define prioridade, orçamento, escopo, decisões comerciais e homologação. ChatGPT auxilia nas decisões e na revisão independente. O [DOT (Coruja)](docs/context/DOT.md) é responsável pelo desenvolvimento das seis frentes. Ao receber a missão integral do proprietário, pode avançar entre os itens sem autorização individual. Quando acionado pelo DOT, o Codex executa o incremento solicitado e apresenta o resultado para revisão.
+O proprietário define prioridade, orçamento, escopo, decisões comerciais e homologação. ChatGPT auxilia nas decisões e na revisão independente. O [DOT (Coruja)](docs/context/DOT.md) é responsável pelo desenvolvimento das seis frentes. A missão integral está novamente autorizada desde 21/12/2026: avance nos itens e ampliações aprovadas sem autorização individual, reservando apenas homologação, credenciais reais e parâmetros finais configuráveis ao proprietário. Quando acionado pelo DOT, o Codex executa o incremento solicitado e apresenta o resultado para revisão.
 
 ## Branch única
 
@@ -22,7 +22,7 @@ Antes de escrever, confira o repositório, a branch ativa, os SHAs local e remot
 
 ## Dados e serviços
 
-Use dados fictícios. Proteja credenciais, contatos, informações de saúde e artes privadas. Não faça deploy, gere cobranças reais, envie mensagens, ative integrações ou incorra em custos sem autorização específica.
+Use dados fictícios. Proteja credenciais, contatos, informações de saúde e artes privadas. Implemente os adaptadores e teste-os com fakes/fixtures, sem tráfego externo autenticado ou credenciais reais (inclusive sandbox), deploy, cobranças reais, envio externo de mensagens, ativação de serviços ou custos sem autorização específica. Não compre créditos; respeite a franquia/reserva previamente acordada.
 
 ## Entrega
 

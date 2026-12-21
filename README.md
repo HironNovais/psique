@@ -4,7 +4,7 @@ O Psique organiza a agenda e as cobranças do psicólogo. O profissional cadastr
 
 **[Abrir o checklist do MVP](docs/MVP.md)** · [Consultar o PDF original](docs/MVP.pdf)
 
-O PDF define o escopo. O checklist reproduz os quatro perfis, as seis frentes e os 21 itens na ordem original. O registro de implementação e testes fica no checklist. Nenhuma funcionalidade foi homologada.
+O PDF é a base histórica; as [decisões aprovadas do proprietário](docs/context/OWNER_SETUP.md) de 21/12/2026 complementam e prevalecem em caso de divergência. O checklist reproduz os quatro perfis, as seis frentes e os 21 itens na ordem original. O registro de implementação e testes fica no checklist. Nenhuma funcionalidade foi homologada.
 
 ## Como ler o projeto
 
@@ -14,7 +14,7 @@ O PDF define o escopo. O checklist reproduz os quatro perfis, as seis frentes e 
 - [Experiência](docs/EXPERIENCIA.md) orienta a aplicação das referências visuais lilás.
 - [Retomada](docs/context/RETOMADA.md), [instruções de trabalho](AGENTS.md) e [missão do DOT](docs/context/DOT.md) orientam as próximas entregas.
 
-A decisão sobre o repasse dos pagamentos dos pacientes permanece aberta.
+**Retomada autorizada:** implementar todas as decisões de 21/12/2026 na `main`. A conta Asaas independente do profissional/organização é o modelo aprovado para recebimento de consultas, separado da conta da plataforma. As instruções abaixo descrevem a base auditada `4b41239` enquanto os novos fluxos são implementados; não presumir que as novas regras já funcionam. Credenciais reais e homologação ficam para depois.
 
 ## Executar localmente
 
@@ -101,7 +101,7 @@ Em **Visão Geral**, abra **Disponibilidade** e escolha os dias, um intervalo de
 
 ### Conferir o portal e a agenda
 
-1. Em **Pacientes**, use **Enviar convite** e depois **Reenviar convite**. Na [caixa privada](#caixa-privada-de-mensagens), procure os arquivos `patient_invite` para o destinatário. Abra o campo `path` após a origem local em outra janela. Verifique a recusa do primeiro link, defina a senha no último e tente reutilizá-lo. A validade técnica é de 48 horas, ajustável por `INVITE_HOURS` entre 1 e 8760.
+1. Em **Pacientes**, use **Enviar convite** e depois **Reenviar convite**. Na [caixa privada](#caixa-privada-de-mensagens), procure os arquivos `patient_invite` para o destinatário. Abra o campo `path` após a origem local em outra janela. Verifique a recusa do primeiro link, defina a senha no último e tente reutilizá-lo. Na base auditada, a validade técnica é de 48 horas, ajustável por `INVITE_HOURS` entre 1 e 8760. Use `INVITE_HOURS=24` nos testes da política agora aprovada e atualize o default ao implementar.
 2. Em **Área do paciente**, selecione o psicólogo e use o e-mail e a senha do paciente. Verifique **Meu Perfil**. Mantenha consultórios diferentes em perfis de navegador distintos para evitar a substituição de cookies.
 3. No painel, crie um **Novo Agendamento** online dentro da disponibilidade. Confira **Visão Geral** e **Minhas Sessões** no portal. Peça outro horário, confira que a agenda permanece intacta e então aceite ou recuse no painel. Teste também um conflito e o cancelamento de uma segunda consulta. A exclusão de paciente com histórico é recusada.
 4. Use **Google Meet** na agenda para conferir a validação de um link manual de teste no formato `https://meet.google.com/abc-defg-hij`. Não entre em uma sala real. Compare a disponibilidade do botão antes e dentro da janela. O teste automatizado verifica o redirecionamento local sem segui-lo.
@@ -147,8 +147,8 @@ O profissional inicia a conexão em **Integrações**. São solicitados `openid`
 
 O Fluxo A exige `ASAAS_PLATFORM_ENV` (`sandbox` ou `production`), `ASAAS_PLATFORM_KEY` e `ASAAS_PLATFORM_WEBHOOK_TOKEN` com pelo menos 32 caracteres, distinto da chave. O destino HTTPS do webhook é `POST /api/webhooks/asaas/platform`, com o token em `asaas-access-token`. Configurar os eventos de pagamentos, incluindo `PAYMENT_RECEIVED`, `PAYMENT_CONFIRMED` e `PAYMENT_OVERDUE`, e os de assinatura `SUBSCRIPTION_*`. Validar os retornos e a conciliação no ambiente autorizado. Se houver criação incerta, conferir a referência no provedor antes de qualquer nova operação.
 
-Em **Assinaturas e faturas**, a criação explícita pelo Super Admin usa CPF/CNPJ, valor e primeiro vencimento. A recorrência técnica é mensal. O MRR soma assinaturas ativas e não representa caixa recebido. Uma fatura vencida bloqueia o consultório e o portal, mantendo **Minha Assinatura** para regularização. A baixa de todas as vencidas preserva eventual suspensão manual. O proprietário ainda precisa aprovar preços e regras de bloqueio e carência.
+Em **Assinaturas e faturas**, a criação explícita pelo Super Admin usa CPF/CNPJ, valor e primeiro vencimento. A recorrência técnica é mensal. O MRR soma assinaturas ativas e não representa caixa recebido. Na base auditada, uma fatura vencida bloqueava o consultório e o portal; esse comportamento deve ser substituído pela matriz seletiva aprovada, com 7 dias de carência, sem afetar o acesso do paciente. Implementar plano único mensal, 30 dias de avaliação, criação pelo próprio cliente via checkout hospedado e reajuste de vigência programada. O valor será configurado pelo administrador; a baixa das vencidas preserva suspensão manual.
 
-O Fluxo B continua restrito ao simulador. Faltam a escolha de Hiron entre subcontas com divisão do pagamento e cobrança centralizada com repasse manual, a confirmação das condições do Asaas, o adaptador e os webhooks reais desse fluxo. Nenhuma configuração da plataforma habilita recebimento de pacientes. Nunca coletar dados de cartão no Psique.
+O Fluxo B continua restrito ao simulador na base auditada. Está aprovado o modelo de conta Asaas independente por organização, sem repasse, split ou trânsito de valores pela conta da plataforma. Implementar adaptador, onboarding de credencial por tenant, checkout/fatura hospedada, webhooks próprios, registro manual e conciliação. Validar externamente apenas na homologação autorizada. Nenhuma configuração da plataforma habilita recebimento de pacientes. Nunca coletar dados de cartão no Psique.
 
-A entrega externa de e-mails também depende da escolha e autorização do provedor e remetente, configuração do domínio e implementação e teste do transporte. Hiron ainda precisa confirmar os prazos dos convites, lembretes e acesso à sessão e homologar o [checklist](docs/MVP.md).
+A entrega externa de e-mails seguirá o ecossistema Zoho aprovado (preferência pelo ZeptoMail; SMTP configurável). Implementar transporte desacoplado agora, testar com fakes e preparar credenciais/remetente/domínio para homologação. Convites de 24h; lembretes configuráveis por consultório; janela definitiva do Meet na homologação. Consulte [decisões e parâmetros](docs/context/OWNER_SETUP.md), [checklist](docs/MVP.md) e [aceite](docs/ACEITE.md). A ativação externa e o aceite humano continuam reservados.

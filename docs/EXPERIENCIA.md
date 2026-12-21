@@ -2,7 +2,7 @@
 
 **Referência escolhida em 20/12/2026.** Usar as duas artes lilás mais recentes fornecidas pelo proprietário. Elas substituem a direção visual anterior no painel profissional e no portal do paciente. A escolha da arte está definida. A fidelidade da futura implementação ainda depende de avaliação humana.
 
-As artes orientam aparência, composição e hierarquia. O [MVP](MVP.md) determina telas, perfis e operações. Use apenas os elementos da arte que correspondem ao escopo do [PDF](MVP.pdf).
+As artes orientam aparência, composição e hierarquia. O [MVP](MVP.md) determina telas, perfis e operações. Use apenas os elementos da arte que correspondem ao escopo do [PDF](MVP.pdf) e das [ampliações autorizadas](context/OWNER_SETUP.md).
 
 ## Referências para o Codex
 
@@ -32,7 +32,7 @@ O diretório `private/` é local e ignorado pelo Git. Quem abrir apenas o reposi
 
 ## Painel do psicólogo
 
-1. Use o menu lateral para Visão Geral, Pacientes, Agenda, Cobranças, Minha Assinatura e Integrações. Cabeçalho branco com título de 20 ou 24 px. Mantenha Novo Paciente como ação secundária e Novo Agendamento em lilás. Largura central máxima de 1152 px.
+1. Use o menu lateral para Visão Geral, Pacientes, Agenda, Cobranças, Minha Assinatura, Integrações, Notificações e Configurações do consultório. Cabeçalho branco com título de 20 ou 24 px. Mantenha Novo Paciente como ação secundária e Novo Agendamento em lilás. Largura central máxima de 1152 px.
 2. Destaque as sessões do dia, pendências financeiras e atalhos. Use os cartões da referência para esses dados. Abaixo, Agenda de Hoje ocupa duas colunas de três no desktop e Pendências Financeiras ocupa a terceira. Em telas menores, mantenha a ordem em uma coluna.
 3. Em Pacientes, deixe visíveis o cadastro interno e as ações de enviar e reenviar convite. Diferencie a confirmação do cadastro da confirmação de envio. Na Agenda, preserve Hoje, Próximas e Realizadas e o acesso à disponibilidade.
 4. Separe visualmente Cobranças dos pacientes e Minha Assinatura. Em Integrações, identifique Google e Asaas.
@@ -46,7 +46,7 @@ O diretório `private/` é local e ignorado pelo Git. Quem abrir apenas o reposi
 
 ## Super Admin e público
 
-O mapa prevê login administrativo, lista de psicólogos, assinaturas e faturas, além da página institucional com formulário de contato público. Aplique a identidade compartilhada. As duas artes fornecidas não representam essas telas. A página pública capta o contato sem oferecer cadastro de paciente.
+O mapa prevê login administrativo, lista de psicólogos, assinaturas e faturas, além da página institucional com formulário de contato público. Aplique a identidade compartilhada. As duas artes fornecidas não representam essas telas. A página pública apresenta o Psique, plano e cadastro automático profissional, além da captação de contatos sem oferecer cadastro público de paciente. Super Admin inclui gestão de plano/reajustes e notificações. Configurações do consultório oferecem logotipo, paleta validada e preferências, preservando identidade estrutural, hierarquia e acessibilidade das artes.
 
 ## Verificação visual
 

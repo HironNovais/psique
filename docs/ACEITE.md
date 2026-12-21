@@ -1,6 +1,6 @@
 # Como registrar o avanço
 
-Use somente o [checklist do MVP](MVP.md). Preserve o texto de cada item. Sob a linha pertinente, registre de forma breve a revisão ou os arquivos, o resultado observado e o que falta. Inclua as telas do mapa e os pontos de atenção relacionados. Não transfira o andamento para outra lista.
+Use somente o [checklist do MVP](MVP.md) para registrar andamento. Preserve o texto dos 21 itens; as [decisões aprovadas em 21/12](context/OWNER_SETUP.md) ampliam o escopo e os critérios sem criar nova fila. Sob a linha pertinente, registre de forma breve a revisão ou os arquivos, o resultado observado e o que falta. Inclua as telas do mapa e os pontos de atenção relacionados. Não transfira o andamento para outra lista.
 
 - **Em aberto** significa que falta execução ou comprovação. Uma proposta, arte ou especificação não implementa a função.
 - **Implementado** exige código identificável e descrição do que o perfil consegue fazer.
@@ -11,11 +11,11 @@ Use somente o [checklist do MVP](MVP.md). Preserve o texto de cada item. Sob a l
 
 | Frente | Exemplo de verificação vinculada ao PDF |
 | --- | --- |
-| 1 · Plataforma | Mostrar que o formulário gera contato sem criar conta. Conferir login, recuperação, CRP, plano, MRR, faturas e efeitos de ativação, suspensão e inadimplência da assinatura. |
-| 2 · Psicólogo | Cadastrar um paciente, convidá-lo e reenviar o convite. Configurar disponibilidade e conferir criação, mudança de horário e cancelamento na agenda e no painel. |
-| 3 · Paciente | Verificar ativação, expiração e uso único. Conferir login, Perfil, próxima sessão, histórico, solicitação de reagendamento, extrato e segunda via. |
-| 4 · Meet | Conferir link gerado e manual. Verificar entrada autorizada, vínculo incorreto e horário fora da janela. |
-| 5 · Asaas | Demonstrar a assinatura separada das cobranças por Pix, boleto e cartão. Conferir reenvio do link e o efeito financeiro em cada perfil. |
-| 6 · Base técnica | Conferir [isolamento](PRIVACIDADE.md), eventos Asaas previstos e os três e-mails transacionais. Indicar o que ainda não foi verificado. |
+| 1 · Plataforma | Mostrar autocadastro de profissional/organização, verificação, convite separado, deduplicação concorrente de contato, trial e checkout; conferir gestão de plano, reajuste/notificações e vigência por fatura, MRR, carência e matriz de restrição sem afetar pacientes. |
+| 2 · Psicólogo | Cadastrar paciente, convidar/reenviar; configurar múltiplas janelas por dia, exceções, intervalo, fuso, recorrência, duração e conflitos; conferir branding/configurações e mudança/cancelamento sem apagar consultas existentes. |
+| 3 · Paciente | Verificar ativação, expiração de 24h e uso único, preservando o portal durante atraso do profissional. Conferir login, Perfil, próxima sessão, histórico, solicitação de reagendamento, extrato e segunda via. |
+| 4 · Meet | Conferir link gerado e manual; preservar manual ao reagendar online/desconectar, desativar no cancelamento/presencial. Verificar entrada autorizada, vínculo incorreto e horário fora da janela. |
+| 5 · Asaas | Demonstrar checkout recorrente hospedado no fluxo A e cobranças B por conta independente em Pix, boleto/cartão; verificar duas contas/chaves, sem movimentação pela plataforma, reenvio, baixa, falhas, estado manual e reajuste de faturas futuras elegíveis. |
+| 6 · Base técnica | Conferir [isolamento](PRIVACIDADE.md) também por organização, papel, credenciais, webhook e destinatário; eventos Asaas, fila e transporte Zoho/ZeptoMail, idempotência e notificações. Indicar o que ainda não foi verificado externamente. |
 
-Na interface, comparar com as [referências visuais](EXPERIENCIA.md). Uma suíte automatizada não concede homologação visual. Para documentação, conferir a correspondência com o PDF, os links e o diff.
+Na interface, comparar com as [referências visuais](EXPERIENCIA.md). Uma suíte automatizada não concede homologação visual. Para documentação, conferir a correspondência com o PDF e decisões posteriores autorizadas, os links e o diff. A decisão do item 18 está resolvida; manter sua caixa aberta até homologação, tal como os demais itens.

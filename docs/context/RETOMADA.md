@@ -1,11 +1,15 @@
 # Retomada do Psique
 
 1. Confirme que está em `HironNovais/psique` na única branch de trabalho, `main`. Confira a revisão atual e o estado local. Leia [AGENTS.md](../../AGENTS.md).
-2. Abra o [checklist](../MVP.md). Consulte o [PDF](../MVP.pdf) para dirimir qualquer dúvida. A página 1 traz o modelo, o mapa dos quatro perfis e a primeira frente. A página 2 completa as frentes e traz três pontos de atenção.
+2. Abra o [checklist](../MVP.md). Consulte o [PDF](../MVP.pdf) como base histórica e as [decisões aprovadas](OWNER_SETUP.md), que prevalecem em caso de divergência. A página 1 traz o modelo, o mapa dos quatro perfis e a primeira frente. A página 2 completa as frentes e traz três pontos de atenção.
 3. Identifique o perfil, a tela e a operação solicitada. Confira o que existe no código e nas evidências de [aceite](../ACEITE.md). Para telas, leia o [guia visual](../EXPERIENCIA.md).
-4. Consulte as [decisões pendentes](OWNER_SETUP.md) relevantes à tarefa.
+4. Consulte as [decisões aprovadas e pendências reservadas à homologação](OWNER_SETUP.md).
 
 O [DOT](DOT.md) é o responsável pela implementação completa. Confira o registro de execução antes de retomar qualquer item.
+
+## Retomada autorizada em 21/12/2026
+
+Base auditada: `4b41239f4f4fb49187e96596af12a68572fb6987` (todos os 21 itens aguardavam aceite humano; teste local e simulação não equivalem a integração real). O proprietário aprovou todas as regras do [OWNER_SETUP](OWNER_SETUP.md) e liberou desenvolvimento de todos os itens e ampliações na `main`. As correções prioritárias estão nas frentes 1–6: restrição seletiva, preservação Meet manual, deduplicação, cadastro/tenancy, disponibilidade, plano/trial/reajuste/checkout/notificações, Asaas B independente e Zoho. Não aguardar preço, credenciais ou design para desenvolver. Atualizar evidências em MVP.md, manter todas as caixas de homologação abertas e preparar roteiro de integração real para quando Hiron fornecer credenciais/autorização. Não iniciar tráfego externo ou produção agora. A autorização no Git não inicia por si uma sessão do DOT.
 
 ## Base de 20/12/2026
 

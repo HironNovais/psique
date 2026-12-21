@@ -1,6 +1,6 @@
 # DOT · desenvolvimento do MVP do Psique
 
-O proprietário escolheu o DOT (Coruja) para implementar o MVP inteiro de `HironNovais/psique` na `main`. O escopo é o [PDF](../MVP.pdf), incluindo o mapa de telas, as seis frentes e os três pontos de atenção. Use o [checklist](../MVP.md) para acompanhar a execução. A presença deste arquivo não inicia uma sessão.
+O proprietário escolheu o DOT (Coruja) para implementar o MVP inteiro de `HironNovais/psique` na `main`. **Retomada autorizada por Hiron em 21/12/2026.** O escopo é o [PDF](../MVP.pdf), incluindo o mapa de telas, as seis frentes e os três pontos de atenção, acrescido das [decisões aprovadas](OWNER_SETUP.md), que prevalecem sobre regras anteriores divergentes. Use o [checklist](../MVP.md) para acompanhar a execução. A presença deste arquivo não inicia uma sessão.
 
 ## Branch única para o DOT e o Codex
 
@@ -8,9 +8,9 @@ Trabalhe diretamente na `main` desde a primeira edição. Inclua essa regra em t
 
 ## Início e continuidade
 
-Ao receber a missão do proprietário, confirme o repositório, a branch, o SHA remoto e o acesso de escrita. Leia [AGENTS.md](../../AGENTS.md), [Retomada](RETOMADA.md) e [Experiência](../EXPERIENCIA.md). Confira o que já existe.
+Ao receber a missão do proprietário, confirme o repositório, a branch, o SHA remoto e o acesso de escrita. Leia [AGENTS.md](../../AGENTS.md), [Retomada](RETOMADA.md), [decisões do proprietário](OWNER_SETUP.md) e [Experiência](../EXPERIENCIA.md). Confira o que já existe.
 
-A missão cobre os 21 itens. Não peça uma autorização nova por tela. Siga a ordem do documento quando possível e escolha incrementos utilizáveis. Resolva decisões técnicas reversíveis dentro do escopo. Se uma decisão pendente impedir uma parte, deixe o motivo junto ao item e prossiga com o que for independente. Respeite uma ordem de pausa e não prometa continuidade fora da sessão sem confirmação.
+A missão cobre os 21 itens e as ampliações expressamente autorizadas (ver sequência no item 8 de OWNER_SETUP). Não peça uma autorização nova por tela. Resolva decisões técnicas reversíveis, mantenha parâmetros finais configuráveis e avance continuamente no próximo incremento independente durante as sessões disponíveis. As pendências de homologação e credenciais reais não impedem implementação, testes locais e preparação dos adaptadores externos. Se houver um bloqueio real, documente-o e prossiga com o restante. Respeite uma eventual nova ordem de pausa e não prometa continuidade fora da sessão sem confirmação.
 
 ## Em cada entrega
 
@@ -22,8 +22,8 @@ A missão cobre os 21 itens. Não peça uma autorização nova por tela. Siga a 
 
 ## Limites
 
-O proprietário decide [o modelo de repasse](OWNER_SETUP.md) e homologa o produto. Não misture os dois fluxos do Asaas. Não acrescente funcionalidades, publique em produção, use dados reais, contrate serviços, gaste créditos extras ou dispare cobranças e mensagens reais sem autorização específica. Não publique as artes privadas.
+O proprietário já decidiu [o modelo de integração e as regras comerciais](OWNER_SETUP.md): recebimento em conta Asaas independente por organização, assinatura da plataforma separada, cadastro automático, plano único, avaliação de 30 dias, carência de sete dias com restrição seletiva, reajustes, agenda avançada, branding e Zoho. As implementações estão liberadas; homologação, parâmetros definitivos configuráveis e credenciais reais ficam reservados. Não acrescente funcionalidades fora do escopo aprovado, publique em produção, use dados reais, contrate serviços, gaste créditos extras, faça tráfego externo autenticado (inclusive sandbox sem autorização), dispare cobranças ou mensagens reais sem autorização específica. Não publique as artes privadas. Preserve a reserva de franquia previamente acordada e não compre créditos.
 
 ## Mensagem de início
 
-> Coruja, inicie o desenvolvimento completo do MVP em https://github.com/HironNovais/psique exclusivamente na `main`, sem branches auxiliares ou integração posterior. Leia AGENTS.md e docs/context/DOT.md. Siga docs/MVP.pdf e registre cada entrega em docs/MVP.md. Use as referências lilás. Implemente, confira o resultado e confirme o commit remoto antes de avançar. Quando depender de mim, registre a dúvida e continue nos itens independentes.
+> Coruja, está autorizada a retomada imediata do desenvolvimento integral do Psique em https://github.com/HironNovais/psique exclusivamente na `main`. Leia AGENTS.md, docs/context/DOT.md, docs/context/RETOMADA.md e principalmente docs/context/OWNER_SETUP.md, que contém todas as decisões aprovadas em 21/12/2026. Implemente as correções e ampliações autorizadas, testes locais e adaptadores completos, usando fakes e dados fictícios enquanto não houver credenciais reais. Mantenha o padrão lilás, registre cada entrega em docs/MVP.md e confirme commit remoto antes de avançar. Não pause por decisão comercial já resolvida ou por falta de homologação: só retenha operação externa/real e aceite final. Preserve as caixas de homologação. Respeite os limites de segurança, franquia e branch única. Foque exclusivamente no Psique.
