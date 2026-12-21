@@ -44,15 +44,27 @@ export async function lockOffice(tx: PoolClient, org: string) {
   )
   return !!lock.rowCount
 }
+// Integrações protegem a organização contra suspensão explícita sem
+// serializar uma escrita independente da agenda. Suspensão pede FOR UPDATE.
+export async function holdActiveOffice(tx: PoolClient, org: string) {
+  return !!(
+    await tx.query('SELECT id FROM organizations WHERE id=$1 AND active FOR KEY SHARE', [org])
+  ).rowCount
+}
+
 export async function ownerWrite<T>(
   db: Pool,
   org: string,
   req: FastifyRequest,
   work: (tx: PoolClient, actor: { id: string; version: number }) => Promise<T>,
+  exclusive = false,
 ) {
   return transaction(db, async (tx) => {
-    if (!(await lockOffice(tx, org)))
-      throw Object.assign(new Error('Consultório indisponível'), { statusCode: 403 })
+    const active = exclusive
+      ? (await tx.query('SELECT id FROM organizations WHERE id=$1 AND active FOR UPDATE', [org]))
+          .rowCount
+      : await lockOffice(tx, org)
+    if (!active) throw Object.assign(new Error('Consultório indisponível'), { statusCode: 403 })
     return work(tx, await requireOwner(tx, org, req))
   })
 }

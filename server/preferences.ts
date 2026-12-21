@@ -150,31 +150,39 @@ export function preferenceRoutes(
     const input = form.parse(req.body)
     const logo = input.logo && (await raster(input.logo))
     if (input.logo && !logo) return reply.code(400).send(invalid)
-    const updated = await ownerWrite(db, org, req, async (tx) => {
-      const {
-        rows: [existing],
-      } = await tx.query('SELECT revision FROM office_preferences WHERE organization_id=$1', [org])
-      if ((existing?.revision ?? 0) !== input.revision) return
-      const {
-        rows: [entry],
-      } = await tx.query(
-        `INSERT INTO office_preferences(organization_id,title,palette,portal_brand,logo,reminders,minutes)
+    const updated = await ownerWrite(
+      db,
+      org,
+      req,
+      async (tx) => {
+        const {
+          rows: [existing],
+        } = await tx.query('SELECT revision FROM office_preferences WHERE organization_id=$1', [
+          org,
+        ])
+        if ((existing?.revision ?? 0) !== input.revision) return
+        const {
+          rows: [entry],
+        } = await tx.query(
+          `INSERT INTO office_preferences(organization_id,title,palette,portal_brand,logo,reminders,minutes)
      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (organization_id) DO UPDATE
      SET title=$2,palette=$3,portal_brand=$4,logo=CASE WHEN $8 THEN $5 ELSE office_preferences.logo END,
      reminders=$6,minutes=$7,revision=office_preferences.revision+1 RETURNING ${settings}`,
-        [
-          org,
-          input.title,
-          input.palette,
-          input.portal_brand,
-          logo ?? null,
-          input.reminders,
-          input.minutes,
-          input.logo !== undefined,
-        ],
-      )
-      return entry
-    })
+          [
+            org,
+            input.title,
+            input.palette,
+            input.portal_brand,
+            logo ?? null,
+            input.reminders,
+            input.minutes,
+            input.logo !== undefined,
+          ],
+        )
+        return entry
+      },
+      true,
+    )
     if (!updated)
       return reply
         .code(409)

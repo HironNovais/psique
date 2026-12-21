@@ -181,7 +181,9 @@ CREATE TABLE IF NOT EXISTS platform_events (
 );
 CREATE INDEX IF NOT EXISTS platform_events_pending ON platform_events(psychologist_id) WHERE processed_at IS NULL;
 
--- Fluxo B: uma reserva por consulta, sem dependência do faturamento do Psique.
+ALTER TABLE google_oauth ADD COLUMN IF NOT EXISTS claimed_at timestamptz;
+
+-- Fluxo B: uma obrigação ativa por consulta, sem dependência da assinatura Psique.
 CREATE UNIQUE INDEX IF NOT EXISTS appointment_recipient ON appointments(psychologist_id,patient_id,id);
 CREATE TABLE IF NOT EXISTS patient_charges (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -195,7 +197,6 @@ CREATE TABLE IF NOT EXISTS patient_charges (
   due date NOT NULL,
   state text NOT NULL DEFAULT 'confirming' CHECK(state IN ('confirming','open','paid','late')),
   sent integer NOT NULL DEFAULT 0,
-  UNIQUE(psychologist_id,appointment_id),
   UNIQUE(psychologist_id,patient_id,id),
   CHECK((state='confirming')=(payment_id IS NULL)),
   FOREIGN KEY(psychologist_id,patient_id,appointment_id) REFERENCES appointments(psychologist_id,patient_id,id)
@@ -1324,10 +1325,15 @@ CREATE TABLE IF NOT EXISTS manual_receipts (
 );
 CREATE OR REPLACE TRIGGER protect_receipts BEFORE UPDATE OR DELETE ON manual_receipts
  FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+ALTER TABLE patient_charges ADD COLUMN IF NOT EXISTS retired_at timestamptz;
 CREATE OR REPLACE FUNCTION protect_charge_source() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF OLD.source<>NEW.source OR (OLD.source='asaas' AND
- to_jsonb(OLD)-'state'-'sent'<>to_jsonb(NEW)-'state'-'sent') OR (OLD.source='manual' AND (OLD.state<>'open' OR NEW.state<>'paid'
+ to_jsonb(OLD)-'state'-'sent'-'retired_at'<>to_jsonb(NEW)-'state'-'sent'-'retired_at'
+ OR OLD.source='asaas' AND OLD.retired_at IS DISTINCT FROM NEW.retired_at AND
+ (OLD.retired_at IS NOT NULL OR NEW.state<>'cancelled' OR NOT EXISTS (
+ SELECT FROM receiver_orders o WHERE o.charge_id=OLD.id AND o.organization_id=OLD.psychologist_id
+ AND ((o.issuing_at IS NULL AND o.stop_at IS NOT NULL) OR o.remote_state='DELETED')))) OR (OLD.source='manual' AND (OLD.state<>'open' OR NEW.state<>'paid'
  OR to_jsonb(OLD)-'state'<>to_jsonb(NEW)-'state')) THEN
  RAISE EXCEPTION 'Origem ou dados da cobrança imutáveis';
  END IF;
@@ -1336,7 +1342,7 @@ END $$;
 CREATE OR REPLACE TRIGGER keep_charge_source BEFORE UPDATE ON patient_charges
  FOR EACH ROW EXECUTE FUNCTION protect_charge_source();
 
--- A reserva original continua única por consulta. IDs externos só existem
+-- IDs externos só existem
 -- no contexto completo da conta recebedora.
 DO $$ BEGIN
  IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='patient_charges'::regclass AND conname='receiver_states') THEN
@@ -1420,15 +1426,21 @@ CREATE OR REPLACE FUNCTION invoice_shared(charge uuid) RETURNS boolean LANGUAGE 
  WHERE s.charge_id=charge AND p.contact_revision=s.contact_revision)
 $$;
 
--- Mudança de consulta retira a segunda via na mesma transação. Conclusão
--- isolada preserva a dívida. Nunca desfazer o pedido ao voltar ao horário.
+-- A baixa ou a retirada confirmada nunca exclui a linha histórica.
+ALTER TABLE patient_charges DROP CONSTRAINT IF EXISTS patient_charges_psychologist_id_appointment_id_key;
+CREATE UNIQUE INDEX IF NOT EXISTS one_unretired_charge_per_visit
+ ON patient_charges(psychologist_id,appointment_id) WHERE retired_at IS NULL;
+
+-- Troca de modalidade ou responsável pode mudar as condições originais.
+-- Alteração apenas de horário preserva a cobrança e seu vencimento.
 CREATE OR REPLACE FUNCTION stop_changed_invoice() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- IF NEW.status='cancelled' OR (OLD.starts_at,OLD.ends_at,OLD.mode,OLD.professional_id)
- IS DISTINCT FROM (NEW.starts_at,NEW.ends_at,NEW.mode,NEW.professional_id) THEN
+ IF NEW.status='cancelled' OR (OLD.mode,OLD.professional_id)
+ IS DISTINCT FROM (NEW.mode,NEW.professional_id) THEN
  UPDATE receiver_orders o SET stop_at=clock_timestamp(),retry_at='-infinity'
  FROM patient_charges c WHERE c.psychologist_id=NEW.psychologist_id AND c.appointment_id=NEW.id
- AND o.organization_id=c.psychologist_id AND o.charge_id=c.id AND o.stop_at IS NULL;
+ AND o.organization_id=c.psychologist_id AND o.charge_id=c.id AND o.stop_at IS NULL
+ AND c.retired_at IS NULL AND c.state IN ('confirming','review','open','late');
  UPDATE patient_charges SET state='stopping' WHERE psychologist_id=NEW.psychologist_id
  AND appointment_id=NEW.id AND source='asaas' AND state IN ('confirming','review','open','late');
  END IF;

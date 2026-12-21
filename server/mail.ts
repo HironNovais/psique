@@ -1,3 +1,4 @@
+import { holdActiveOffice } from './owner-access.ts'
 import { dispatcher, NotPublished } from './mail-dispatch.ts'
 export { NotPublished } from './mail-dispatch.ts'
 import type { Receiving } from './receiver.ts'
@@ -271,15 +272,7 @@ export function createMail(
     }
     const keys = [j.psychologist_id, j.patient_id]
     // Mesma ordem de locks da agenda e das configurações.
-    if (
-      j.kind === 'session_reminder' &&
-      !(
-        await tx.query('SELECT FROM organizations WHERE id=$1 AND active FOR SHARE', [
-          j.psychologist_id,
-        ])
-      ).rowCount
-    )
-      return
+    if (j.kind === 'session_reminder' && !(await holdActiveOffice(tx, j.psychologist_id))) return
     const recipient = ` FROM patients p JOIN organizations a ON a.id=p.psychologist_id JOIN professional_profiles pr ON pr.organization_id=p.psychologist_id AND pr.account_id=p.professional_id
     WHERE p.psychologist_id=$1 AND p.id=$2 AND a.active`
     if (j.kind === 'patient_invite' || j.kind === 'patient_reset') {
@@ -318,7 +311,7 @@ export function createMail(
           await tx.query(
             'SELECT p.email ' +
               recipient +
-              ' AND p.portal_password IS NOT NULL AND p.contact_revision=$3 FOR SHARE OF p,a',
+              ' AND p.portal_password IS NOT NULL AND p.contact_revision=$3 FOR SHARE OF p',
             [...keys, j.contact_revision],
           )
         ).rows[0]
@@ -356,7 +349,7 @@ export function createMail(
     } = await tx.query(
       'SELECT p.email,pr.display_name AS professional,a.calendar_zone ' +
         recipient +
-        ' FOR SHARE OF p,a',
+        ' FOR SHARE OF p',
       keys,
     )
     if (!p) return
@@ -369,7 +362,7 @@ export function createMail(
         text: 'Confira a simulação no extrato do portal. Nenhum pagamento real é necessário.',
         path: '/portal/financeiro#simulacao-' + j.charge_id,
       }
-    // A consulta acima bloqueou paciente e organização até a publicação.
+    // O lock do paciente protege o destinatário. A suspensão usa bloqueio separado da agenda.
     // Ler novamente após a espera inclusive quando ainda não havia preferências.
     const {
       rows: [prefs],

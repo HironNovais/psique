@@ -1094,12 +1094,7 @@ test('Site, ativação profissional, fim da avaliação e análise administrativ
   await page.getByText('Contratação indisponível', { exact: true }).waitFor()
   await capture(page, 'cadastro-plano')
   const headers = { 'x-psique': '1' }
-  const resp = await app.inject({
-    method: 'POST',
-    url: '/api/login',
-    payload: admin,
-    headers,
-  })
+  const resp = await app.inject({ method: 'POST', url: '/api/login', payload: admin, headers })
   const saved = await app.inject({
     method: 'PUT',
     url: '/api/admin/price',
@@ -1153,13 +1148,15 @@ test('Site, ativação profissional, fim da avaliação e análise administrativ
   await page.getByText('Primeira mensalidade confirmada.').waitFor()
   await page.getByText(/Avaliação encerrada em/).waitFor({ state: 'hidden' })
   await capture(page, 'plano-pago')
-  platform.invoices.get(bill.subscription)!.push({
-    ...bill,
-    id: 'pay_follow',
-    dueDate: '2032-04-02',
-    status: 'PENDING',
-    checkoutSession: null,
-  })
+  platform.invoices
+    .get(bill.subscription)!
+    .push({
+      ...bill,
+      id: 'pay_follow',
+      dueDate: '2032-04-02',
+      status: 'PENDING',
+      checkoutSession: null,
+    })
   await button('Atualizar situação').click()
   await page.getByText('02/04/2032', { exact: true }).waitFor()
   await button('Cancelar renovação').click()
@@ -1700,7 +1697,7 @@ test('Conta independente do consultório, verificação, recebimento manual e ex
   await modal.getByLabel('CPF ou CNPJ do pagador').fill('12.abc.345/01de-35')
   assert.equal(await consent.isChecked(), false)
   await consent.check()
-  await modal.getByLabel('Paciente e consulta').selectOption({ index: 1 })
+  const [appointment] = await modal.getByLabel('Paciente e consulta').selectOption({ index: 1 })
   assert.equal(await consent.isChecked(), false)
   assert.equal(await modal.getByLabel('Nome do pagador').inputValue(), '')
   assert.equal(await modal.getByLabel('CPF ou CNPJ do pagador').inputValue(), '')
@@ -1733,16 +1730,43 @@ test('Conta independente do consultório, verificação, recebimento manual e ex
   await btn('Reenviar link').waitFor()
   provider.records(row.wallet).get('payments/' + row.payment_id)!.status = 'OVERDUE'
   await btn('Conciliar').click()
-  await page.getByText(/Confira a fatura original/).waitFor()
+  await page.getByText(/O Asaas confere/).waitFor()
   await capture(page, 'emitir-vencida')
   await portal.reload()
-  await portal.getByText(/validade da fatura original/).waitFor()
-  assert.equal(await via.count(), 0)
+  await via.waitFor()
+  assert.equal((await portal.request.get(url + location, { maxRedirects: 0 })).status(), 404)
+  provider.settings.pixExpiration = '2099-12-31 23:59:59'
+  await btn('Reenviar link').click()
+  await page.getByText('Fatura verificada. Aviso do extrato registrado na fila local.').waitFor()
+  assert.equal((await portal.request.get(url + location, { maxRedirects: 0 })).status(), 302)
+  await btn('Retirar fatura').click()
+  await modal.getByText(/Só emita outra/).waitFor()
+  await capture(page, 'retirar-fatura')
   await capture(portal, 'extrato-vencida')
-  provider.records(row.wallet).get('payments/' + row.payment_id)!.status = 'RECEIVED'
-  await btn('Conciliar').click()
+  await submit('Confirmar retirada')
+  await page.getByText(/Retirada confirmada/).waitFor()
+  assert.equal((await portal.request.get(url + location, { maxRedirects: 0 })).status(), 404)
+  await btn('Fatura Asaas').click()
+  await modal.getByLabel('Paciente e consulta').selectOption(appointment)
+  await modal.getByLabel('Nome do pagador').fill('Responsável Exemplo')
+  await modal.getByLabel('CPF ou CNPJ do pagador').fill('12.abc.345/01de-35')
+  await modal.getByRole('checkbox').check()
+  await submit('Emitir fatura')
+  await btn('Reenviar link').waitFor()
+  const replacement = (
+    await db.query('SELECT wallet,payment_id FROM receiver_orders WHERE payment_id<>$1', [
+      row.payment_id,
+    ])
+  ).rows[0]
+  provider.records(replacement.wallet).get('payments/' + replacement.payment_id)!.status =
+    'RECEIVED'
+  await page
+    .getByRole('row')
+    .filter({ has: btn('Reenviar link') })
+    .getByRole('button', { name: 'Conciliar' })
+    .click()
   await page.getByText('Situação consultada no Asaas.').waitFor()
-  await page.getByText(/Confira a fatura original/).waitFor({ state: 'hidden' })
+  await page.getByText(/O Asaas confere/).waitFor({ state: 'hidden' })
   await portal.reload()
   await portal.getByText('Pago', { exact: true }).nth(1).waitFor()
   await capture(portal, 'emitir-pago')

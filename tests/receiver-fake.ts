@@ -56,6 +56,7 @@ export function invoices(fake: ReturnType<typeof fakeReceiver>) {
     hidden: '',
     unreadable: '',
     payOnDelete: false,
+    pixExpiration: '',
     blockDelete: false,
     posts: [] as string[],
     deletes: 0,
@@ -145,6 +146,13 @@ export function invoices(fake: ReturnType<typeof fakeReceiver>) {
     if (settings.unreadable === kind) throw new Error('Leitura indisponível')
     const row = rows.get(kind + '/' + id)
     if (!row) return new Response(null, { status: 404 })
+    if (kind === 'payments' && path.pathname.endsWith('/pixQrCode')) {
+      return settings.pixExpiration &&
+        !row.deleted &&
+        ['PENDING', 'OVERDUE'].includes(String(row.status))
+        ? Response.json({ expirationDate: settings.pixExpiration, payload: 'synthetic-qr' })
+        : new Response(null, { status: 404 })
+    }
     if (init.method === 'DELETE') {
       settings.deletes++
       if (settings.payOnDelete) row.status = 'RECEIVED'

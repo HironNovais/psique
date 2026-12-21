@@ -144,7 +144,7 @@ export function chargeRoutes(
  FROM appointments ap JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id
  LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id AND av.professional_id=ap.professional_id
  WHERE ap.psychologist_id=$1 AND ap.status<>'cancelled' AND NOT EXISTS
- (SELECT FROM patient_charges c WHERE c.psychologist_id=$1 AND c.appointment_id=ap.id)
+ (SELECT FROM patient_charges c WHERE c.psychologist_id=$1 AND c.appointment_id=ap.id AND (c.retired_at IS NULL OR c.state<>'cancelled'))
  ORDER BY ap.starts_at DESC,ap.id) choice) AS choices`,
         [owner, zone, clock(), mail.receiverMode],
       )
@@ -164,9 +164,9 @@ export function chargeRoutes(
     )
   }
   const unavailable = (reply: FastifyReply) =>
-    reply
-      .code(409)
-      .send({ message: 'Consulta indisponível, alterada ou já cobrada. Atualize a lista.' })
+    reply.code(409).send({
+      message: 'Consulta indisponível, alterada ou já cobrada. Atualize a lista.',
+    })
   if (!mail.simulation)
     app.post('/api/charges/:id/receive', changes, async (req, reply) => {
       const owner = await authorize(req, reply)
@@ -174,7 +174,10 @@ export function chargeRoutes(
       const { id } = param.parse(req.params)
       empty.parse(req.query)
       const input = z
-        .strictObject({ cents: z.int().positive(), consent: z.literal('received') })
+        .strictObject({
+          cents: z.int().positive(),
+          consent: z.literal('received'),
+        })
         .parse(req.body)
       const status = await ownerWrite(db, owner, req, async (tx, actor) => {
         const row = (
@@ -224,8 +227,10 @@ export function chargeRoutes(
           `INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,source,state,reference)
  SELECT ap.psychologist_id,ap.patient_id,ap.id,$4,$5,$6,$8,$9,$10 FROM appointments ap
  WHERE ap.psychologist_id=$1 AND ap.patient_id=$2 AND ap.id=$3 AND ap.revision=$7 AND ap.status<>'cancelled'
+ AND NOT EXISTS (SELECT FROM patient_charges prior WHERE prior.psychologist_id=$1
+ AND prior.appointment_id=ap.id AND prior.retired_at IS NOT NULL AND prior.state<>'cancelled')
  FOR SHARE OF ap
- ON CONFLICT(psychologist_id,appointment_id) DO NOTHING RETURNING id,psychologist_id,patient_id,appointment_id,reference,cents,method,due::text`,
+ ON CONFLICT(psychologist_id,appointment_id) WHERE retired_at IS NULL DO NOTHING RETURNING id,psychologist_id,patient_id,appointment_id,reference,cents,method,due::text`,
           [
             owner,
             input.patient_id,

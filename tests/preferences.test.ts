@@ -220,7 +220,7 @@ test('Fila relê preferência inserida enquanto aguardava bloqueio e respeita re
   const tx = await db.connect()
   try {
     await tx.query('BEGIN')
-    await tx.query('SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE', [a.org])
+    await tx.query('SELECT id FROM organizations WHERE id=$1 FOR UPDATE', [a.org])
     const pending = mail.run()
     let waiting = false
     for (let i = 0; i < 200 && !waiting; i++) {

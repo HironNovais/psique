@@ -312,10 +312,12 @@ export function receiverRoutes(
             .code(409)
             .send({ message: 'A conexão mudou. Atualize a página antes de continuar.' })
         if (outcome === 'refused')
-          return reply.code(422).send({
-            message:
-              'Não foi possível verificar a conta. Confira documento, ambiente, chave dedicada e permissões.',
-          })
+          return reply
+            .code(422)
+            .send({
+              message:
+                'Não foi possível verificar a conta. Confira documento, ambiente, chave dedicada e permissões.',
+            })
         return { saved: true }
       } catch (e) {
         if ((e as { statusCode?: number }).statusCode === 403)
@@ -354,16 +356,18 @@ export function authenticHook(config: ReceiverConfig, org: string, row: Account,
 }
 
 export async function receiverClient(
-  tx: PoolClient,
+  tx: Pool | PoolClient,
   { config, platform }: Receiving,
   org: string,
   wallet: string,
   version?: number,
+  lock = true,
 ) {
   const { mode, master } = config
   const account = (
     await tx.query<Account>(
-      `SELECT * FROM receiver_accounts WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND state='connected' FOR SHARE`,
+      `SELECT * FROM receiver_accounts WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND state='connected'` +
+        (lock ? ' FOR SHARE' : ''),
       [org, mode, wallet],
     )
   ).rows[0]

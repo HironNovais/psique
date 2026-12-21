@@ -385,7 +385,8 @@ export async function createApp(
         const { id } = z.object({ id: z.uuid() }).parse(req.params)
         const { active } = status.parse(req.body)
         const result = await db.query(
-          `WITH changed AS (UPDATE organizations SET active=$3 WHERE id=$2 RETURNING id,active)
+          `WITH target AS MATERIALIZED (SELECT id FROM organizations WHERE id=$2 FOR UPDATE),
+           changed AS (UPDATE organizations o SET active=$3 FROM target t WHERE o.id=t.id RETURNING o.id,o.active)
            SELECT d.psychologist_id,d.name,d.email,d.crp,d.plan,c.active,
              billing_restricted(d.billing_blocked,d.billing_grace_until,$1,trial_expired(d.psychologist_id,$4)) AS billing_blocked,trial_status(d.psychologist_id,$4) AS trial
            FROM changed c JOIN office_directory d ON d.psychologist_id=c.id`,

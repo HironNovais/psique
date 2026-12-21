@@ -701,7 +701,7 @@ test('B • cartão recusado, vínculo divergente, confirmação, disputa e esto
   assert.equal((await f.emit(data)).statusCode, 409)
 })
 
-for (const scenario of ['cancel', 'race', 'refused', 'completed', 'revoked']) {
+for (const scenario of ['reschedule', 'cancel', 'race', 'refused', 'completed', 'revoked']) {
   test('B • alteração de consulta e baixa canônica · ' + scenario, async (t) => {
     const f = await billing(t)
     const data = await f.create()
@@ -714,14 +714,16 @@ for (const scenario of ['cancel', 'race', 'refused', 'completed', 'revoked']) {
       assert.equal((await f.portal())[0].state, 'review')
     }
     const update =
-      scenario === 'cancel'
+      scenario === 'reschedule'
         ? "starts_at=starts_at+interval '1 day',ends_at=ends_at+interval '1 day'"
         : scenario === 'completed'
           ? "status='completed'"
           : "status='cancelled'"
     await f.db.query('UPDATE appointments SET ' + update + ' WHERE id=$1', [data.appointment_id])
-    if (scenario === 'completed') {
+    if (['completed', 'reschedule'].includes(scenario)) {
       assert.equal((await f.via(item.id)).statusCode, 302)
+      await f.worker()
+      assert.equal(f.settings.deletes, 0)
       return
     }
     assert.equal((await f.via(item.id)).statusCode, 404)
@@ -769,7 +771,7 @@ test('B • segunda via e fila revalidam conta, vencimento e pagabilidade mesmo 
   await mail.run(queued)
   assert.equal((await f.items())[0].sent, 2)
   assert.equal((await f.via(item.id)).statusCode, 404)
-  assert.equal((await f.action(item.id, 'resend')).statusCode, 404)
+  assert.equal((await f.action(item.id, 'resend')).json().queued, false)
   assert.equal((await f.portal())[0].state, 'late')
 })
 
@@ -861,8 +863,7 @@ test('B • autorização vinculada ao contato e à fatura, fila antiga bloquead
 
 for (const method of ['Pix', 'Boleto', 'Cartão']) {
   test(
-    'B • vencimento local ou remoto encerra segunda via, preserva baixa posterior e reserva de ' +
-      method,
+    'B • vencimento exige pagabilidade canônica e preserva baixa posterior de ' + method,
     async (t) => {
       const f = await billing(t)
       const input = await f.create('a', method)
@@ -871,22 +872,81 @@ for (const method of ['Pix', 'Boleto', 'Cartão']) {
       const remote = f.resource()
       remote.status = 'OVERDUE'
       assert.equal((await f.via(item.id)).statusCode, 404)
-      await f.action(item.id)
+      assert.equal((await f.action(item.id, 'resend')).json().queued, false)
+      if (method === 'Boleto') {
+        remote.canBePaidAfterDueDate = true
+        remote.daysAfterDueDateToRegistrationCancellation = 2
+      }
+      if (method === 'Pix') f.settings.pixExpiration = '2032-03-06 23:59:59'
+      assert.equal((await f.via(item.id)).statusCode, method === 'Cartão' ? 404 : 302)
+      assert.equal((await f.action(item.id, 'resend')).json().queued, method !== 'Cartão')
       assert.equal((await f.portal())[0].state, 'late')
-      assert.equal((await f.action(item.id, 'resend')).statusCode, 404)
+      f.advance()
+      f.advance()
       f.advance()
       remote.status = 'PENDING'
       assert.equal((await f.via(item.id)).statusCode, 404)
-      await f.action(item.id)
-      assert.equal((await f.portal())[0].state, 'late')
+      assert.equal((await f.action(item.id, 'resend')).json().queued, false)
       assert.equal((await f.emit({ ...input, due: '2032-03-07' })).statusCode, 409)
       remote.status = 'RECEIVED'
       await f.action(item.id)
       assert.equal((await f.portal())[0].state, 'paid')
+      assert.equal((await f.via(item.id)).statusCode, 404)
       assert.deepEqual(f.settings.posts, ['webhooks', 'customers', 'payments'])
-      assert.equal((await f.items())[0].sent, 1)
     },
   )
+}
+
+for (const action of ['confirmed', 'timeout', 'paid']) {
+  test('B • substituição independente, sem duplicar · ' + action, async (t) => {
+    const f = await billing(t)
+    const input = await f.create()
+    assert.equal((await f.emit(input)).statusCode, 201)
+    const [old] = await f.items()
+    f.resource().status = 'OVERDUE'
+    await f.action(old.id)
+    f.settings.blockDelete = action === 'timeout'
+    f.settings.lost = action === 'confirmed' ? 'payments' : ''
+    f.settings.payOnDelete = action === 'paid'
+    const withdraw = await f.call('receiver/charges/' + old.id + '/withdraw', {
+      confirm: 'withdraw',
+    })
+    assert.equal(withdraw.statusCode, action === 'timeout' ? 202 : 200)
+    assert.equal((await f.via(old.id)).statusCode, 404)
+    if (action !== 'confirmed') {
+      assert.equal((await f.emit(input)).statusCode, 409)
+      assert.equal((await f.items())[0].state, action === 'timeout' ? 'stopping' : 'paid')
+      return
+    }
+    await initialize(f.db)
+    await initialize(f.db)
+    assert.equal((await f.items())[0].state, 'cancelled')
+    const previous = f.resource()
+    previous.deleted = false
+    assert.equal((await f.emit(input)).statusCode, 409)
+    previous.deleted = true
+    const attempts = await Promise.all([f.emit(input), f.emit(input)])
+    assert.deepEqual(attempts.map((x) => x.statusCode).sort(), [201, 409])
+    assert.deepEqual((await f.items()).map((x: { state: string }) => x.state).sort(), [
+      'cancelled',
+      'open',
+    ])
+    assert.equal(
+      (await f.db.query('SELECT FROM patient_charges WHERE retired_at IS NOT NULL')).rowCount,
+      1,
+    )
+    assert.equal(
+      (await f.db.query('SELECT FROM receiver_history WHERE charge_id=$1', [old.id])).rowCount! > 1,
+      true,
+    )
+    assert.equal(f.settings.posts.filter((x) => x === 'payments').length, 2)
+    const replacement = (await f.items()).find((x: { state: string }) => x.state === 'open')
+    assert.equal((await f.via(replacement.id)).statusCode, 302)
+    previous.status = 'RECEIVED'
+    await f.action(old.id)
+    assert.equal((await f.via(replacement.id)).statusCode, 404)
+    assert.equal((await f.action(replacement.id, 'resend')).json().queued, false)
+  })
 }
 
 test('B • primeira leitura indisponível fixa IDs e impede substituição por outra fatura', async (t) => {

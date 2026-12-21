@@ -303,7 +303,7 @@ test('Saída de um vínculo retira somente o Google daquela organização. Desat
     ])
     await tx.query(`
     INSERT INTO sessions SELECT organization_id::text,account_id,0,now()+interval '1 hour',organization_id FROM memberships WHERE role='professional';
-    INSERT INTO google_oauth SELECT organization_id,token_hash,token_hash,'fixture',expires_at,account_id FROM sessions;
+    INSERT INTO google_oauth(psychologist_id,state_hash,session_hash,verifier,expires_at,professional_id) SELECT organization_id,token_hash,token_hash,'fixture',expires_at,account_id FROM sessions;
     INSERT INTO google_connections SELECT organization_id,'fixture',null,account_id FROM sessions;
     INSERT INTO patients(psychologist_id,professional_id,name,email,frequency)
     SELECT organization_id,account_id,'Paciente','p@example.test','Semanal' FROM sessions;

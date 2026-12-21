@@ -47,6 +47,7 @@ function Status({ state, portal = false }: { state: Charge['state']; portal?: bo
 }
 
 type Result = {
+  state?: Charge['state']
   hosted?: boolean
   queued?: boolean
   pending?: boolean
@@ -331,12 +332,14 @@ export function Charges({
   const { data, error } = feed
   const [filter, setFilter] = useState<Charge['state']>()
   const [detail, show] = useState<ClinicCharge>()
+  const [withdrawal, setWithdrawal] = useState<ClinicCharge>()
   const [creating, create] = useState<false | 'hosted' | 'default'>(false)
   const [pending, setPending] = useState('')
   const [failure, fail] = useState('')
   const [notice, notify] = useState('')
   function saved(result: Result) {
     show(undefined)
+    setWithdrawal(undefined)
     create(false)
     if (creating) setFilter(undefined)
     fail('')
@@ -361,24 +364,33 @@ export function Charges({
     )
     refresh()
   }
-  async function act(item: ClinicCharge, reconcile = false) {
+  async function act(item: ClinicCharge, action: 'read' | 'withdraw' | 'resend' = 'resend') {
     if (pending) return
     setPending(item.id)
     notify('')
     try {
-      saved(
-        await api<Result>(
-          (item.source === 'asaas' ? 'receiver/' : '') +
-            'charges/' +
-            item.id +
-            (item.resume
+      const result = await api<Result>(
+        (item.source === 'asaas' ? 'receiver/' : '') +
+          'charges/' +
+          item.id +
+          (action === 'withdraw'
+            ? '/withdraw'
+            : item.resume
               ? '/resume'
-              : reconcile || item.state === 'confirming'
+              : action === 'read' || item.state === 'confirming'
                 ? '/reconcile'
                 : '/resend'),
-          {},
-        ),
+        action === 'withdraw' ? { confirm: 'withdraw' } : {},
       )
+      saved(result)
+      if (action === 'withdraw' && result.state === 'cancelled')
+        notify('Retirada confirmada. Emita outra fatura se necessário. O histórico foi preservado.')
+      else if (action === 'withdraw' && result.pending)
+        notify('Retirada pendente. Concilie antes de emitir outra fatura.')
+      else if (action === 'resend' && result.state === 'late' && !result.queued && !result.pending)
+        notify(
+          'O aviso não foi enviado. O Asaas não confirmou que esta fatura ainda pode ser paga.',
+        )
     } catch (e) {
       fail(message(e))
     } finally {
@@ -393,6 +405,40 @@ export function Charges({
   )
   return (
     <>
+      {withdrawal && (
+        <Modal
+          title="Retirar fatura"
+          subtitle={withdrawal.name}
+          pending={!!pending}
+          close={() => setWithdrawal(undefined)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void act(withdrawal, 'withdraw')
+            }}
+          >
+            <p>
+              O histórico fica no extrato. Só emita outra fatura após a retirada ser confirmada. Se
+              já houve pagamento, não haverá substituição.
+            </p>
+            <Feedback error={failure} />
+            <div className="actions">
+              <button
+                type="button"
+                className="secondary"
+                disabled={!!pending}
+                onClick={() => setWithdrawal(undefined)}
+              >
+                Voltar
+              </button>
+              <button type="submit" className="primary" disabled={!!pending}>
+                Confirmar retirada
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
       <div className="row billHead chargeHead">
         <div>
           <h2>Controle Financeiro</h2>
@@ -492,11 +538,11 @@ export function Charges({
                         <div className="invoiceActions">
                           {c.state === 'late' && (
                             <small className="invoiceHint">
-                              Confira a fatura original no Asaas antes de orientar o paciente. O
-                              pagamento após o vencimento pode estar bloqueado.
+                              O Asaas confere se a fatura vencida ainda aceita pagamento. Se não
+                              aceitar, retire a anterior antes de emitir outra.
                             </small>
                           )}
-                          {!c.shared && (c.state === 'open' || c.resume) && (
+                          {!c.shared && (unpaid(c) || c.resume) && (
                             <button
                               className="secondary"
                               disabled={!!pending}
@@ -505,10 +551,10 @@ export function Charges({
                               Compartilhar fatura
                             </button>
                           )}
-                          {c.shared && !c.activated && c.state === 'open' && (
+                          {c.shared && !c.activated && unpaid(c) && (
                             <small>Ative o portal para enviar</small>
                           )}
-                          {c.shared && c.activated && c.state === 'open' && (
+                          {c.shared && c.activated && unpaid(c) && (
                             <button
                               className="secondary"
                               disabled={!!pending}
@@ -517,11 +563,23 @@ export function Charges({
                               Reenviar link
                             </button>
                           )}
+                          {(unpaid(c) || c.state === 'review') && (
+                            <button
+                              className="secondary"
+                              disabled={!!pending}
+                              onClick={() => {
+                                fail('')
+                                setWithdrawal(c)
+                              }}
+                            >
+                              Retirar fatura
+                            </button>
+                          )}
                           {(!c.resume || c.shared) && (
                             <button
                               className="secondary"
                               disabled={!!pending}
-                              onClick={() => act(c, true)}
+                              onClick={() => act(c, 'read')}
                             >
                               {pending === c.id
                                 ? 'Aguarde…'
@@ -695,7 +753,7 @@ export function Statement({
                       {c.source === 'manual' ? (
                         <small>Registro manual</small>
                       ) : c.source === 'asaas' ? (
-                        c.shared && c.state === 'open' ? (
+                        c.shared && unpaid(c) ? (
                           <a
                             className="button primary"
                             href={'/api/portal/invoices/' + c.id}
@@ -707,11 +765,7 @@ export function Statement({
                           </a>
                         ) : (
                           <small className="invoiceHint">
-                            {c.state === 'late'
-                              ? 'Consulte o consultório sobre a validade da fatura original antes de pagar.'
-                              : c.state === 'open'
-                                ? 'Solicite acesso ao consultório.'
-                                : 'Sem ações'}
+                            {unpaid(c) ? 'Solicite acesso ao consultório.' : 'Sem ações'}
                           </small>
                         )
                       ) : unpaid(c) ? (

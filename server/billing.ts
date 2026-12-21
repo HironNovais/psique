@@ -19,6 +19,7 @@ type Row = Plan & {
   phase: string
   subscription_id: string | null
   psychologist_id: string
+  snapshot?: string
 }
 const fields = `psychologist_id,phase,reference,customer_id AS customer,subscription_id,cents,first_due::text AS due,
   (SELECT method FROM platform_orders o WHERE o.reference=platform_subscriptions.reference AND o.psychologist_id=platform_subscriptions.psychologist_id
@@ -184,8 +185,54 @@ export async function reconcile(
   let target = reference
   let inactive = false
   let held = false
+  let advisory = false
   let writeVersion: number | undefined, jobVersion: number | undefined
+  const mutex = "hashtextextended('psique:sync:A:' || $1::text, 0)"
   try {
+    if (trigger === 'timer') {
+      const result = await tx.query<{ ok: boolean }>(
+        `SELECT pg_try_advisory_lock(${mutex}) AS ok`,
+        [owner],
+      )
+      if (!result.rows[0].ok) return false
+    } else await tx.query(`SELECT pg_advisory_lock(${mutex})`, [owner])
+    advisory = true
+    // A leitura ordinária do provedor não deve travar o consultório.
+    // Apenas a aplicação do extrato e dos eventos usa o lock da organização.
+    const candidate = (
+      await tx.query<Row>(
+        `SELECT ${fields},xmin::text AS snapshot FROM platform_subscriptions
+ WHERE platform_subscriptions.psychologist_id=$1 AND platform_subscriptions.environment=$2 AND platform_subscriptions.phase='linked' AND platform_subscriptions.subscription_id IS NOT NULL
+ AND CASE WHEN $3::text IS NULL THEN platform_subscriptions.retired_at IS NULL ELSE platform_subscriptions.reference=$3 END
+ AND ($4::boolean IS FALSE OR ${dueWork.replaceAll('s.', 'platform_subscriptions.')})
+ AND NOT EXISTS(SELECT FROM platform_stops x WHERE x.reference=platform_subscriptions.reference)
+ AND NOT EXISTS(SELECT FROM platform_acceptances a JOIN platform_schedules d USING(version)
+ WHERE a.reference=platform_subscriptions.reference AND d.starts<=$5)`,
+        [owner, provider.mode, reference ?? null, trigger === 'timer', today()],
+      )
+    ).rows[0]
+    const prefetched = candidate?.subscription_id
+      ? await (async () => {
+          const id = candidate.subscription_id!
+          const events = (
+            await tx.query<{ event_id: string }>(
+              'SELECT event_id FROM platform_events WHERE psychologist_id=$1 AND subscription_id=$2 AND processed_at IS NULL',
+              [owner, id],
+            )
+          ).rows
+          const status = await provider.get(id).then(
+            (value) => ({ value }),
+            () => undefined,
+          )
+          const invoices =
+            status &&
+            (await provider.invoices(id).then(
+              (value) => ({ value }),
+              () => undefined,
+            ))
+          return { candidate, events, status, invoices }
+        })()
+      : undefined
     for (let step = 0; step < 3; step++) {
       await tx.query('BEGIN ISOLATION LEVEL READ COMMITTED')
       if (
@@ -203,7 +250,7 @@ export async function reconcile(
       const {
         rows: [row],
       } = await tx.query<Row>(
-        `SELECT ${fields} FROM platform_subscriptions
+        `SELECT ${fields},xmin::text AS snapshot FROM platform_subscriptions
  WHERE psychologist_id=$1 AND environment=$2 AND
  CASE WHEN $3::text IS NULL THEN retired_at IS NULL ELSE reference=$3 AND (retired_at IS NULL OR phase='linked') END FOR NO KEY UPDATE ${trigger === 'timer' && !writeVersion ? 'SKIP LOCKED' : ''}`,
         [owner, provider.mode, target ?? null],
@@ -232,6 +279,11 @@ export async function reconcile(
           await tx.query('ROLLBACK')
           return false
         }
+      }
+      const prepared = step === 0 ? prefetched : undefined
+      if (prepared && (stop || job || JSON.stringify(row) !== JSON.stringify(prepared.candidate))) {
+        await tx.query('ROLLBACK')
+        return false
       }
       const card = row.method === 'CREDIT_CARD'
       let checkoutPayment: Invoice | undefined
@@ -284,11 +336,16 @@ export async function reconcile(
         continue
       }
       const id = row.subscription_id
-      const pending = await tx.query(
-        `SELECT event_id FROM platform_events WHERE subscription_id=$1 AND processed_at IS NULL`,
-        [id],
-      )
-      let state = await provider.get(id)
+      const pending =
+        prepared?.events ??
+        (
+          await tx.query<{ event_id: string }>(
+            'SELECT event_id FROM platform_events WHERE psychologist_id=$1 AND subscription_id=$2 AND processed_at IS NULL',
+            [owner, id],
+          )
+        ).rows
+      if (prepared && !prepared.status) throw invalid()
+      let state = prepared?.status?.value ?? (await provider.get(id))
       if (
         state.id !== id ||
         state.customer !== row.customer ||
@@ -318,7 +375,8 @@ export async function reconcile(
         await tx.query('SAVEPOINT before_statement')
         inactive = true
       }
-      let items = stopped?.items ?? (await provider.invoices(id))
+      if (prepared && !prepared.invoices) throw invalid()
+      let items = stopped?.items ?? prepared?.invoices?.value ?? (await provider.invoices(id))
       if (job && state.status === 'ACTIVE' && !state.deleted) {
         if (!job.targets) {
           if (await reserveRate(tx, target, job, state, items, today())) {
@@ -475,7 +533,7 @@ export async function reconcile(
         )
       await tx.query(
         `UPDATE platform_events SET processed_at=now() WHERE psychologist_id=$1 AND event_id=ANY($2::text[])`,
-        [owner, pending.rows.map((r) => r.event_id)],
+        [owner, pending.map((r) => r.event_id)],
       )
       await tx.query('COMMIT')
       return !rateProblem && stop?.kind !== 'checkout' && stopped?.clear !== false
@@ -504,7 +562,11 @@ export async function reconcile(
     }
     return false
   } finally {
-    tx.release()
+    try {
+      if (advisory) await tx.query(`SELECT pg_advisory_unlock(${mutex})`, [owner])
+    } finally {
+      tx.release()
+    }
   }
 }
 

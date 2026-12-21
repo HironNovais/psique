@@ -1,9 +1,9 @@
 import { z } from 'zod'
-import type { PoolClient } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { taxId, type ChargeMethod } from '../contracts.ts'
 import { customerId, money, paymentId, safeInvoice } from './asaas.ts'
 import { payerTag, receiverClient, type Receiving, type ReceiverClient } from './receiver.ts'
-import { lockOffice } from './owner-access.ts'
+import { holdActiveOffice } from './owner-access.ts'
 
 export type Order = {
   id: string
@@ -28,6 +28,9 @@ export type Order = {
   timezone: string
   shared: boolean
   contact_revision: number
+  conflicting_history: boolean
+  bank_slip_cancelled: boolean
+  event_count: string
 }
 export type Payer = { payer: string; document: string }
 const types = { Pix: 'PIX', Boleto: 'BOLETO', Cartão: 'CREDIT_CARD' }
@@ -81,6 +84,8 @@ const invoice = z.object({
   checkoutSession: z.null().optional(),
   paymentDate: z.string().nullish(),
   clientPaymentDate: z.string().nullish(),
+  canBePaidAfterDueDate: z.boolean().nullish(),
+  daysAfterDueDateToRegistrationCancellation: z.int().nonnegative().nullish(),
   refunds: z.array(z.unknown()).nullish(),
   split: z.array(z.unknown()).max(0).nullish(),
 })
@@ -141,6 +146,7 @@ export async function inspectInvoice(
   row: Order,
   issue = false,
   pin?: (id: string) => Promise<unknown>,
+  clock: () => Date = () => new Date(),
 ) {
   check(row.customer_id && row.issuing_at)
   const id =
@@ -187,45 +193,180 @@ export async function inspectInvoice(
   if (['RECEIVED', 'RECEIVED_IN_CASH', 'DUNNING_RECEIVED'].includes(status))
     return result(p.deleted ? 'review' : 'paid')
   if (status === 'CONFIRMED') return result(p.deleted ? 'review' : 'confirmed')
-  if (p.deleted && row.remote_state === 'DELETED')
-    return { ...result('cancelled'), remote: 'DELETED' }
   if (
     !['PENDING', 'OVERDUE'].includes(status) ||
     p.paymentDate ||
     p.clientPaymentDate ||
-    (row.remote_state && !['PENDING', 'OVERDUE'].includes(row.remote_state))
+    (row.remote_state &&
+      !['PENDING', 'OVERDUE'].includes(row.remote_state) &&
+      !(p.deleted && row.remote_state === 'DELETED'))
   )
     return result('review')
   if (p.deleted) return { ...result('cancelled'), remote: 'DELETED' }
   if (row.state === 'cancelled' || row.remote_state === 'DELETED') return result('review')
   if (row.stop_at) return result('stopping', undefined, !row.delete_at)
-  // A fatura pode continuar pagável no provedor. O Psique só a
-  // disponibiliza até o vencimento original no fuso do consultório.
-  if (status === 'OVERDUE' || row.today > row.due) return result('late')
+  if (row.conflicting_history) return result('review')
   const url = safeInvoice(row.environment, p.invoiceUrl)
-  if (!url) return result('review')
-  return result('open', url)
+  const now = clock()
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: row.timezone }).format(now)
+  if (status === 'OVERDUE' || today > row.due) {
+    if (!url) return result('late')
+    // invoiceUrl por si só não comprova que o instrumento ainda recebe pagamentos.
+    if (row.method === 'Boleto' && !row.bank_slip_cancelled && p.canBePaidAfterDueDate === true) {
+      const cutoff = p.daysAfterDueDateToRegistrationCancellation
+      const elapsed = (Date.parse(today) - Date.parse(row.due)) / 86400000
+      if (cutoff == null || elapsed < cutoff) return result('late', url)
+    }
+    if (row.method === 'Pix') {
+      try {
+        const qr = z
+          .object({
+            expirationDate: z.string().regex(/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d$/),
+            payload: z.string().min(1),
+          })
+          .parse(await client.request('payments/' + id + '/pixQrCode'))
+        const providerTime = new Intl.DateTimeFormat('sv-SE', {
+          timeZone: 'America/Sao_Paulo',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hourCycle: 'h23',
+        }).format(clock())
+        if (qr.expirationDate.replace('T', ' ') > providerTime) return result('late', url)
+      } catch {
+        // Indisponibilidade ou formato desconhecido não autorizam o redirecionamento.
+      }
+    }
+    return result('late')
+  }
+  return url ? result('open', url) : result('review')
 }
 
 export async function readOrder(
-  tx: PoolClient,
+  tx: Pool | PoolClient,
   org: string,
   id: string,
   b: Receiving,
   clock: () => Date,
   zone: string,
+  lock = true,
 ) {
+  // Agenda e alteração de contato bloqueiam consulta/paciente antes de retirar
+  // cobranças. Obter os vínculos nessa mesma ordem antes da ordem financeira.
+  if (
+    lock &&
+    !(
+      await tx.query(
+        `SELECT 1 FROM patient_charges c JOIN appointments ap
+ ON ap.psychologist_id=c.psychologist_id AND ap.id=c.appointment_id AND ap.patient_id=c.patient_id
+ JOIN patients p ON p.psychologist_id=c.psychologist_id AND p.id=c.patient_id
+ WHERE c.psychologist_id=$1 AND c.id=$2 AND c.source='asaas' FOR SHARE OF ap,p`,
+        [org, id],
+      )
+    ).rowCount
+  )
+    return
   return (
     await tx.query<Order>(
-      `SELECT o.*,invoice_shared(c.id) AS shared,p.contact_revision,coalesce(a.calendar_zone,$5) AS timezone,c.id,c.psychologist_id,c.reference,c.cents,c.method,c.due::text,c.state,
+      `SELECT o.*,invoice_shared(c.id) AS shared,
+ EXISTS(SELECT FROM patient_charges old WHERE old.psychologist_id=c.psychologist_id
+ AND old.appointment_id=c.appointment_id AND old.id<>c.id AND old.retired_at IS NOT NULL
+ AND old.state<>'cancelled') AS conflicting_history,
+ (SELECT count(*) FROM receiver_events ev WHERE ev.charge_id=c.id AND ev.organization_id=c.psychologist_id) AS event_count,
+ EXISTS(SELECT FROM receiver_events ev WHERE ev.charge_id=c.id AND ev.organization_id=c.psychologist_id
+ AND ev.kind='PAYMENT_BANK_SLIP_CANCELLED') AS bank_slip_cancelled,p.contact_revision,coalesce(a.calendar_zone,$5) AS timezone,c.id,c.psychologist_id,c.reference,c.cents,c.method,c.due::text,c.state,
  to_char($4::timestamptz AT TIME ZONE coalesce(a.calendar_zone,$5),'YYYY-MM-DD') AS today
  FROM receiver_orders o JOIN patient_charges c ON c.id=o.charge_id AND c.psychologist_id=o.organization_id AND c.patient_id=o.patient_id
  JOIN patients p ON p.id=o.patient_id AND p.psychologist_id=o.organization_id JOIN organizations a ON a.id=o.organization_id JOIN appointments ap ON ap.psychologist_id=o.organization_id AND ap.id=c.appointment_id AND ap.patient_id=o.patient_id
  WHERE o.organization_id=$1 AND o.charge_id=$2 AND o.environment=$3 AND c.source='asaas' AND a.active
- AND (o.stop_at IS NOT NULL OR ap.status<>'cancelled') FOR UPDATE OF o,c FOR SHARE OF ap,p`,
+ AND (o.stop_at IS NOT NULL OR ap.status<>'cancelled')` + (lock ? ' FOR UPDATE OF o,c' : ''),
       [org, id, b.config.mode, clock(), zone],
     )
   ).rows[0]
+}
+
+const fingerprint = (r: Order) =>
+  JSON.stringify([
+    r.id,
+    r.patient_id,
+    r.reference,
+    r.cents,
+    r.method,
+    r.due,
+    r.state,
+    r.wallet,
+    r.version,
+    r.customer_id,
+    r.payment_id,
+    r.payer_tag,
+    r.remote_state,
+    r.stop_at,
+    r.issuing_at,
+    r.delete_at,
+    r.today,
+    r.timezone,
+    r.shared,
+    r.contact_revision,
+    r.conflicting_history,
+    r.bank_slip_cancelled,
+    r.event_count,
+  ])
+export type InvoiceProbe = {
+  key: string
+  version?: number
+  result?: Awaited<ReturnType<typeof inspectInvoice>>
+}
+export async function readInvoiceWithoutLocks(
+  tx: Pool | PoolClient,
+  b: Receiving,
+  org: string,
+  id: string,
+  clock: () => Date,
+  zone: string,
+  patient?: string,
+): Promise<InvoiceProbe | undefined> {
+  const row = await readOrder(tx, org, id, b, clock, zone, false)
+  if (
+    !row?.payment_id ||
+    row.stop_at ||
+    (patient &&
+      (row.patient_id !== patient || !row.shared || !['open', 'late'].includes(row.state)))
+  )
+    return
+  const key = fingerprint(row)
+  try {
+    const client = await receiverClient(tx, b, org, row.wallet, undefined, false)
+    await confirmPayer(client, b, row)
+    return {
+      key,
+      version: client.version,
+      result: await inspectInvoice(client, row, false, undefined, clock),
+    }
+  } catch {
+    return { key }
+  }
+}
+export async function applyInvoiceProbe(
+  tx: PoolClient,
+  org: string,
+  row: Order,
+  probe: InvoiceProbe,
+) {
+  if (fingerprint(row) !== probe.key) return
+  if (
+    !(
+      await tx.query(
+        `SELECT 1 FROM receiver_accounts WHERE organization_id=$1 AND environment=$2
+ AND wallet=$3 AND version=$4 AND state='connected' FOR SHARE`,
+        [org, row.environment, row.wallet, probe.version],
+      )
+    ).rowCount
+  )
+    return
+  return probe.result
 }
 
 // Só a sessão do próprio paciente e a publicação do aviso usam esta leitura.
@@ -239,20 +380,18 @@ export async function payable(
   clock: () => Date,
   zone: string,
 ) {
-  if (!(await lockOffice(tx, org))) return
+  if (!(await holdActiveOffice(tx, org))) return
   const row = await readOrder(tx, org, id, b, clock, zone)
   if (
     !row ||
     !row.shared ||
     row.patient_id !== patient ||
-    row.state !== 'open' ||
+    !['open', 'late'].includes(row.state) ||
     row.stop_at ||
     !row.payment_id
   )
     return
   const client = await receiverClient(tx, b, org, row.wallet)
   await confirmPayer(client, b, row)
-  const { url } = await inspectInvoice(client, row)
-  if (new Intl.DateTimeFormat('sv-SE', { timeZone: row.timezone }).format(clock()) <= row.due)
-    return url
+  return (await inspectInvoice(client, row, false, undefined, clock)).url
 }

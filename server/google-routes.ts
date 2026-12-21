@@ -71,7 +71,7 @@ export async function googleRoutes(
       tx.query(
         `INSERT INTO google_oauth(psychologist_id,state_hash,session_hash,verifier,expires_at,professional_id)
     VALUES($1,$2,$3,$4,clock_timestamp()+interval '10 minutes',$5)
-    ON CONFLICT(psychologist_id,professional_id) DO UPDATE SET state_hash=$2,session_hash=$3,verifier=$4,expires_at=excluded.expires_at`,
+    ON CONFLICT(psychologist_id,professional_id) DO UPDATE SET state_hash=$2,session_hash=$3,verifier=$4,expires_at=excluded.expires_at,claimed_at=NULL`,
         [
           owner,
           tokenHash(state),
@@ -85,7 +85,9 @@ export async function googleRoutes(
         ],
       ),
     )
-    return { url: config.provider.authorize(state, challenge(verifier), oidcNonce(verifier)) }
+    return {
+      url: config.provider.authorize(state, challenge(verifier), oidcNonce(verifier)),
+    }
   })
   app.post(path + '/callback', limits, async (req, reply) => {
     const scope = await personal(req, reply)
@@ -98,16 +100,37 @@ export async function googleRoutes(
         code: z.string().max(4096).optional(),
       })
       .parse(req.body)
-    const ok = await careWrite(db, scope, req, async (client) => {
-      const {
-        rows: [entry],
-      } = await client.query(
-        `DELETE FROM google_oauth WHERE psychologist_id=$1 AND professional_id=$4 AND state_hash=$2
-      AND session_hash=$3 AND expires_at>clock_timestamp() RETURNING verifier`,
-        [owner, tokenHash(state), tokenHash(req.cookies.psique!), professional],
+    const claim = [owner, tokenHash(state), tokenHash(req.cookies.psique!), professional]
+    const entry = await careWrite(db, scope, req, async (client) => {
+      const result = await client.query(
+        `UPDATE google_oauth SET claimed_at=clock_timestamp()
+ WHERE psychologist_id=$1 AND professional_id=$4 AND state_hash=$2 AND session_hash=$3
+ AND claimed_at IS NULL AND expires_at>clock_timestamp() RETURNING verifier`,
+        claim,
       )
-      if (!entry || !code) return false
+      return result.rows[0]
+    })
+    if (!entry || !code) return reply.code(400).send({ message: invalid })
+    let grant
+    try {
+      const verifier = reveal(
+        config.key,
+        'pkce:' + (scope.owner ? owner : owner + ':' + professional),
+        entry.verifier,
+      )
+      grant = await config.provider.exchange(code, verifier, oidcNonce(verifier))
+    } catch {
+      return reply.code(400).send({ message: invalid })
+    }
+    const ok = await careWrite(db, scope, req, async (client) => {
+      const valid = await client.query(
+        `DELETE FROM google_oauth WHERE psychologist_id=$1 AND professional_id=$4
+ AND state_hash=$2 AND session_hash=$3 AND claimed_at IS NOT NULL
+ AND expires_at>clock_timestamp() RETURNING 1`,
+        claim,
+      )
       if (
+        !valid.rowCount ||
         (
           await client.query(
             `SELECT 1 FROM google_connections g WHERE psychologist_id=$1 AND professional_id=$2 AND ${connected}`,
@@ -116,17 +139,6 @@ export async function googleRoutes(
         ).rowCount
       )
         return false
-      let grant
-      try {
-        const verifier = reveal(
-          config.key,
-          'pkce:' + (scope.owner ? owner : owner + ':' + professional),
-          entry.verifier,
-        )
-        grant = await config.provider.exchange(code, verifier, oidcNonce(verifier))
-      } catch {
-        return false
-      }
       // O bloqueio do consultório serializa a primeira associação com desconexões.
       // Eventos legados sem identidade exigem conferência, mesmo após revogar o acesso.
       const subject = tokenHash('google:' + grant.subject)
@@ -230,7 +242,11 @@ export async function googleRoutes(
     const { id } = idParam.parse(req.params)
     const input = z
       .discriminatedUnion('action', [
-        z.strictObject({ action: z.literal('manual'), revision, url: meetLink }),
+        z.strictObject({
+          action: z.literal('manual'),
+          revision,
+          url: meetLink,
+        }),
         z.strictObject({ action: z.enum(['generate', 'clear']), revision }),
       ])
       .parse(req.body)
@@ -274,9 +290,9 @@ export async function googleRoutes(
       return true
     })
     if (!saved)
-      return reply
-        .code(409)
-        .send({ message: 'Verifique a consulta e a conexão com o Google. Atualize a agenda.' })
+      return reply.code(409).send({
+        message: 'Verifique a consulta e a conexão com o Google. Atualize a agenda.',
+      })
     return { saved: true }
   })
   app.get('/api/appointments/:id/call', async (req, reply) => {

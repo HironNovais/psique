@@ -3,11 +3,19 @@ import { z } from 'zod'
 import type { Pool, PoolClient } from 'pg'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { hostedOrder } from '../contracts.ts'
-import { lockOffice, ownerWrite, requireOwner, transaction } from './owner-access.ts'
+import { holdActiveOffice, ownerWrite, requireOwner, transaction } from './owner-access.ts'
 import { viewer, portalToken, type Owner } from './portal-access.ts'
 import { queueCharge, type Mail } from './mail.ts'
 import { payerTag, receiverClient, type Receiving } from './receiver.ts'
-import { confirmPayer, inspectInvoice, payable, readOrder, type Payer } from './receiver-invoice.ts'
+import {
+  applyInvoiceProbe,
+  confirmPayer,
+  inspectInvoice,
+  readOrder,
+  readInvoiceWithoutLocks,
+  type InvoiceProbe,
+  type Payer,
+} from './receiver-invoice.ts'
 import { hookRoutes, requireHook } from './receiver-hooks.ts'
 
 type Context = { db: Pool; b: Receiving; clock: () => Date; zone: string }
@@ -49,16 +57,44 @@ async function share(tx: PoolClient, id: string, revision: number, actor: string
 async function reserve({ db, b, clock, zone }: Context, org: string, req: FastifyRequest) {
   const input = hostedOrder.parse(req.body)
   if (input.environment !== b.config.mode || !b.config.webhook) return
-  return ownerWrite(db, org, req, async (tx, actor) => {
-    const account = (await tx.query(readyReceiver + ' FOR UPDATE OF a,h', [org, input.environment]))
-      .rows[0]
+  const proof = await transaction(db, async (tx) => {
+    if (!(await holdActiveOffice(tx, org))) return
+    await requireOwner(tx, org, req)
+    const account = (await tx.query(readyReceiver, [org, input.environment])).rows[0]
     if (!account || account.version !== input.version) return
     try {
       const verified = await receiverClient(tx, b, org, account.wallet, input.version)
       await requireHook(tx, b, org, verified)
+      const history = (
+        await tx.query<{ id: string }>(
+          `SELECT id FROM patient_charges WHERE psychologist_id=$1 AND patient_id=$2
+ AND appointment_id=$3 AND retired_at IS NOT NULL ORDER BY id`,
+          [org, input.patient_id, input.appointment_id],
+        )
+      ).rows
+      // Antes de substituir, confirmar novamente que nenhum instrumento
+      // anterior foi reativado ou recebeu pagamento fora do Psique.
+      for (const item of history) {
+        const previous = await readOrder(tx, org, item.id, b, clock, zone, false)
+        if (!previous || previous.wallet !== account.wallet || previous.state !== 'cancelled')
+          return
+        if (!previous.issuing_at && previous.stop_at) continue
+        await confirmPayer(verified, b, previous)
+        if (
+          (await inspectInvoice(verified, previous, false, undefined, clock)).state !== 'cancelled'
+        )
+          return
+      }
+      return { wallet: account.wallet as string, history: history.map((x) => x.id) }
     } catch {
       return
     }
+  })
+  if (!proof) return
+  return ownerWrite(db, org, req, async (tx, actor) => {
+    const account = (await tx.query(readyReceiver + ' FOR SHARE OF a,h', [org, input.environment]))
+      .rows[0]
+    if (!account || account.version !== input.version || account.wallet !== proof.wallet) return
     await requireOwner(tx, org, req)
     const ref = 'psique-b-' + randomUUID()
     const row = (
@@ -66,10 +102,13 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
         `WITH visit AS (
  SELECT ap.* FROM appointments ap JOIN organizations a ON a.id=ap.psychologist_id JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id WHERE ap.psychologist_id=$1 AND p.contact_revision=$16
  AND ap.patient_id=$2 AND ap.id=$3 AND ap.revision=$4 AND ap.status<>'cancelled'
+ AND NOT EXISTS (SELECT FROM patient_charges prior WHERE prior.psychologist_id=$1
+ AND prior.appointment_id=ap.id AND prior.retired_at IS NOT NULL
+ AND (prior.state<>'cancelled' OR NOT prior.id=ANY($17::uuid[])))
  AND $7::date>=($9::timestamptz AT TIME ZONE coalesce(a.calendar_zone,$10))::date FOR SHARE OF ap,p),
  saved AS (INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,reference,source)
  SELECT psychologist_id,patient_id,id,$5,$6,$7,$8,'asaas' FROM visit
- ON CONFLICT(psychologist_id,appointment_id) DO NOTHING RETURNING id)
+ ON CONFLICT(psychologist_id,appointment_id) WHERE retired_at IS NULL DO NOTHING RETURNING id)
  INSERT INTO receiver_orders(organization_id,patient_id,charge_id,environment,wallet,version,reserved_at,retry_at,payer_tag,actor,starts_at,mode)
  SELECT $1,$2,saved.id,$11,$12,$13,$9,$9::timestamptz+interval '3 minutes',$14,$15,visit.starts_at,visit.mode FROM visit,saved RETURNING charge_id`,
         [
@@ -89,6 +128,7 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
           payerTag(b.config.master, ref, input.payer, input.document),
           actor.id,
           input.contact_revision,
+          proof.history,
         ],
       )
     ).rows[0]
@@ -110,9 +150,9 @@ async function drive(
   input?: Payer,
 ) {
   const { db, b, zone, clock } = ctx
-  const advance = async (step: Step): Promise<Outcome> =>
+  const advance = async (step: Step, probe?: InvoiceProbe): Promise<Outcome> =>
     transaction(db, async (tx) => {
-      if (!(await lockOffice(tx, org))) return { missing: true }
+      if (!(await holdActiveOffice(tx, org))) return { missing: true }
       const actor = req ? await requireOwner(tx, org, req) : undefined
       const row = await readOrder(tx, org, id, b, clock, zone)
       if (!row) return { missing: true }
@@ -122,7 +162,7 @@ async function drive(
         new Intl.DateTimeFormat('sv-SE', { timeZone: row.timezone }).format(clock()) <= row.due
       const keys = [org, id]
       if (step === 'resume' && row.issuing_at) return { missing: true }
-      if (step === 'resend' && (row.state !== 'open' || row.stop_at || row.today > row.due))
+      if (step === 'resend' && (!['open', 'late'].includes(row.state) || row.stop_at))
         return { missing: true }
       const save = async (state: string, action: string, remote?: string) => {
         await tx.query(
@@ -130,11 +170,12 @@ async function drive(
  WHEN $4 IN ('open','late','confirmed') THEN interval '2 hours' ELSE interval '15 minutes' END,remote_state=coalesce($5,remote_state) WHERE organization_id=$1 AND charge_id=$2`,
           [...keys, clock(), state, remote],
         )
-        if (row.state !== state)
-          await tx.query('UPDATE patient_charges SET state=$3 WHERE psychologist_id=$1 AND id=$2', [
-            ...keys,
-            state,
-          ])
+        if (row.state !== state || (state === 'cancelled' && action !== 'unverified'))
+          await tx.query(
+            `UPDATE patient_charges SET state=$3,retired_at=CASE WHEN $4 THEN coalesce(retired_at,$5) ELSE retired_at END
+ WHERE psychologist_id=$1 AND id=$2`,
+            [...keys, state, state === 'cancelled' && action !== 'unverified', clock()],
+          )
         if (actor || row.state !== state || action === 'reserve-delete')
           await audit(tx, id, action, state, clock(), actor?.id)
       }
@@ -159,26 +200,28 @@ async function drive(
           [...keys, value],
         )
       let client, customer
-      try {
-        client = await receiverClient(
-          tx,
-          b,
-          org,
-          row.wallet,
-          step === 'customer' || step === 'issue' ? row.version : undefined,
-        )
-        if (req) await requireOwner(tx, org, req)
-        customer = await confirmPayer(
-          client,
-          b,
-          row,
-          step === 'customer' && !row.customer_id ? input : undefined,
-          pin('customer_id'),
-        )
-      } catch {
-        return failure()
-      }
-      if (!row.issuing_at) {
+      if (!probe)
+        try {
+          client = await receiverClient(
+            tx,
+            b,
+            org,
+            row.wallet,
+            step === 'customer' || step === 'issue' ? row.version : undefined,
+          )
+          if (req) await requireOwner(tx, org, req)
+          if (step === 'customer' && !row.customer_id) await requireHook(tx, b, org, client)
+          customer = await confirmPayer(
+            client,
+            b,
+            row,
+            step === 'customer' && !row.customer_id ? input : undefined,
+            pin('customer_id'),
+          )
+        } catch {
+          return failure()
+        }
+      if (!row.issuing_at && client && customer) {
         // Se a resposta do cadastro se perdeu, só o titular pode continuar a
         // emissão após recuperar o cliente e conferir o vencimento e a versão.
         if (
@@ -198,22 +241,29 @@ async function drive(
       }
       let result
       try {
-        const issue = step === 'issue' && !row.stop_at && !row.payment_id && row.today <= row.due
-        if (issue && req) {
-          await requireHook(tx, b, org, client)
-          await requireOwner(tx, org, req)
-          if (!inTime()) return failure()
-        }
-        result = await inspectInvoice(client, row, issue, pin('payment_id'))
-        if (step === 'remove' && row.delete_at && result.state === 'stopping') {
-          // O estado foi relido sob lock. Se o provedor recusar a remoção
-          // por pagamento simultâneo, prevalece a nova consulta pelo ID.
-          try {
-            await client.request('payments/' + result.id, 'DELETE')
-          } catch {
-            /* reconsultar inclusive após timeout */
+        if (probe) {
+          if (!probe.result) return { pending: true, state: row.state }
+          result = await applyInvoiceProbe(tx, org, row, probe)
+          if (!result) return { pending: true, state: row.state }
+        } else {
+          if (!client) return failure()
+          const issue = step === 'issue' && !row.stop_at && !row.payment_id && row.today <= row.due
+          if (issue && req) {
+            await requireHook(tx, b, org, client)
+            await requireOwner(tx, org, req)
+            if (!inTime()) return failure()
           }
-          result = await inspectInvoice(client, row)
+          result = await inspectInvoice(client, row, issue, pin('payment_id'), clock)
+          if (step === 'remove' && row.delete_at && result.state === 'stopping') {
+            // O estado foi relido sob lock. Se o provedor recusar a remoção
+            // por pagamento simultâneo, prevalece a nova consulta pelo ID.
+            try {
+              await client.request('payments/' + result.id, 'DELETE')
+            } catch {
+              /* reconsultar inclusive após timeout */
+            }
+            result = await inspectInvoice(client, row, false, undefined, clock)
+          }
         }
       } catch {
         return failure()
@@ -228,7 +278,6 @@ async function drive(
       const message =
         url &&
         row.shared &&
-        inTime() &&
         (step === 'resend' || !['open', 'late'].includes(row.state)) &&
         (
           await tx.query(
@@ -245,7 +294,12 @@ async function drive(
         pending: ['stopping', 'review'].includes(state),
       }
     })
-  let outcome = await advance(first)
+  // A rota já autenticou o titular, mas a permissão é relida antes de gravar.
+  const probe =
+    first === 'read' || first === 'resend'
+      ? await readInvoiceWithoutLocks(db, b, org, id, clock, zone)
+      : undefined
+  let outcome = await advance(first, probe)
   if (outcome.next) outcome = await advance(outcome.next)
   return outcome
 }
@@ -282,17 +336,22 @@ export function receivingRoutes(app: FastifyInstance, ctx: Context, owner: Owner
     z.strictObject({}).parse(req.query)
     const reservation = await reserve(ctx, org, req)
     if (!reservation)
-      return reply.code(409).send({
-        message: 'Confira a conta, a consulta e o vencimento. Atualize a lista antes de continuar.',
-      })
+      return reply
+        .code(409)
+        .send({
+          message:
+            'Confira a conta, a consulta e o vencimento. Atualize a lista antes de continuar.',
+        })
     const result = await drive(ctx, org, reservation.id, 'customer', req, reservation.input)
     await mail.flush(result.message)
-    return reply.code(result.pending ? 202 : 201).send({
-      hosted: true,
-      pending: result.pending,
-      state: result.state,
-      queued: !!result.message,
-    })
+    return reply
+      .code(result.pending ? 202 : 201)
+      .send({
+        hosted: true,
+        pending: result.pending,
+        state: result.state,
+        queued: !!result.message,
+      })
   })
   app.post(path + '/:id/share', limits, async (req, reply) => {
     const org = await owner(req, reply)
@@ -308,8 +367,10 @@ export function receivingRoutes(app: FastifyInstance, ctx: Context, owner: Owner
         !row ||
         row.stop_at ||
         row.contact_revision !== input.contact_revision ||
-        row.today > row.due ||
-        !(row.state === 'open' || (!row.issuing_at && ['confirming', 'review'].includes(row.state)))
+        !(
+          ['open', 'late'].includes(row.state) ||
+          (row.today <= row.due && !row.issuing_at && ['confirming', 'review'].includes(row.state))
+        )
       )
         return false
       await share(tx, id, input.contact_revision, actor.id, clock())
@@ -318,6 +379,33 @@ export function receivingRoutes(app: FastifyInstance, ctx: Context, owner: Owner
     if (!granted)
       return reply.code(409).send({ message: 'Confira a cobrança e o cadastro atual do paciente.' })
     return { shared: true }
+  })
+  app.post(path + '/:id/withdraw', limits, async (req, reply) => {
+    const org = await owner(req, reply)
+    if (!org) return
+    z.strictObject({}).parse(req.query)
+    z.strictObject({ confirm: z.literal('withdraw') }).parse(req.body)
+    const { id } = param.parse(req.params)
+    const reserved = await ownerWrite(db, org, req, async (tx, actor) => {
+      const row = await readOrder(tx, org, id, b, clock, zone)
+      if (!row || row.stop_at || !['late', 'open', 'review'].includes(row.state)) return false
+      await tx.query(
+        "UPDATE receiver_orders SET stop_at=$3,retry_at='-infinity' WHERE organization_id=$1 AND charge_id=$2",
+        [org, id, clock()],
+      )
+      await tx.query(
+        "UPDATE patient_charges SET state='stopping' WHERE psychologist_id=$1 AND id=$2",
+        [org, id],
+      )
+      await audit(tx, id, 'request-withdrawal', 'stopping', clock(), actor.id)
+      return true
+    })
+    if (!reserved)
+      return reply.code(409).send({ message: 'A cobrança não pode ser retirada nesse estado.' })
+    const result = await drive(ctx, org, id, 'read', req)
+    return reply
+      .code(result.pending || result.missing ? 202 : 200)
+      .send({ hosted: true, pending: !!(result.pending || result.missing), state: result.state })
   })
   for (const action of ['resend', 'reconcile', 'resume'] as const) {
     app.post(path + '/:id/' + action, limits, async (req, reply) => {
@@ -329,35 +417,41 @@ export function receivingRoutes(app: FastifyInstance, ctx: Context, owner: Owner
       const result = await drive(ctx, org, id, action === 'reconcile' ? 'read' : action, req)
       if (result.missing) return reply.code(404).send({ message: 'Cobrança indisponível.' })
       await mail.flush(result.message)
-      return reply.code(result.pending ? 202 : 200).send({
-        hosted: true,
-        pending: result.pending,
-        state: result.state,
-        queued: !!result.message,
-      })
+      return reply
+        .code(result.pending ? 202 : 200)
+        .send({
+          hosted: true,
+          pending: result.pending,
+          state: result.state,
+          queued: !!result.message,
+        })
     })
   }
   app.get('/api/portal/invoices/:id', { ...limits, exposeHeadRoute: false }, async (req, reply) => {
     const { id } = param.parse(req.params)
     z.strictObject({}).parse(req.query)
     const token = portalToken(req)
-    const url = await transaction(db, async (tx) => {
-      const who = (await tx.query(viewer, [token])).rows[0]
-      if (!who || !(await lockOffice(tx, who.psychologist_id))) return
-      const person = (await tx.query(viewer + ' FOR SHARE OF p,s', [token])).rows[0]
-      if (!person || person.id !== who.id || person.psychologist_id !== who.psychologist_id) return
-      try {
-        const link = await payable(tx, b, person.psychologist_id, person.id, id, clock, zone)
-        if (link && (await tx.query(viewer, [token])).rowCount) return link
-      } catch {
-        /* Não redirecionar com dados em cache. */
-      }
-    })
+    const who = (await db.query(viewer, [token])).rows[0]
+    const probe =
+      who && (await readInvoiceWithoutLocks(db, b, who.psychologist_id, id, clock, zone, who.id))
+    const url =
+      probe?.result?.url &&
+      (await transaction(db, async (tx) => {
+        if (!(await holdActiveOffice(tx, who.psychologist_id))) return
+        const row = await readOrder(tx, who.psychologist_id, id, b, clock, zone)
+        if (!row) return
+        const person = (await tx.query(viewer + ' FOR SHARE OF p,s', [token])).rows[0]
+        if (!person || person.id !== who.id || person.psychologist_id !== who.psychologist_id)
+          return
+        return (await applyInvoiceProbe(tx, who.psychologist_id, row, probe))?.url
+      }))
     if (!url)
       return reply
         .code(404)
         .type('text/plain')
-        .send('Fatura indisponível. Volte ao extrato e atualize a página.')
+        .send(
+          'Fatura indisponível. Volte ao extrato para rever o status. Se continuar indisponível, fale com o consultório.',
+        )
     return reply.redirect(url, 302)
   })
   let running = false
