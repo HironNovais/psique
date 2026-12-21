@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, generateKeyPairSync, sign } from 'node:crypto'
-import { fixture } from './fixture.ts'
+import { fixture, seedOffice, seedSession } from './fixture.ts'
 import { fakeCalendar, manual, automated } from './google-fake.ts'
 import { googleProvider, scope, ExpiredGrant, protect, reveal } from '../server/google.ts'
 import { runCalendarJob } from '../server/calendar.ts'
@@ -131,20 +131,10 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
       payload,
     })
   async function clinic(n: number) {
-    const {
-      rows: [a],
-    } = await db.query(
-      `INSERT INTO accounts(role,email,name,crp,plan,active,password_hash,psychologist_id)
-    VALUES('psychologist',$1,'Profissional',$2,'Teste',true,'test',gen_random_uuid()) RETURNING *`,
-      ['prof' + n + '@example.test', '12/' + n],
-    )
+    const a = await seedOffice(db, 'prof' + n + '@example.test', '12/' + n, 'Profissional')
     const staff = 'staff' + n,
       other = 'other' + n
-    for (const token of [staff, other])
-      await db.query("INSERT INTO sessions VALUES($1,$2,0,now()+interval '1 hour')", [
-        tokenHash(token),
-        a.id,
-      ])
+    for (const token of [staff, other]) await seedSession(db, token, a.id)
     await call(
       'availability',
       staff,
@@ -168,7 +158,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
       ])
       patients.push({ id: p.id, token })
     }
-    return { id: a.psychologist_id, staff, other, patients }
+    return { id: a.psychologist_id, accountId: a.id, staff, other, patients }
   }
   const a = await clinic(1),
     b = await clinic(2)
@@ -212,7 +202,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
     return me.json().items[0].call_access
   }
   assert.equal((await read()).conference, 'queued')
-  await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
+  await db.query('UPDATE clinics SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   const workers = await Promise.all([run(), run()])
   assert.equal(workers.filter(Boolean).length, 1)
   assert.equal(created.length, 1)
@@ -242,9 +232,18 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   for (const who of ['', q.token, b.patients[0].token])
     assert.equal((await join(who)).statusCode, 404)
   assert.equal((await call('portal/' + path + '?patient_id=' + p.id, q.token)).statusCode, 400)
-  await db.query('UPDATE accounts SET active=false WHERE psychologist_id=$1', [a.id])
+  await db.query('UPDATE clinics SET active=false WHERE psychologist_id=$1', [a.id])
   assert.equal((await join()).statusCode, 404)
-  await db.query('UPDATE accounts SET active=true WHERE psychologist_id=$1', [a.id])
+  await db.query('UPDATE clinics SET active=true WHERE psychologist_id=$1', [a.id])
+  assert.equal((await join()).statusCode, 404)
+  assert.equal((await call('me', a.staff)).statusCode, 401)
+  a.staff = 'renewed-staff'
+  await seedSession(db, a.staff, a.accountId)
+  p.token = 'renewed-patient'
+  await db.query(
+    `INSERT INTO patient_sessions SELECT $1,$2,$3,0,portal_version,now()+interval '1 hour' FROM organizations WHERE id=$2`,
+    [tokenHash(p.token), a.id, p.id],
+  )
   now = new Date('2032-03-01T12:59:59Z')
   assert.equal((await join()).headers.location, automated)
   now = new Date('2032-03-01T13:00Z')
@@ -344,7 +343,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   assert.equal((await call('google/disconnect', a.staff, {})).json().revoked, true)
   assert.equal(control.revoked, true)
   assert.equal((await callback(await start())).statusCode, 200)
-  await db.query('UPDATE accounts SET billing_blocked=false WHERE psychologist_id=$1', [a.id])
+  await db.query('UPDATE clinics SET billing_blocked=false WHERE psychologist_id=$1', [a.id])
   const last = await call('appointments', a.staff, { ...slot, time: '15:00', patient_id: p.id })
   assert.equal(last.statusCode, 201, last.body)
   await run()
@@ -427,7 +426,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
       url ? { action: 'manual', url, revision } : { action: 'clear', revision },
       'PUT',
     )
-  await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
+  await db.query('UPDATE clinics SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   assert.equal((await manage(1, automated)).statusCode, 200)
   assert.equal((await manage(2, automated)).statusCode, 200)
   const moved = await call(extraPath, a.staff, { ...slot, time: '16:05', revision: 2 }, 'PUT')
@@ -471,11 +470,7 @@ function gate() {
 test('Calendar descarta tarefa lida antes do commit de outro worker', async (t) => {
   const { config, control, created } = fakeCalendar()
   const { db } = await fixture(t, false, undefined, config)
-  const owner = (
-    await db.query(`INSERT INTO accounts(role,email,name,password_hash,active,psychologist_id,crp,plan)
- VALUES ('psychologist','worker@example.test','Teste','test',true,gen_random_uuid(),'11/123','Teste')
- RETURNING psychologist_id`)
-  ).rows[0].psychologist_id
+  const owner = (await seedOffice(db, 'worker@example.test', '11/123')).psychologist_id
   await db.query('INSERT INTO google_connections(psychologist_id,refresh_cipher) VALUES($1,$2)', [
     owner,
     protect(config.key, 'refresh:' + owner, 'fictitious-grant'),
@@ -489,11 +484,11 @@ test('Calendar descarta tarefa lida antes do commit de outro worker', async (t) 
     [owner],
   )
 
-  // Somente no esquema descartável: a leitura de accounts pausa o segundo SELECT
+  // Somente no esquema descartável: a leitura de clinics pausa o segundo SELECT
   // depois de obter o snapshot, antes de tentar o bloqueio de google_connections.
-  await db.query(`ALTER TABLE accounts RENAME TO clinic_accounts;
+  await db.query(`ALTER VIEW clinics RENAME TO worker_clinics;
  CREATE TABLE barrier (key bigint PRIMARY KEY);
- CREATE VIEW accounts AS SELECT * FROM clinic_accounts
+ CREATE VIEW clinics AS SELECT * FROM worker_clinics
  WHERE coalesce((SELECT pg_advisory_xact_lock(key) IS NOT NULL FROM barrier),true)`)
   const run = () => runCalendarJob(db, config, new Date())
   const entered = gate(),

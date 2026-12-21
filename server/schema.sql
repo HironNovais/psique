@@ -280,7 +280,7 @@ WHERE status='OVERDUE' AND grace_days IS NULL;
 UPDATE accounts a SET billing_grace_until=d.deadline,billing_blocked=true
 FROM (SELECT psychologist_id,min(due+grace_days) AS deadline FROM platform_invoices
       WHERE status='OVERDUE' GROUP BY psychologist_id) d
-WHERE a.psychologist_id=d.psychologist_id AND a.billing_grace_until IS NULL;
+WHERE a.role='psychologist' AND a.psychologist_id=d.psychologist_id AND a.billing_grace_until IS NULL;
 
 -- O campo legado billing_blocked sinaliza dívida conciliada. A restrição é calculada
 -- no dia civil da operação, sem depender de um worker executado à meia-noite.
@@ -323,7 +323,7 @@ END $$;
 CREATE TABLE IF NOT EXISTS lead_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   sequence bigint GENERATED ALWAYS AS IDENTITY,
-  psychologist_id uuid NOT NULL REFERENCES accounts(psychologist_id),
+  psychologist_id uuid NOT NULL,
   lead_id uuid,
   kind text NOT NULL CHECK (kind IN ('legacy','created','updated','conflict')),
   name text NOT NULL,
@@ -379,3 +379,165 @@ CREATE UNIQUE INDEX IF NOT EXISTS lead_phone ON leads(psychologist_id,phone)
   WHERE merged_into IS NULL AND NOT legacy_review;
 CREATE INDEX IF NOT EXISTS lead_legacy_review ON leads(psychologist_id,email)
   WHERE legacy_review;
+
+-- Organizações e vínculos. O UUID antigo do consultório torna-se a chave da
+-- organização. Não renomear o campo externo nem reescrever os registros clínicos.
+CREATE TABLE IF NOT EXISTS organizations (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ name text NOT NULL,
+ active boolean NOT NULL DEFAULT true,
+ plan text NOT NULL,
+ portal_version integer NOT NULL DEFAULT 0,
+ billing_blocked boolean NOT NULL DEFAULT false,
+ billing_grace_until date
+);
+CREATE UNIQUE INDEX IF NOT EXISTS account_kind ON accounts(id,role);
+
+CREATE TABLE IF NOT EXISTS memberships (
+ organization_id uuid NOT NULL REFERENCES organizations(id),
+ account_id uuid NOT NULL UNIQUE,
+ account_kind text NOT NULL DEFAULT 'member' CHECK (account_kind='member'),
+ role text NOT NULL CHECK (role IN ('owner','professional','manager','secretary')),
+ active boolean NOT NULL DEFAULT true,
+ PRIMARY KEY(organization_id,account_id),
+ FOREIGN KEY(account_id,account_kind) REFERENCES accounts(id,role)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_owner ON memberships(organization_id) WHERE role='owner';
+
+CREATE TABLE IF NOT EXISTS professional_profiles (
+ organization_id uuid NOT NULL,
+ account_id uuid NOT NULL,
+ display_name text NOT NULL,
+ activity text NOT NULL CHECK (btrim(activity)<>''),
+ crp text UNIQUE,
+ PRIMARY KEY(organization_id,account_id),
+ FOREIGN KEY(organization_id,account_id) REFERENCES memberships(organization_id,account_id),
+ CHECK (activity=lower(btrim(activity)) AND
+   ((activity='psychology' AND crp IS NOT NULL AND crp ~ '^[0-9]{2}/[0-9]{1,8}$')
+    OR (activity<>'psychology' AND crp IS NULL)))
+);
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS organization_id uuid;
+-- As revisões anteriores não tinham autor registrado. Nunca atribuir autoria por inferência.
+ALTER TABLE lead_events ADD COLUMN IF NOT EXISTS reviewed_by uuid;
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='lead_events'::regclass AND conname='reviewer_in_office') THEN
+   ALTER TABLE lead_events ADD CONSTRAINT reviewer_in_office FOREIGN KEY(psychologist_id,reviewed_by)
+     REFERENCES memberships(organization_id,account_id);
+ END IF;
+END $$;
+
+-- A conversão de papel é o marcador da importação. Reaplicar não recria
+-- vínculos revogados, não redefine permissões nem relê os campos antigos.
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='accounts'::regclass AND conname='identity_role') THEN
+   ALTER TABLE accounts DROP CONSTRAINT accounts_role_check, DROP CONSTRAINT accounts_check;
+   INSERT INTO organizations(id,name,active,plan,portal_version,billing_blocked,billing_grace_until)
+   SELECT psychologist_id,name,active,plan,portal_version,billing_blocked,billing_grace_until
+   FROM accounts WHERE role='psychologist';
+   -- A suspensão legada pertence ao consultório. Identidades têm bloqueio próprio.
+   UPDATE accounts SET role='member',active=true WHERE role='psychologist';
+   ALTER TABLE accounts ADD CONSTRAINT identity_role CHECK (role IN ('admin','member'));
+   INSERT INTO memberships(organization_id,account_id,role)
+   SELECT psychologist_id,id,'owner' FROM accounts WHERE role='member';
+   INSERT INTO professional_profiles(organization_id,account_id,display_name,activity,crp)
+   SELECT psychologist_id,id,name,'psychology',crp FROM accounts WHERE role='member';
+   UPDATE sessions s SET organization_id=m.organization_id FROM memberships m WHERE m.account_id=s.account_id;
+   ALTER TABLE sessions ADD CONSTRAINT staff_session FOREIGN KEY(organization_id,account_id)
+     REFERENCES memberships(organization_id,account_id) ON DELETE CASCADE;
+ END IF;
+END $$;
+
+-- Substituir somente as FKs que usavam a conta como consultório. As FKs
+-- compostas descendentes (paciente, agenda, cobrança, fila) mantêm os IDs.
+DO $$ DECLARE link record;
+BEGIN
+ FOR link IN
+  SELECT conrelid::regclass AS relation,conname
+  FROM pg_constraint WHERE contype='f' AND confrelid='accounts'::regclass
+    AND conrelid IN ('leads'::regclass,'lead_events'::regclass,'patients'::regclass,
+     'availability'::regclass,'appointments'::regclass,'google_oauth'::regclass,
+     'google_identities'::regclass,'google_connections'::regclass,'platform_subscriptions'::regclass)
+    AND confkey=ARRAY[(SELECT attnum FROM pg_attribute
+                       WHERE attrelid='accounts'::regclass AND attname='psychologist_id')]
+ LOOP
+   EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I, ADD CONSTRAINT %I FOREIGN KEY(psychologist_id) REFERENCES organizations(id)',
+                  link.relation,link.conname,link.conname);
+ END LOOP;
+ -- O histórico também pode ser criado ao atualizar uma base já migrada.
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='lead_events'::regclass AND conname='lead_events_psychologist_id_fkey') THEN
+   ALTER TABLE lead_events ADD CONSTRAINT lead_events_psychologist_id_fkey
+     FOREIGN KEY(psychologist_id) REFERENCES organizations(id);
+ END IF;
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='simulated_payments'::regclass AND conname='payment_recipient') THEN
+   ALTER TABLE simulated_payments ADD CONSTRAINT payment_recipient
+     FOREIGN KEY(psychologist_id,patient_id,appointment_id) REFERENCES appointments(psychologist_id,patient_id,id);
+ END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS scoped_session ON sessions(organization_id,token_hash);
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='google_oauth'::regclass AND conname='oauth_session') THEN
+   ALTER TABLE google_oauth ADD CONSTRAINT oauth_session FOREIGN KEY(psychologist_id,session_hash)
+    REFERENCES sessions(organization_id,token_hash) ON DELETE CASCADE;
+ END IF;
+END $$;
+
+-- Interface para as colunas históricas psychologist_id. Nenhum dado é copiado.
+CREATE OR REPLACE VIEW clinics AS
+ SELECT id AS psychologist_id,name,active,plan,portal_version,billing_blocked,billing_grace_until
+ FROM organizations;
+CREATE OR REPLACE VIEW office_directory AS
+ SELECT c.*,p.crp,p.activity,a.email FROM clinics c
+ JOIN memberships m ON m.organization_id=c.psychologist_id AND m.role='owner'
+ JOIN accounts a ON a.id=m.account_id
+ JOIN professional_profiles p USING(organization_id,account_id);
+
+-- Uma identidade de equipe tem um único contexto nesta etapa. O administrador
+-- não pode ser membro. Não existe seleção implícita entre várias organizações.
+CREATE OR REPLACE VIEW account_access AS
+ SELECT a.id,a.name,a.role,a.session_version,m.organization_id,m.role AS membership_role,
+   p.crp,p.activity,o.name AS organization_name,o.plan,o.billing_blocked,o.billing_grace_until
+ FROM accounts a LEFT JOIN memberships m ON m.account_id=a.id
+ LEFT JOIN organizations o ON o.id=m.organization_id
+ LEFT JOIN professional_profiles p ON p.organization_id=m.organization_id AND p.account_id=m.account_id
+ WHERE a.active AND (a.role='admin' OR (a.role='member' AND m.active AND o.active
+  AND (m.role IN ('secretary','manager') OR p.account_id IS NOT NULL)));
+
+CREATE OR REPLACE FUNCTION invalidate_identity() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF OLD.active<>NEW.active THEN
+   NEW.session_version:=OLD.session_version+1;
+   NEW.reset_hash:=NULL;
+   NEW.reset_expires_at:=NULL;
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER identity_status BEFORE UPDATE OF active ON accounts
+ FOR EACH ROW EXECUTE FUNCTION invalidate_identity();
+
+CREATE OR REPLACE FUNCTION invalidate_membership() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+   IF (OLD.account_id,OLD.organization_id) IS DISTINCT FROM (NEW.account_id,NEW.organization_id) THEN
+     RAISE EXCEPTION 'Vínculo não pode trocar de identidade ou organização';
+   END IF;
+   IF (OLD.active,OLD.role) IS NOT DISTINCT FROM (NEW.active,NEW.role) THEN RETURN NEW; END IF;
+ END IF;
+ UPDATE accounts SET session_version=session_version+1,reset_hash=NULL,reset_expires_at=NULL
+ WHERE id=OLD.account_id;
+ IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER membership_status BEFORE UPDATE OR DELETE ON memberships
+ FOR EACH ROW EXECUTE FUNCTION invalidate_membership();
+
+CREATE OR REPLACE FUNCTION invalidate_organization() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF OLD.active<>NEW.active THEN
+   NEW.portal_version:=OLD.portal_version+1;
+   UPDATE accounts SET session_version=session_version+1,reset_hash=NULL,reset_expires_at=NULL
+   WHERE id IN (SELECT account_id FROM memberships WHERE organization_id=OLD.id);
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER organization_status BEFORE UPDATE OF active ON organizations
+ FOR EACH ROW EXECUTE FUNCTION invalidate_organization();

@@ -2,25 +2,16 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readdir, readFile, stat, chmod, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fixture } from './fixture.ts'
+import { fixture, seedOffice, seedSession } from './fixture.ts'
 import { fakePlatform } from './platform-fake.ts'
 import { tokenHash } from '../server/auth.ts'
 import { localSetup, createMail, queueCharge } from '../server/mail.ts'
 import type { Pool } from 'pg'
 
 async function office(db: Pool, n: number) {
-  const {
-    rows: [owner],
-  } = await db.query(
-    `INSERT INTO accounts(role,email,name,crp,plan,active,password_hash,psychologist_id)
- VALUES('psychologist',$1,$2,$3,'Teste',true,'x',gen_random_uuid()) RETURNING id,psychologist_id`,
-    ['clinic' + n + '@example.test', 'Teste ' + n, '11/' + n],
-  )
+  const owner = await seedOffice(db, 'clinic' + n + '@example.test', '11/' + n, 'Teste ' + n)
   const staff = 'staff' + n
-  await db.query("INSERT INTO sessions VALUES($1,$2,0,now()+interval '1 hour')", [
-    tokenHash(staff),
-    owner.id,
-  ])
+  await seedSession(db, staff, owner.id)
   const {
     rows: [patient],
   } = await db.query(
@@ -62,7 +53,7 @@ test('Lembretes por horário, revalidação, duas clínicas e concorrência', as
   })
   const a = await office(db, 1),
     b = await office(db, 2)
-  await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
+  await db.query('UPDATE clinics SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   const cancelled = await a.book('2032-02-29T13:00Z')
   const changed = await b.book('2032-02-29T13:00Z')
   await b.book('2032-02-29T11:00Z')
@@ -99,7 +90,7 @@ test('Lembretes por horário, revalidação, duas clínicas e concorrência', as
   await b.book('2032-02-29T15:00Z')
   now = new Date('2032-02-29T14:00Z')
   assert.equal(await mail.reminders(), 2)
-  await db.query('UPDATE accounts SET active=false WHERE psychologist_id=$1', [a.id])
+  await db.query('UPDATE clinics SET active=false WHERE psychologist_id=$1', [a.id])
   now = new Date('2032-02-29T14:05Z')
   await Promise.all([mail.run(), mail.run()])
   assert.equal((await letters(outbox)).length, 2)

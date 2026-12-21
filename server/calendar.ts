@@ -60,7 +60,7 @@ export async function calendarChanged(db: PoolClient, owner: string, id: string,
 const eligibleJob = `
    FROM calendar_events e
    JOIN google_connections g USING(psychologist_id)
-   JOIN accounts a USING(psychologist_id)
+   JOIN clinics a USING(psychologist_id)
    JOIN appointments ap ON ap.psychologist_id=e.psychologist_id AND ap.id=e.appointment_id
    WHERE a.active AND ${connected} AND e.next_try<=clock_timestamp()
     AND (e.state='remove' OR (e.state IN ('queued','pending') AND ap.status='scheduled' AND ap.mode='Online'

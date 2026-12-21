@@ -48,9 +48,19 @@ export const pendingReviews = `SELECT id,name,email,phone,received_at,candidates
  ORDER BY email,phone,name,candidates,sequence DESC
 ) pending ORDER BY sequence DESC`
 
-export const keepSeparate = `UPDATE lead_events e SET reviewed_at=clock_timestamp()
+// A revisão é a única mutação delegada à equipe. Revalidar e bloquear o
+// vínculo até confirmar a escrita, inclusive se uma revogação estava em curso.
+export const keepSeparate = `WITH reviewer AS MATERIALIZED (
+ SELECT m.organization_id,m.account_id FROM memberships m JOIN organizations o ON o.id=m.organization_id
+ JOIN accounts a ON a.id=m.account_id
+ JOIN sessions s ON s.account_id=m.account_id AND s.organization_id=m.organization_id
+ WHERE m.organization_id=$1 AND s.token_hash=$3 AND s.version=a.session_version
+ AND s.expires_at>clock_timestamp() AND a.active AND m.active AND o.active
+ AND m.role IN ('owner','secretary','manager') FOR SHARE OF m,o,a,s
+)
+UPDATE lead_events e SET reviewed_at=clock_timestamp(),reviewed_by=(SELECT account_id FROM reviewer)
  FROM lead_events r
- WHERE r.psychologist_id=$1 AND r.id=$2 AND r.kind='conflict' AND r.reviewed_at IS NULL
+ WHERE r.psychologist_id IN (SELECT organization_id FROM reviewer) AND r.id=$2 AND r.kind='conflict' AND r.reviewed_at IS NULL
  AND e.psychologist_id=r.psychologist_id AND e.kind='conflict' AND e.reviewed_at IS NULL
  AND e.sequence<=r.sequence AND e.name=r.name AND e.candidates=r.candidates
  AND e.email IS NOT DISTINCT FROM r.email AND e.phone IS NOT DISTINCT FROM r.phone`

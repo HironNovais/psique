@@ -49,6 +49,12 @@ const navigation = [
 const billingPage = location.pathname === '/painel/assinatura'
 const section = navigation.find((n) => n.path === location.pathname) ?? navigation[0]
 
+const teamLabels = {
+  secretary: 'Secretaria',
+  manager: 'Gestão',
+  professional: 'Profissional',
+  owner: 'Proprietário',
+}
 const accountsPath = 'admin/psychologists'
 
 function Sidebar({
@@ -106,28 +112,32 @@ function Sidebar({
           </>
         ) : (
           <>
-            {navigation.map(({ title, path, icon: Icon }) => (
-              <a
-                key={path}
-                className="button"
-                aria-current={path === section.path ? 'page' : undefined}
-                href={path}
-              >
-                <Icon />
-                {title === 'Agenda Clínica' ? 'Agenda' : title}
-                {title === 'Agenda Clínica' && sessions !== undefined && (
-                  <span title="Sessões na semana" className="counter">
-                    {sessions}
-                  </span>
-                )}
-                {title === 'Cobranças' && !!outstanding && (
-                  <span className="counter outstanding">{outstanding}</span>
-                )}
-                {title === 'Pacientes' && count !== undefined && (
-                  <span className="counter">{count}</span>
-                )}
-              </a>
-            ))}
+            {navigation
+              .filter((item) => profile.role !== 'staff' || item.title === 'Contatos')
+              .map(({ title, path, icon: Icon }) => (
+                <a
+                  key={path}
+                  className="button"
+                  aria-current={
+                    profile.role === 'staff' || path === section.path ? 'page' : undefined
+                  }
+                  href={path}
+                >
+                  <Icon />
+                  {title === 'Agenda Clínica' ? 'Agenda' : title}
+                  {title === 'Agenda Clínica' && sessions !== undefined && (
+                    <span title="Sessões na semana" className="counter">
+                      {sessions}
+                    </span>
+                  )}
+                  {title === 'Cobranças' && !!outstanding && (
+                    <span className="counter outstanding">{outstanding}</span>
+                  )}
+                  {title === 'Pacientes' && count !== undefined && (
+                    <span className="counter">{count}</span>
+                  )}
+                </a>
+              ))}
           </>
         )}
       </nav>
@@ -141,7 +151,13 @@ function Sidebar({
           <span className="avatar">{initials(profile.name)}</span>
           <div>
             <strong>{profile.name}</strong>
-            <small>{admin ? 'Administração' : 'CRP ' + profile.crp + ' · ' + profile.plan}</small>
+            <small>
+              {admin
+                ? 'Administração'
+                : profile.role === 'staff' && profile.membership_role
+                  ? teamLabels[profile.membership_role] + ' · ' + profile.organization_name
+                  : (profile.crp ? 'CRP ' + profile.crp + ' · ' : '') + profile.plan}
+            </small>
           </div>
         </div>
       </div>
@@ -312,13 +328,13 @@ function ReviewDialog({
   )
 }
 
-function Contacts() {
+function Contacts({ readOnly = false }: { readOnly?: boolean }) {
   const [revision, refresh] = useState(0)
   const { data, error } = useData<Contact[]>('leads', revision, true)
-  const reviews = useData<LeadReview[]>('leads/reviews', revision, true)
+  const reviews = useData<LeadReview[]>(readOnly ? null : 'leads/reviews', revision, true)
   const [active, select] = useState<LeadReview>()
   const [notice, setNotice] = useState('')
-  if (!data || !reviews.data) return <Load error={error || reviews.error} />
+  if (!data || (!readOnly && !reviews.data)) return <Load error={error || reviews.error} />
   return (
     <>
       <Feedback error={error || reviews.error} />
@@ -328,7 +344,7 @@ function Contacts() {
           {notice}
         </p>
       )}
-      {reviews.data.length > 0 && (
+      {!readOnly && reviews.data && reviews.data.length > 0 && (
         <section className="card">
           <div className="sectionTitle">
             <h2>Revisão de contatos</h2>
@@ -518,7 +534,8 @@ export function Panel() {
       api<Profile>('me')
         .then((next) => {
           if (
-            next.psychologist_id !== profile.psychologist_id ||
+            next.organization_id !== profile.organization_id ||
+            next.membership_role !== profile.membership_role ||
             next.simulation !== profile.simulation
           )
             location.reload()
@@ -543,33 +560,40 @@ export function Panel() {
       </main>
     )
   const admin = profile.role === 'admin'
-  const finance = billingPage
-  const title = finance
-    ? admin
-      ? 'Assinaturas e faturas'
-      : 'Minha Assinatura'
-    : admin
-      ? 'Psicólogos'
-      : section.title
-  const subtitle = {
-    'Visão Geral':
-      new Date(
-        (schedule.data?.today ?? new Date().toISOString().slice(0, 10)) + 'T12:00Z',
-      ).toLocaleDateString('pt-BR', {
-        weekday: 'long',
-        day: 'numeric',
-        month: 'long',
-        timeZone: 'UTC',
-      }) + ' · Cadastro de pacientes controlado internamente',
-    'Agenda Clínica': 'Sessões de hoje, próximas consultas e histórico realizado',
-    Pacientes: 'Cadastro interno do consultório',
-    Cobranças: 'Controle de recebimentos, pendências e cobranças',
-    Contatos: 'Solicitações enviadas pelo formulário público.',
-    'Minha Assinatura': 'Acompanhe seu plano e suas faturas do Psique.',
-    'Assinaturas e faturas': 'Receita recorrente e pagamentos dos profissionais.',
-    Integrações: 'Gerencie as conexões do consultório.',
-    Disponibilidade: 'Horários e valores padrão para o atendimento.',
-  }[title]
+  const staff = profile.role === 'staff'
+  const finance = !staff && billingPage
+  const title = staff
+    ? 'Contatos'
+    : finance
+      ? admin
+        ? 'Assinaturas e faturas'
+        : 'Minha Assinatura'
+      : admin
+        ? 'Psicólogos'
+        : section.title
+  const subtitle = staff
+    ? profile.organization_name +
+      ' · ' +
+      (profile.membership_role === 'professional' ? 'Somente leitura' : 'Recebimento e revisão')
+    : {
+        'Visão Geral':
+          new Date(
+            (schedule.data?.today ?? new Date().toISOString().slice(0, 10)) + 'T12:00Z',
+          ).toLocaleDateString('pt-BR', {
+            weekday: 'long',
+            day: 'numeric',
+            month: 'long',
+            timeZone: 'UTC',
+          }) + ' · Cadastro de pacientes controlado internamente',
+        'Agenda Clínica': 'Sessões de hoje, próximas consultas e histórico realizado',
+        Pacientes: 'Cadastro interno do consultório',
+        Cobranças: 'Controle de recebimentos, pendências e cobranças',
+        Contatos: 'Solicitações enviadas pelo formulário público.',
+        'Minha Assinatura': 'Acompanhe seu plano e suas faturas do Psique.',
+        'Assinaturas e faturas': 'Receita recorrente e pagamentos dos profissionais.',
+        Integrações: 'Gerencie as conexões do consultório.',
+        Disponibilidade: 'Horários e valores padrão para o atendimento.',
+      }[title]
   function changed(person: Patient, action: 'create' | 'update' | 'delete') {
     const delta = action === 'create' ? 1 : action === 'delete' ? -1 : 0
     listing.setData(
@@ -637,7 +661,7 @@ export function Panel() {
                 </p>
               </div>
             </div>
-            {admin && finance ? null : admin ? (
+            {staff || (admin && finance) ? null : admin ? (
               <button ref={add} className="primary" onClick={() => setCreating(true)}>
                 <UserPlus />
                 Novo psicólogo
@@ -683,7 +707,9 @@ export function Panel() {
           </div>
         </header>
         <main onChange={() => setNotice('')}>
-          {admin && finance ? (
+          {staff ? (
+            <Contacts readOnly={profile.membership_role === 'professional'} />
+          ) : admin && finance ? (
             <Billing admin />
           ) : admin ? (
             <Admin

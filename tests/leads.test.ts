@@ -2,23 +2,13 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
-import { tokenHash } from '../server/auth.ts'
 import { initialize } from '../server/db.ts'
-import { fixture } from './fixture.ts'
+import { fixture, seedOffice, seedSession } from './fixture.ts'
 
 async function office(db: Pool, code: number) {
-  const {
-    rows: [account],
-  } = await db.query(
-    `INSERT INTO accounts(role,name,email,password_hash,active,crp,plan,psychologist_id)
- VALUES('psychologist','Teste',$1,'x',true,$2,'Teste',gen_random_uuid()) RETURNING id,psychologist_id`,
-    [code + '@example.test', '11/' + code],
-  )
+  const account = await seedOffice(db, code + '@example.test', '11/' + code)
   const token = randomUUID()
-  await db.query("INSERT INTO sessions VALUES($1,$2,0,now()+interval '1 hour')", [
-    tokenHash(token),
-    account.id,
-  ])
+  await seedSession(db, token, account.id)
   return { token, id: account.psychologist_id as string }
 }
 const email = 'contato@example.test'
@@ -196,7 +186,7 @@ test('Migração preserva origem, datas, consultórios e casos ambíguos ao reap
   const { db, app } = await fixture(t)
   // Apenas as duas tabelas vazias no esquema descartável e exclusivo deste teste.
   await db.query(`DROP TABLE lead_events,leads;
- CREATE TABLE leads(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),psychologist_id uuid NOT NULL REFERENCES accounts(psychologist_id),name text NOT NULL,email text NOT NULL,created_at timestamptz NOT NULL DEFAULT now())`)
+ CREATE TABLE leads(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),psychologist_id uuid NOT NULL REFERENCES organizations(id),name text NOT NULL,email text NOT NULL,created_at timestamptz NOT NULL DEFAULT now())`)
   const a = await office(db, 100)
   const b = await office(db, 101)
   const raw = '\t CONTATO@Example.test \n'

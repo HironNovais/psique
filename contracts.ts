@@ -56,7 +56,11 @@ export const lead = z
 export type Profile = {
   grace_until: string | null
   simulation: boolean
-  role: 'admin' | 'psychologist'
+  role: 'admin' | 'psychologist' | 'staff'
+  organization_id: string | null
+  organization_name: string | null
+  membership_role: 'owner' | 'professional' | 'manager' | 'secretary' | null
+  activity: string | null
   billing_blocked: boolean
   name: string
   psychologist_id: string | null

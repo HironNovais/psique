@@ -34,7 +34,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
       `WITH recipient AS (
       UPDATE patients p SET link_hash=$3,link_expires_at=clock_timestamp()+$4*interval '1 minute',
         link_clinic_version=a.portal_version
-       FROM accounts a WHERE p.psychologist_id=$1 AND a.psychologist_id=p.psychologist_id AND a.active
+       FROM clinics a WHERE p.psychologist_id=$1 AND a.psychologist_id=p.psychologist_id AND a.active
        AND ${invite ? 'p.id=$2 AND p.portal_password IS NULL' : 'p.email=$2 AND p.portal_password IS NOT NULL'}
        RETURNING p.psychologist_id,p.id)
       INSERT INTO mail_outbox(id,kind,psychologist_id,patient_id) SELECT $5,$6,psychologist_id,id FROM recipient`,
@@ -82,7 +82,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
         rows: [details],
       } = await db.query(
         `SELECT p.email,a.name AS professional,a.psychologist_id
-       FROM patients p,accounts a WHERE ${usable}`,
+       FROM patients p,clinics a WHERE ${usable}`,
         [tokenHash(token), invite],
       )
       return details ?? reply.code(400).send(invalid)
@@ -91,7 +91,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
       const { token, password } = confirmLink.parse(req.body)
       const result = await db.query(
         `UPDATE patients p SET portal_password=$3,portal_version=p.portal_version+1,
-       link_hash=NULL,link_expires_at=NULL,link_clinic_version=NULL FROM accounts a WHERE ${usable}`,
+       link_hash=NULL,link_expires_at=NULL,link_clinic_version=NULL FROM clinics a WHERE ${usable}`,
         [tokenHash(token), invite, await hashPassword(password)],
       )
       if (!result.rowCount) return reply.code(400).send(invalid)
@@ -104,7 +104,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
       rows: [user],
     } = await db.query(
       `SELECT p.id,p.portal_password,p.portal_version,a.portal_version AS clinic_version
-    FROM patients p JOIN accounts a USING(psychologist_id) WHERE p.psychologist_id=$1 AND p.email=$2 AND a.active`,
+    FROM patients p JOIN clinics a USING(psychologist_id) WHERE p.psychologist_id=$1 AND p.email=$2 AND a.active`,
       [psychologist_id, email],
     )
     const denied = () =>
@@ -116,7 +116,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
     const result = await db.query(
       `INSERT INTO patient_sessions(token_hash,psychologist_id,patient_id,patient_version,clinic_version,expires_at)
     SELECT $1,p.psychologist_id,p.id,p.portal_version,a.portal_version,now()+interval '8 hours'
-    FROM patients p JOIN accounts a USING(psychologist_id)
+    FROM patients p JOIN clinics a USING(psychologist_id)
     WHERE p.psychologist_id=$2 AND p.id=$3 AND p.portal_version=$4 AND a.portal_version=$5 AND a.active`,
       [tokenHash(token), psychologist_id, user.id, user.portal_version, user.clinic_version],
     )
@@ -143,6 +143,6 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
 // O escopo das consultas vem exclusivamente da sessão, inclusive nas mutações.
 export const viewer = `SELECT p.id,p.psychologist_id,p.name,p.email,p.frequency,a.name AS professional,a.crp
   FROM patient_sessions s JOIN patients p ON p.id=s.patient_id AND p.psychologist_id=s.psychologist_id
-  JOIN accounts a ON a.psychologist_id=p.psychologist_id
+  JOIN office_directory a ON a.psychologist_id=p.psychologist_id
   WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND s.patient_version=p.portal_version
   AND s.clinic_version=a.portal_version AND a.active AND p.portal_password IS NOT NULL`

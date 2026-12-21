@@ -10,7 +10,7 @@ import { fakePlatform } from './platform-fake.ts'
 import { syncBilling } from '../server/billing.ts'
 import { createApp } from '../server/app.ts'
 import { localDelivery } from '../server/mail.ts'
-import { fixture } from './fixture.ts'
+import { fixture, seedMember } from './fixture.ts'
 
 async function capture(page: Page, name: string) {
   for (const [width, height] of [
@@ -150,6 +150,30 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
     await visitor.getByText('Contato enviado').waitFor()
   }
   assert.deepEqual(await visitor.context().cookies(), [])
+  const organization = (await db.query('SELECT id FROM organizations')).rows[0].id
+  const secretary = await seedMember(
+    db,
+    organization,
+    'secretary',
+    'equipe@example.test',
+    randomBytes(18).toString('hex'),
+  )
+  const team = await open()
+  await team.getByText('Área profissional').click()
+  await enter(team, secretary)
+  await button(team, 'Revisar').waitFor()
+  await capture(team, 'equipe-contatos')
+  await team.goto(url + '/painel/assinatura')
+  await team.getByRole('heading', { name: 'Contatos', exact: true }).waitFor()
+  assert.equal(await button(team, 'Novo paciente').count(), 0)
+  assert.equal(await team.getByText('Minha Assinatura').count(), 0)
+  await button(team, 'Abrir menu').click()
+  assert.deepEqual(await team.locator('dialog[open] nav a').allTextContents(), ['Contatos'])
+  await team.keyboard.press('Escape')
+  await db.query('UPDATE memberships SET active=false WHERE account_id=$1', [secretary.id])
+  await team.reload()
+  await team.waitForURL(url + '/entrar?expirada')
+  await team.close()
   await visitor.getByText('Área profissional').click()
   await enter(visitor, account)
   const menu = button(visitor, 'Abrir menu')

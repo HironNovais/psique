@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { availability, patient } from '../contracts.ts'
 
 const fields = `id, name, email, frequency, fee_cents, CASE WHEN portal_password IS NOT NULL THEN 'active' WHEN link_hash IS NULL THEN 'inactive'
- WHEN link_clinic_version IS DISTINCT FROM (SELECT a.portal_version FROM accounts a WHERE a.psychologist_id=patients.psychologist_id) THEN 'revoked'
+ WHEN link_clinic_version IS DISTINCT FROM (SELECT a.portal_version FROM clinics a WHERE a.psychologist_id=patients.psychologist_id) THEN 'revoked'
  WHEN link_expires_at<=clock_timestamp() THEN 'expired' ELSE 'invited' END AS access`
 const schedule =
   "days, to_char(starts_at,'HH24:MI') AS starts_at, to_char(ends_at,'HH24:MI') AS ends_at, duration, fee_cents"

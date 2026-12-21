@@ -30,7 +30,7 @@ async function locked<T>(db: Pool, owner: string, work: (client: PoolClient) => 
   try {
     await client.query('BEGIN')
     const lock = await client.query(
-      'SELECT id FROM accounts WHERE psychologist_id=$1 AND active FOR UPDATE',
+      'SELECT id FROM organizations WHERE id=$1 AND active FOR UPDATE',
       [owner],
     )
     if (!lock.rowCount) throw Object.assign(new Error(), { statusCode: 403 })

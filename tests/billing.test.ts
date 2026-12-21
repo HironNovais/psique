@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { asaas, safeInvoice, Refused } from '../server/asaas.ts'
 import { reconcile, syncBilling } from '../server/billing.ts'
 import { tokenHash } from '../server/auth.ts'
-import { fixture } from './fixture.ts'
+import { fixture, seedOffice, seedSession } from './fixture.ts'
 import { fakePlatform } from './platform-fake.ts'
 
 const input = { amount: '137,25', due: '2032-03-12', document: '12345678909' }
@@ -416,17 +416,10 @@ test('Quatro competências, âncora fixa, regra prospectiva e carência reduzida
 test('A restrição confirmada durante a escrita impede novos registros e preserva a agenda existente', async (t) => {
   let now = new Date('2032-03-01T10:00Z')
   const { app, db } = await fixture(t, false, () => now)
-  const {
-    rows: [office],
-  } =
-    await db.query(`INSERT INTO accounts(role,email,name,crp,plan,active,password_hash,psychologist_id)
- VALUES('psychologist','concurrent@example.test','Exemplo','11/400','Teste',true,'x',gen_random_uuid()) RETURNING id,psychologist_id`)
+  const office = await seedOffice(db, 'concurrent@example.test', '11/400', 'Exemplo')
   const owner = office.psychologist_id
   const token = randomBytes(32).toString('hex')
-  await db.query("INSERT INTO sessions VALUES($1,$2,0,now()+interval '1 hour')", [
-    tokenHash(token),
-    office.id,
-  ])
+  await seedSession(db, token, office.id)
   const send = (path: string, payload: object, method: 'POST' | 'PUT' | 'PATCH' = 'POST') =>
     app.inject({
       url: '/api/' + path,
@@ -451,7 +444,7 @@ test('A restrição confirmada durante a escrita impede novos registros e preser
     await tx.query('BEGIN')
     const pid = (
       await tx.query(
-        "UPDATE accounts SET billing_blocked=true,billing_grace_until='2032-02-29' WHERE psychologist_id=$1 RETURNING pg_backend_pid() AS pid",
+        "UPDATE clinics SET billing_blocked=true,billing_grace_until='2032-02-29' WHERE psychologist_id=$1 RETURNING pg_backend_pid() AS pid",
         [owner],
       )
     ).rows[0].pid

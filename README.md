@@ -95,6 +95,12 @@ npm run test:browser
 
 O teste de navegador compila o cliente, abre um servidor HTTP local em porta livre e salva as capturas em `private/evidence/`. Não versionar capturas, credenciais nem dados locais.
 
+### Conferir organizações e equipe
+
+Ao atualizar uma instalação de teste, preserve uma cópia privada do banco e pare a versão anterior antes de iniciar a nova. O servidor aplica [o esquema](server/schema.sql) na inicialização. O UUID do consultório continua o mesmo. A conta anterior entra como proprietária da organização. Volte a entrar como Super Admin e confira que cada organização consta uma vez e mantém a situação da assinatura. Não execute a versão antiga contra o banco migrado.
+
+Para testar a equipe, use `node --env-file-if-exists=.env --test tests/organizations.test.ts` com o banco local configurado. A suíte monta dados fictícios em esquemas descartáveis. Em `npm run test:browser`, o Chromium também entra pela **Área profissional** como integrante da secretaria, confere o menu **Contatos** e testa a revogação. Os vínculos adicionais são criados pelas fixtures. Não há cadastro público nem gerenciamento de equipe no painel nesta etapa.
+
 ### Conferir a captação e a revisão de contatos
 
 Use somente dados fictícios. Na página pública, envie `Contato@Example.test` e `+55 (11) 99999-0001`. Reabra a página e repita só com `+5511999990001` e outro nome. Em **Contatos**, confira um registro com o nome mais recente, o e-mail preservado em minúsculas e as duas datas. Pelo menos um canal é obrigatório. O telefone precisa de código do país e número completo. A validação é local e não envia WhatsApp.

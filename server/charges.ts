@@ -57,7 +57,7 @@ async function locked(tx: PoolClient, owner: string, key: string, byReference = 
     await tx.query<Stored>(
       `SELECT c.*,c.due::text FROM patient_charges c
  ${linked} JOIN patients p ON p.psychologist_id=c.psychologist_id AND p.id=c.patient_id
- JOIN accounts a ON a.psychologist_id=c.psychologist_id
+ JOIN clinics a ON a.psychologist_id=c.psychologist_id
  WHERE c.psychologist_id=$1 AND c.${byReference ? 'reference' : 'id'}=$2 AND ap.status<>'cancelled'
  AND a.active FOR UPDATE OF c FOR SHARE OF ap,a,p`,
       [owner, key],
@@ -180,7 +180,7 @@ export function chargeRoutes(
       rows: [row],
     } = await db.query<ChargeRequest & { id: string }>(
       `INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due)
- SELECT ap.psychologist_id,ap.patient_id,ap.id,$4,$5,$6 FROM appointments ap JOIN accounts a USING(psychologist_id)
+ SELECT ap.psychologist_id,ap.patient_id,ap.id,$4,$5,$6 FROM appointments ap JOIN clinics a USING(psychologist_id)
  WHERE ap.psychologist_id=$1 AND ap.patient_id=$2 AND ap.id=$3 AND ap.revision=$7 AND ap.status<>'cancelled'
  AND a.active FOR SHARE OF ap,a
  ON CONFLICT(psychologist_id,appointment_id) DO NOTHING RETURNING id,psychologist_id,patient_id,appointment_id,reference,cents,method,due::text`,

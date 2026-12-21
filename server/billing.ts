@@ -100,7 +100,7 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
     [owner],
   )
   await tx.query(
-    `UPDATE accounts SET billing_blocked=d.deadline IS NOT NULL,billing_grace_until=d.deadline
+    `UPDATE clinics SET billing_blocked=d.deadline IS NOT NULL,billing_grace_until=d.deadline
     FROM (SELECT min(due+grace_days) AS deadline FROM platform_invoices
     WHERE psychologist_id=$1 AND status='OVERDUE') d WHERE psychologist_id=$1`,
     [owner],

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fixture } from './fixture.ts'
+import { fixture, seedOffice, seedSession } from './fixture.ts'
 import { localCharges } from '../server/charge-provider.ts'
 import { chargeHook } from '../server/charges.ts'
 import { fakePlatform } from './platform-fake.ts'
@@ -43,17 +43,8 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
   const root = (await call('login', '', admin)).cookies[0].value
   async function clinic(n: number) {
     const staff = 'staff' + n
-    const owner = (
-      await db.query(
-        `INSERT INTO accounts(role,email,name,crp,plan,active,password_hash,psychologist_id)
- VALUES('psychologist',$1,'Teste',$2,'Teste',true,'x',gen_random_uuid()) RETURNING id,psychologist_id`,
-        ['tester' + n + '@example.test', '12/' + n],
-      )
-    ).rows[0]
-    await db.query("INSERT INTO sessions VALUES($1,$2,0,now()+interval '1 hour')", [
-      tokenHash(staff),
-      owner.id,
-    ])
+    const owner = await seedOffice(db, 'tester' + n + '@example.test', '12/' + n)
+    await seedSession(db, staff, owner.id)
     const patients = []
     for (const m of [1, 2]) {
       const patient_id = (
@@ -94,7 +85,7 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
   const preview = async (token = p.token) => (await call('portal/me', token)).json().charges
   const list = async (token = a.staff) => (await call('charges', token)).json()
   assert.equal((await call('me', a.staff)).json().billing_blocked, false)
-  await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
+  await db.query('UPDATE clinics SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   const input = await p.appointment()
   const create = (order: object, who = a.staff) => call('charges', who, order)
   assert.equal((await create(input, root)).statusCode, 403)

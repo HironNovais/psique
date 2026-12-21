@@ -22,7 +22,7 @@ export async function recoveryRoutes(app: FastifyInstance, db: Pool, mail: Mail)
       const result = await db.query(
         `WITH recipient AS (
       UPDATE accounts SET reset_hash=$2,reset_expires_at=clock_timestamp()+$3*interval '1 minute'
-      WHERE email=$1 AND active RETURNING id)
+      WHERE email=$1 AND active AND id IN (SELECT id FROM account_access) RETURNING id)
       INSERT INTO mail_outbox(id,kind,account_id) SELECT $4,'account_reset',id FROM recipient`,
         [email, hash, minutes, id],
       )
@@ -39,7 +39,7 @@ export async function recoveryRoutes(app: FastifyInstance, db: Pool, mail: Mail)
     const result = await db.query(
       `UPDATE accounts SET password_hash=$2, session_version=session_version+1,
       reset_hash=NULL,reset_expires_at=NULL
-      WHERE active AND reset_hash=$1 AND reset_expires_at>clock_timestamp()`,
+      WHERE active AND id IN (SELECT id FROM account_access) AND reset_hash=$1 AND reset_expires_at>clock_timestamp()`,
       [tokenHash(token), await hashPassword(password)],
     )
     if (!result.rowCount)

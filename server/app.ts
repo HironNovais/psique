@@ -1,3 +1,4 @@
+import { allowed, type Permission, registerPractice, directoryFields } from './organizations.ts'
 import { receiveLead, pendingReviews, keepSeparate } from './leads.ts'
 import { withCreationAccess } from './db.ts'
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify'
@@ -7,7 +8,7 @@ import files from '@fastify/static'
 import { resolve } from 'node:path'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import { credentials, psychologist, lead, status, type Profile } from '../contracts.ts'
+import { credentials, psychologist, lead, status } from '../contracts.ts'
 import { current, hashPassword, login, tokenHash } from './auth.ts'
 
 import { billingRoutes, webhookPath } from './billing-routes.ts'
@@ -22,9 +23,6 @@ import { portalRoutes } from './portal.ts'
 import { clinicRoutes } from './clinic.ts'
 
 const limits = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } })
-const fields = (dateParam: string) => `psychologist_id, name, email, crp, plan, active,
-billing_restricted(billing_blocked,billing_grace_until,${dateParam}) AS billing_blocked`
-
 export async function createApp(
   db: Pool,
   serveWeb = true,
@@ -96,11 +94,11 @@ export async function createApp(
       }
       if (
         error.code === '23505' &&
-        ['accounts_email_key', 'accounts_crp_key', 'unique_patient_email'].includes(
+        ['accounts_email_key', 'professional_profiles_crp_key', 'unique_patient_email'].includes(
           error.constraint ?? '',
         )
       ) {
-        const field = error.constraint === 'accounts_crp_key' ? 'crp' : 'email'
+        const field = error.constraint === 'professional_profiles_crp_key' ? 'crp' : 'email'
         return reply
           .code(409)
           .send({ message: 'Revise os campos.', fields: { [field]: ['Já cadastrado.'] } })
@@ -128,7 +126,7 @@ export async function createApp(
     async () =>
       (
         await db.query(
-          "SELECT psychologist_id, name, crp FROM accounts WHERE role='psychologist' AND active AND NOT billing_restricted(billing_blocked,billing_grace_until,$1) ORDER BY name, crp",
+          'SELECT psychologist_id, name, crp FROM office_directory WHERE active AND NOT billing_restricted(billing_blocked,billing_grace_until,$1) ORDER BY name, crp',
           [today()],
         )
       ).rows,
@@ -139,7 +137,7 @@ export async function createApp(
     async () =>
       (
         await db.query(
-          "SELECT psychologist_id,name,crp FROM accounts WHERE role='psychologist' AND active ORDER BY name,crp",
+          'SELECT psychologist_id,name,crp FROM office_directory WHERE active ORDER BY name,crp',
         )
       ).rows,
   )
@@ -185,22 +183,22 @@ export async function createApp(
     return { authenticated: false }
   })
 
-  async function authorize(req: FastifyRequest, reply: FastifyReply, role?: Profile['role']) {
+  async function authorize(req: FastifyRequest, reply: FastifyReply, permission: Permission) {
     const user = await current(db, req, today())
     if (!user) {
       reply.code(401).send({ message: 'Entre novamente.' })
       return
     }
-    if (role && user.role !== role) {
+    if (!allowed(user, permission)) {
       reply.code(403).send({ message: 'Acesso restrito.' })
       return
     }
-    return { ...user, simulation }
+    return { ...user, simulation: user.role !== 'staff' && simulation }
   }
   chargeRoutes(
     app,
     db,
-    async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
+    async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
     charges,
     mail,
     clock,
@@ -215,7 +213,7 @@ export async function createApp(
   await googleRoutes(
     app,
     db,
-    async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
+    async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
     google,
     clock,
   )
@@ -225,49 +223,55 @@ export async function createApp(
     mail,
     clock,
     zone,
-    async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
+    async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
   )
   await clinicRoutes(
     app,
     db,
-    async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
+    async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
     clock,
     zone,
     simulation,
   )
   app.get('/api/me', async (req, reply) => {
-    const user = await authorize(req, reply)
-    if (user) return user
+    const user = await authorize(req, reply, 'profile')
+    if (!user) return
+    z.strictObject({}).parse(req.query)
+    return user
   })
 
   app.get('/api/leads/reviews', async (req, reply) => {
-    const user = await authorize(req, reply, 'psychologist')
+    const user = await authorize(req, reply, 'review')
     if (!user) return
     z.strictObject({}).parse(req.query)
-    return (await db.query(pendingReviews, [user.psychologist_id])).rows
+    return (await db.query(pendingReviews, [user.organization_id])).rows
   })
 
   app.post('/api/leads/reviews/:id', async (req, reply) => {
-    const user = await authorize(req, reply, 'psychologist')
+    const user = await authorize(req, reply, 'review')
     if (!user) return
     z.strictObject({}).parse(req.query)
     z.strictObject({}).parse(req.body)
     const { id } = z.object({ id: z.uuid() }).parse(req.params)
-    const result = await db.query(keepSeparate, [user.psychologist_id, id])
+    const result = await db.query(keepSeparate, [
+      user.organization_id,
+      id,
+      tokenHash(req.cookies.psique!),
+    ])
     if (!result.rowCount)
       return reply.code(404).send({ message: 'Revisão indisponível. Atualize a lista.' })
     return { reviewed: true }
   })
 
   app.get('/api/leads', async (req, reply) => {
-    const user = await authorize(req, reply, 'psychologist')
+    const user = await authorize(req, reply, 'contacts')
     if (!user) return
     z.strictObject({}).parse(req.query)
     return (
       await db.query(
         `SELECT id,name,email,phone,created_at,last_contact_at,legacy_review FROM leads
          WHERE psychologist_id=$1 AND merged_into IS NULL ORDER BY last_contact_at DESC,id`,
-        [user.psychologist_id],
+        [user.organization_id],
       )
     ).rows
   })
@@ -281,40 +285,29 @@ export async function createApp(
         '/psychologists',
         async () =>
           (
-            await db.query(
-              `SELECT ${fields('$1')} FROM accounts WHERE role='psychologist' ORDER BY name, crp`,
-              [today()],
-            )
+            await db.query(`SELECT ${directoryFields} FROM office_directory ORDER BY name, crp`, [
+              today(),
+            ])
           ).rows,
       )
       admin.post('/psychologists', limits(30), async (req, reply) => {
         const data = psychologist.parse(req.body)
-        const result = await db.query(
-          `INSERT INTO accounts (role, psychologist_id, name, email, password_hash, crp, plan, active)
-         VALUES ('psychologist', gen_random_uuid(), $1,$2,$3,$4,$5,$6) RETURNING ${fields('$7')}`,
-          [
-            data.name,
-            data.email,
-            await hashPassword(data.password),
-            data.crp,
-            data.plan,
-            data.active === 'active',
-            today(),
-          ],
+        const { account_id, ...result } = await registerPractice(
+          db,
+          { ...data, active: data.active === 'active' },
+          await hashPassword(data.password),
         )
-        return reply.code(201).send(result.rows[0])
+        return reply.code(201).send(result)
       })
       admin.patch('/psychologists/:id', async (req, reply) => {
         const { id } = z.object({ id: z.uuid() }).parse(req.params)
         const { active } = status.parse(req.body)
         const result = await db.query(
-          `UPDATE accounts SET active=$2,
-         reset_hash=CASE WHEN active<>$2 THEN NULL ELSE reset_hash END,
-         reset_expires_at=CASE WHEN active<>$2 THEN NULL ELSE reset_expires_at END,
-         portal_version=portal_version+CASE WHEN active<>$2 THEN 1 ELSE 0 END,
-         session_version=session_version+CASE WHEN active<>$2 THEN 1 ELSE 0 END
-         WHERE psychologist_id=$1 AND role='psychologist' RETURNING ${fields('$3')}`,
-          [id, active, today()],
+          `WITH changed AS (UPDATE organizations SET active=$3 WHERE id=$2 RETURNING id,active)
+           SELECT d.psychologist_id,d.name,d.email,d.crp,d.plan,c.active,
+             billing_restricted(d.billing_blocked,d.billing_grace_until,$1) AS billing_blocked
+           FROM changed c JOIN office_directory d ON d.psychologist_id=c.id`,
+          [today(), id, active],
         )
         if (!result.rowCount)
           return reply.code(404).send({ message: 'Profissional não encontrado.' })

@@ -139,7 +139,7 @@ export function createMail(
       await db.query(
         `INSERT INTO mail_outbox(kind,psychologist_id,patient_id,appointment_id,session_start)
    SELECT 'session_reminder',ap.psychologist_id,ap.patient_id,ap.id,ap.starts_at
-   FROM appointments ap JOIN accounts a USING(psychologist_id)
+   FROM appointments ap JOIN clinics a USING(psychologist_id)
    WHERE ap.status='scheduled' AND a.active
    AND ap.starts_at>$1 AND ap.starts_at<=$2
    ON CONFLICT DO NOTHING`,
@@ -158,14 +158,14 @@ export function createMail(
         rows: [a],
       } = await tx.query(
         `SELECT email,reset_expires_at AS expires_at FROM accounts
-     WHERE id=$1 AND active AND reset_hash=$2 AND reset_expires_at>clock_timestamp() FOR SHARE`,
+     WHERE id=$1 AND active AND id IN (SELECT id FROM account_access) AND reset_hash=$2 AND reset_expires_at>clock_timestamp() FOR SHARE`,
         [j.account_id, tokenHash(token(j.id))],
       )
       if (a) return { ...base, ...a, ...reset, path: '/redefinir#' + token(j.id) }
       return
     }
     const keys = [j.psychologist_id, j.patient_id]
-    const recipient = ` FROM patients p JOIN accounts a USING(psychologist_id)
+    const recipient = ` FROM patients p JOIN clinics a USING(psychologist_id)
     WHERE p.psychologist_id=$1 AND p.id=$2 AND a.active`
     if (j.kind === 'patient_invite' || j.kind === 'patient_reset') {
       const invite = j.kind === 'patient_invite'

@@ -27,7 +27,7 @@ export async function bootstrap(db: Pool, email?: string, password?: string) {
 // de dia entre a abertura do formulário e a escrita não concede acesso antigo.
 export async function mayCreate(tx: PoolClient, owner: string, today: string) {
   const access = await tx.query(
-    `SELECT 1 FROM accounts WHERE psychologist_id=$1 AND active
+    `SELECT 1 FROM organizations WHERE id=$1 AND active
      AND NOT billing_restricted(billing_blocked,billing_grace_until,$2)`,
     [owner, today],
   )
@@ -46,7 +46,7 @@ export async function withCreationAccess<T>(
     // Serializa as captações do mesmo consultório antes de procurar canais,
     // inclusive quando ainda não existe uma linha de contato para bloquear.
     const lock = await tx.query(
-      'SELECT id FROM accounts WHERE psychologist_id=$1 AND active FOR NO KEY UPDATE',
+      'SELECT id FROM organizations WHERE id=$1 AND active FOR NO KEY UPDATE',
       [owner],
     )
     if (!lock.rowCount || !(await mayCreate(tx, owner, today()))) {

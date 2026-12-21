@@ -1,3 +1,4 @@
+import type { Permission } from './organizations.ts'
 import { timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Pool } from 'pg'
@@ -68,7 +69,7 @@ export async function billingRoutes(
   authorize: (
     req: FastifyRequest,
     reply: FastifyReply,
-    role?: Profile['role'],
+    permission: Permission,
   ) => Promise<Profile | undefined>,
   clock: () => Date,
   zone: string,
@@ -160,12 +161,12 @@ export async function billingRoutes(
     } = await db.query(
       'retry' in input
         ? `UPDATE platform_subscriptions s SET cents=$3,first_due=$4,phase='prepared',failed=false,retry_at=now()
- FROM accounts a WHERE a.psychologist_id=s.psychologist_id AND s.psychologist_id=$1 AND a.active
+ FROM clinics a WHERE a.psychologist_id=s.psychologist_id AND s.psychologist_id=$1 AND a.active
  AND s.phase='rejected' AND s.environment=$2 RETURNING s.reference,s.phase,a.name`
         : `INSERT INTO platform_subscriptions(psychologist_id,environment,cents,first_due,phase,retry_at)
- SELECT psychologist_id,$2,$3,$4,'customer',now()+interval '1 minute' FROM accounts WHERE psychologist_id=$1 AND active
+ SELECT psychologist_id,$2,$3,$4,'customer',now()+interval '1 minute' FROM clinics WHERE psychologist_id=$1 AND active
  ON CONFLICT(psychologist_id) DO NOTHING
- RETURNING reference,phase,(SELECT name FROM accounts WHERE psychologist_id=$1) AS name`,
+ RETURNING reference,phase,(SELECT name FROM clinics WHERE psychologist_id=$1) AS name`,
       [id, provider.mode, input.amount, input.due],
     )
     if (!row)
@@ -203,7 +204,7 @@ export async function billingRoutes(
     return { confirmed: await reconcile(db, provider, id) }
   })
   app.get('/api/subscription', async (req, reply) => {
-    const user = await authorize(req, reply)
+    const user = await authorize(req, reply, 'billing')
     if (!user) return
     empty.parse(req.query)
     const admin = user.role === 'admin'
@@ -218,11 +219,11 @@ export async function billingRoutes(
  WHEN i.status='PENDING' THEN 'open' ELSE 'other' END,
  'payable',i.invoice_url IS NOT NULL AND i.status IN ${payable} AND coalesce(s.environment=$3,false))
  FROM platform_invoices i WHERE i.psychologist_id=a.psychologist_id AND i.subscription_id=s.subscription_id ORDER BY i.due DESC,i.id) AS invoices
- FROM accounts a LEFT JOIN platform_subscriptions s USING(psychologist_id)
+ FROM office_directory a LEFT JOIN platform_subscriptions s USING(psychologist_id)
  CROSS JOIN (SELECT threshold,cycles FROM billing_policies WHERE starts_on<=$4 ORDER BY version DESC LIMIT 1) policy
  CROSS JOIN LATERAL (SELECT late_cycles(a.psychologist_id,$4::date,policy.cycles) AS late_count) hist
- WHERE a.role='psychologist' AND ($1::boolean OR a.psychologist_id=$2) ORDER BY a.name,a.crp`,
-      [admin, user.psychologist_id, provider?.mode ?? null, today()],
+ WHERE ($1::boolean OR a.psychologist_id=$2) ORDER BY a.name,a.crp`,
+      [admin, user.organization_id, provider?.mode ?? null, today()],
     )
     const mrr = admin
       ? rows.reduce((sum, row) => sum + (row.status === 'ACTIVE' ? (row.cents ?? 0) : 0), 0)
@@ -236,7 +237,7 @@ export async function billingRoutes(
     return { accounts: rows, mrr, today: today(), enabled: !!provider, policy }
   })
   app.get('/api/subscription/invoices/:id', async (req, reply) => {
-    const user = await authorize(req, reply, 'psychologist')
+    const user = await authorize(req, reply, 'owner')
     if (!user) return
     if (!provider) return unavailable(reply)
     empty.parse(req.query)
@@ -247,7 +248,7 @@ export async function billingRoutes(
       `SELECT invoice_url FROM platform_invoices i
  JOIN platform_subscriptions s USING(psychologist_id,subscription_id)
  WHERE i.psychologist_id=$1 AND i.id=$2 AND i.status IN ${payable} AND s.environment=$3`,
-      [user.psychologist_id, id, provider.mode],
+      [user.organization_id, id, provider.mode],
     )
     const url = safeInvoice(provider.mode, row?.invoice_url)
     if (!url) return reply.code(404).send({ message: 'Fatura indisponível.' })

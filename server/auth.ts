@@ -34,9 +34,9 @@ export async function login(db: Pool, email: string, password: string) {
   const token = randomBytes(32).toString('hex')
   // Uma suspensão entre a leitura da senha e o INSERT também invalida o login.
   const result = await db.query(
-    `INSERT INTO sessions (token_hash, account_id, version, expires_at)
-     SELECT $1, id, session_version, now() + interval '8 hours' FROM accounts
-     WHERE id=$2 AND active AND session_version=$3`,
+    `INSERT INTO sessions (token_hash, account_id, version, expires_at, organization_id)
+     SELECT $1,id,session_version,now()+interval '8 hours',organization_id
+     FROM account_access WHERE id=$2 AND session_version=$3`,
     [tokenHash(token), account.id, account.session_version],
   )
   if (result.rowCount) return token
@@ -45,11 +45,16 @@ export async function login(db: Pool, email: string, password: string) {
 export async function current(db: Pool, request: FastifyRequest, today: string) {
   if (!request.cookies.psique) return
   const { rows } = await db.query<Omit<Profile, 'simulation'>>(
-    `SELECT a.role, a.name, a.psychologist_id, a.crp, a.plan,
-      billing_restricted(a.billing_blocked,a.billing_grace_until,$2) AS billing_blocked,
-      a.billing_grace_until::text AS grace_until FROM accounts a
-     JOIN sessions s ON s.account_id=a.id AND s.version=a.session_version
-     WHERE s.token_hash=$1 AND s.expires_at>now() AND a.active`,
+    `SELECT CASE WHEN a.role='admin' THEN 'admin' WHEN a.membership_role='owner' THEN 'psychologist'
+      ELSE 'staff' END AS role, a.name,a.membership_role,a.organization_name,a.organization_id,
+      a.organization_id AS psychologist_id,a.crp,a.activity,
+      CASE WHEN a.membership_role='owner' THEN a.plan END AS plan,
+      CASE WHEN a.membership_role='owner' THEN billing_restricted(a.billing_blocked,a.billing_grace_until,$2)
+           ELSE false END AS billing_blocked,
+      CASE WHEN a.membership_role='owner' THEN a.billing_grace_until::text END AS grace_until
+      FROM account_access a JOIN sessions s ON s.account_id=a.id AND s.version=a.session_version
+       AND s.organization_id IS NOT DISTINCT FROM a.organization_id
+      WHERE s.token_hash=$1 AND s.expires_at>now()`,
     [tokenHash(request.cookies.psique), today],
   )
   return rows[0]
