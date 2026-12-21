@@ -1,3 +1,4 @@
+import { parsePhoneNumberFromString } from 'libphonenumber-js/max'
 import { z } from 'zod'
 
 const name = z.string().trim().min(2, 'Informe seu nome.').max(100, 'Use até 100 caracteres.')
@@ -22,11 +23,35 @@ export const psychologist = credentials.extend({
   plan: z.string().trim().min(1, 'Informe o plano.').max(60, 'Use até 60 caracteres.'),
   active: z.enum(['active', 'suspended'], 'Escolha uma situação.'),
 })
-export const lead = z.strictObject({
-  name,
-  email,
-  psychologist_id: z.uuid('Escolha um profissional.'),
-})
+const optionalChannel = (value: unknown) =>
+  typeof value === 'string' && !value.trim() ? undefined : value
+const phone = z
+  .string()
+  .trim()
+  .max(40, 'Use até 40 caracteres.')
+  .transform((raw, ctx) => {
+    const digits = raw.replace(/[ ().-]/g, '')
+    if (/^\+[1-9]\d{1,14}$/.test(digits)) {
+      const parsed = parsePhoneNumberFromString(digits, { extract: false })
+      if (parsed?.isValid() && parsed.number === digits) return digits
+    }
+    ctx.addIssue({
+      code: 'custom',
+      message: 'Informe um número válido com +, código do país e DDD.',
+    })
+    return z.NEVER
+  })
+export const lead = z
+  .strictObject({
+    name: name.refine((value) => !value.includes('\0'), 'Informe seu nome.'),
+    email: z.preprocess(optionalChannel, email.optional()),
+    phone: z.preprocess(optionalChannel, phone.optional()),
+    psychologist_id: z.uuid('Escolha um profissional.'),
+  })
+  .refine((v) => v.email || v.phone, {
+    path: ['email'],
+    message: 'Informe o e-mail ou o telefone.',
+  })
 
 export type Profile = {
   grace_until: string | null
@@ -45,7 +70,13 @@ export type Account = Professional & {
   active: boolean
   billing_blocked: boolean
 }
-export type Contact = { id: string; name: string; email: string; created_at: string }
+type ContactChannels = { id: string; name: string; email: string | null; phone: string | null }
+export type Contact = ContactChannels & {
+  created_at: string
+  last_contact_at: string
+  legacy_review: boolean
+}
+export type LeadReview = ContactChannels & { received_at: string; candidates: ContactChannels[] }
 
 export const requestReset = z.strictObject({ email })
 export const resetPassword = z.strictObject({

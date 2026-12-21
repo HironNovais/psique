@@ -35,6 +35,11 @@ export async function retire(db: PoolClient, owner: string, id: string | null, n
   await db.query(
     `UPDATE calendar_events e SET state='remove',meet_url=NULL,next_try=now(),attempts=0
     WHERE e.psychologist_id=$1 AND ${currentEvent}
+      -- Uma sala adotada manualmente ainda pode depender do evento que a criou.
+      -- Só retirar esse evento depois da remoção ou substituição da sala.
+      AND NOT EXISTS (SELECT 1 FROM appointments linked
+        WHERE linked.psychologist_id=e.psychologist_id AND linked.id=e.appointment_id
+        AND linked.status='scheduled' AND linked.mode='Online' AND linked.manual_meet_url=e.meet_url)
       AND (e.appointment_id=$2 OR ($2::uuid IS NULL AND EXISTS (
         SELECT 1 FROM appointments ap WHERE ap.psychologist_id=e.psychologist_id
           AND ap.id=e.appointment_id AND ap.status='scheduled' AND ap.ends_at+$4*interval '1 minute'>$3)))`,

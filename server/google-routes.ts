@@ -221,9 +221,9 @@ export async function googleRoutes(
       const now = clock()
       if (input.action === 'manual') {
         const same = await client.query(
-          `SELECT 1 FROM appointments ap ${callJoin}
+          `SELECT 1 FROM appointments ap
           WHERE ap.psychologist_id=$1 AND ap.id=$2 AND ap.revision=$3
-           AND ap.mode='Online' AND ap.status='scheduled' AND ap.ends_at>$4 AND ${callUrl}=$5 FOR UPDATE OF ap`,
+           AND ap.mode='Online' AND ap.status='scheduled' AND ap.ends_at>$4 AND ap.manual_meet_url=$5 FOR UPDATE OF ap`,
           [owner, id, input.revision, now, input.url],
         )
         if (same.rowCount) return true

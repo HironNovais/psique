@@ -303,3 +303,79 @@ RETURNS integer LANGUAGE sql STABLE AS $$
    GROUP BY cycle ORDER BY cycle DESC LIMIT window_size
  ) history
 $$;
+
+-- A identificação de contatos é local ao consultório. As linhas antigas ficam
+-- preservadas, inclusive seus IDs, após a consolidação de duplicatas.
+ALTER TABLE leads
+  ALTER COLUMN email DROP NOT NULL,
+  ADD COLUMN IF NOT EXISTS phone text CHECK (phone ~ '^\+[1-9][0-9]{1,14}$'),
+  ADD COLUMN IF NOT EXISTS last_contact_at timestamptz,
+  ADD COLUMN IF NOT EXISTS legacy_review boolean NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX IF NOT EXISTS lead_in_office ON leads(psychologist_id,id);
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS merged_into uuid;
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='leads'::regclass AND conname='lead_origin') THEN
+   ALTER TABLE leads ADD CONSTRAINT lead_origin FOREIGN KEY(psychologist_id,merged_into)
+      REFERENCES leads(psychologist_id,id);
+ END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS lead_events (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  sequence bigint GENERATED ALWAYS AS IDENTITY,
+  psychologist_id uuid NOT NULL REFERENCES accounts(psychologist_id),
+  lead_id uuid,
+  kind text NOT NULL CHECK (kind IN ('legacy','created','updated','conflict')),
+  name text NOT NULL,
+  email text,
+  phone text,
+  received_at timestamptz NOT NULL,
+  candidates jsonb,
+  reviewed_at timestamptz,
+  FOREIGN KEY(psychologist_id,lead_id) REFERENCES leads(psychologist_id,id),
+  CHECK ((kind='conflict')=(lead_id IS NULL)),
+  CHECK ((kind='conflict')=(candidates IS NOT NULL)),
+  CHECK (reviewed_at IS NULL OR kind='conflict')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lead_legacy_once ON lead_events(psychologist_id,lead_id) WHERE kind='legacy';
+CREATE INDEX IF NOT EXISTS lead_pending ON lead_events(psychologist_id,sequence DESC)
+  WHERE kind='conflict' AND reviewed_at IS NULL;
+
+-- No esquema anterior o único canal era e-mail. Um endereço compartilhado
+-- por nomes diferentes não prova identidade. Não escolher entre eles.
+INSERT INTO lead_events(psychologist_id,lead_id,kind,name,email,phone,received_at)
+SELECT psychologist_id,id,'legacy',name,email,phone,created_at FROM leads
+WHERE last_contact_at IS NULL ON CONFLICT DO NOTHING;
+WITH original AS (
+ SELECT *,lower(regexp_replace(email,'^[[:space:]]+|[[:space:]]+$','','g')) AS address,
+    lower(btrim(name)) AS person FROM leads
+ WHERE last_contact_at IS NULL
+), groups AS (
+ SELECT psychologist_id,address,
+    (array_agg(id ORDER BY created_at,id))[1] AS first_id,
+    (array_agg(name ORDER BY created_at DESC,id DESC))[1] AS latest_name,
+    max(created_at) AS last_at,
+    min(person)<>max(person) OR address IS NULL OR address NOT LIKE '_%@_%._%' AS ambiguous
+ FROM original GROUP BY psychologist_id,address
+)
+UPDATE leads l SET email=o.address,legacy_review=g.ambiguous,
+ merged_into=CASE WHEN NOT g.ambiguous AND o.id<>g.first_id THEN g.first_id END,
+ name=CASE WHEN NOT g.ambiguous AND o.id=g.first_id THEN g.latest_name ELSE o.name END,
+ last_contact_at=CASE WHEN NOT g.ambiguous AND o.id=g.first_id THEN g.last_at ELSE o.created_at END
+FROM original o JOIN groups g ON g.psychologist_id=o.psychologist_id AND g.address IS NOT DISTINCT FROM o.address
+WHERE l.psychologist_id=o.psychologist_id AND l.id=o.id;
+
+ALTER TABLE leads ALTER COLUMN last_contact_at SET NOT NULL, ALTER COLUMN last_contact_at SET DEFAULT now();
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='leads'::regclass AND conname='lead_channel') THEN
+   ALTER TABLE leads ADD CONSTRAINT lead_channel CHECK (
+     legacy_review OR ((email IS NOT NULL OR phone IS NOT NULL)
+     AND (email IS NULL OR (email=lower(btrim(email)) AND email<>''))));
+ END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS lead_email ON leads(psychologist_id,email)
+  WHERE merged_into IS NULL AND NOT legacy_review;
+CREATE UNIQUE INDEX IF NOT EXISTS lead_phone ON leads(psychologist_id,phone)
+  WHERE merged_into IS NULL AND NOT legacy_review;
+CREATE INDEX IF NOT EXISTS lead_legacy_review ON leads(psychologist_id,email)
+  WHERE legacy_review;

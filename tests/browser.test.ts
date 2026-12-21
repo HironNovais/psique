@@ -42,6 +42,18 @@ async function capture(page: Page, name: string) {
       [],
       name + ' ' + width + ' controles',
     )
+    if (name === 'contatos-revisao') {
+      assert.ok(
+        await page
+          .locator('dialog[open] form button')
+          .evaluate(
+            (button) =>
+              button.getBoundingClientRect().bottom <=
+              button.closest('dialog')!.getBoundingClientRect().bottom,
+          ),
+        'Ação de revisão visível em ' + width,
+      )
+    }
     await page.screenshot({
       path: 'private/evidence/' + name + '-' + width + '.png',
       fullPage: true,
@@ -101,6 +113,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await root.reload()
   await button(root, 'Suspender').waitFor()
   await capture(root, 'admin')
+  now = new Date('2032-02-29T13:00:00Z')
   const visitor = await open()
   await visitor.getByLabel('Psicólogo', { exact: true }).waitFor()
   await capture(visitor, 'inicio')
@@ -111,9 +124,31 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await visitor.getByText('Informe um e-mail válido.').waitFor()
   await visitor.locator('input[aria-invalid=true]:focus').waitFor()
   assert.equal(await visitor.getByLabel('Seu nome').inputValue(), 'Contato de teste')
-  await visitor.getByLabel('Seu e-mail').fill('a'.repeat(60) + '@example.test')
+  const address = 'a'.repeat(60) + '@example.test'
+  const phone = visitor.getByLabel('Telefone ou WhatsApp')
+  await visitor.getByLabel('Seu e-mail').fill(address)
+  await phone.fill('99999-0001')
+  await button(visitor, 'Enviar contato').click()
+  await visitor.getByText(/Informe um número válido/).waitFor()
+  await visitor.locator('input#phone:focus').waitFor()
+  await visitor.getByLabel('Seu nome').fill('Contato original')
+  await phone.fill('+55 (11) 99999-0001')
   await button(visitor, 'Enviar contato').click()
   await visitor.getByText('Contato enviado').waitFor()
+  now = new Date('2032-03-01T11:00:00Z')
+  for (const [name, number, email] of [
+    ['Contato de teste', '+5511999990001', ''],
+    ['Outra pessoa', '+55 11 98765-4321', ''],
+    ['Envio para revisar', '+5511987654321', address],
+  ]) {
+    await visitor.goto(url)
+    await visitor.getByLabel('Psicólogo', { exact: true }).selectOption({ index: 1 })
+    await visitor.getByLabel('Seu nome').fill(name)
+    await visitor.getByLabel('Seu e-mail').fill(email)
+    await phone.fill(number)
+    await button(visitor, 'Enviar contato').click()
+    await visitor.getByText('Contato enviado').waitFor()
+  }
   assert.deepEqual(await visitor.context().cookies(), [])
   await visitor.getByText('Área profissional').click()
   await enter(visitor, account)
@@ -252,7 +287,30 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await navigate('Contatos')
   await visitor.reload()
   await visitor.getByText('Contato de teste').waitFor()
+  const list = visitor.locator('tbody tr')
+  assert.equal(await list.count(), 2)
+  const updatedContact = list.filter({ hasText: 'Contato de teste' })
+  await updatedContact.getByText(address).waitFor()
+  await updatedContact.getByText('+5511999990001').waitFor()
+  assert.deepEqual(
+    await updatedContact
+      .locator('time')
+      .evaluateAll((times) => times.map((time) => time.getAttribute('datetime'))),
+    ['2032-02-29T13:00:00.000Z', '2032-03-01T11:00:00.000Z'],
+  )
   await capture(visitor, 'contatos')
+  const review = button(visitor, 'Revisar')
+  await review.press('Enter')
+  await visitor.getByRole('dialog').getByText('Outra pessoa').waitFor()
+  await capture(visitor, 'contatos-revisao')
+  await visitor.keyboard.press('Escape')
+  await visitor.getByRole('dialog').waitFor({ state: 'hidden' })
+  assert.ok(await review.evaluate((el) => document.activeElement === el))
+  await review.click()
+  await button(visitor, 'Manter separados').click()
+  await visitor.getByText(/Revisão registrada/).waitFor()
+  assert.equal(await list.count(), 2)
+  assert.equal(await review.count(), 0)
   await menu.click()
   await visitor.getByRole('dialog').waitFor()
   await visitor.screenshot({ path: 'private/evidence/menu-390.png' })

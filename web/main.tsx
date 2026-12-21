@@ -37,8 +37,7 @@ function ContactForm() {
         <CircleCheck />
         <h2>Contato enviado</h2>
         <p>
-          O profissional recebeu seu nome e e-mail. O envio não cria uma conta nem confirma uma
-          consulta.
+          Recebemos seu pedido de contato. O envio não cria uma conta nem confirma uma consulta.
         </p>
       </div>
     )
@@ -60,10 +59,18 @@ function ContactForm() {
         autoComplete: 'name',
         placeholder: 'Como podemos chamar você?',
       })}
+      <p>Informe o e-mail, o telefone ou ambos.</p>
       {form.field('email', 'Seu e-mail', {
+        required: false,
         type: 'email',
         autoComplete: 'email',
         placeholder: 'nome@exemplo.com',
+      })}
+      {form.field('phone', 'Telefone ou WhatsApp', {
+        required: false,
+        type: 'tel',
+        autoComplete: 'tel',
+        placeholder: '+55 (11) 99999-0001',
       })}
       <div className="notice">
         <ShieldCheck />O contato vai apenas para o profissional escolhido. Nenhuma conta será
@@ -101,8 +108,8 @@ function Landing() {
             <HeartHandshake size={32} />
             <h1>Seu primeiro contato com um psicólogo</h1>
             <p>
-              O Psique conecta você ao consultório do seu psicólogo. Deixe seu e-mail para conversar
-              sobre o início do atendimento.
+              O Psique conecta você ao consultório do seu psicólogo. Deixe seus dados de contato
+              para conversar sobre o início do atendimento.
             </p>
           </div>
           <div className="card steps">
@@ -122,7 +129,7 @@ function Landing() {
               </span>
               <div>
                 <h3>Aguarde o retorno</h3>
-                <p>O psicólogo poderá responder por e-mail para combinar o atendimento.</p>
+                <p>O psicólogo poderá usar o canal informado para combinar o atendimento.</p>
               </div>
             </div>
           </div>

@@ -1326,3 +1326,50 @@ nav .button[aria-current] {
     min-height: 44px;
   }
 }
+
+.leadReview {
+  padding: 14px var(--pad);
+  gap: 12px;
+}
+.leadReview > div {
+  min-width: 0;
+}
+.leadReview button {
+  flex: none;
+}
+.leadReview + .leadReview,
+.leadCandidate + .leadCandidate {
+  border-top: 1px solid var(--line);
+}
+.leadSnapshot {
+  padding: 14px;
+  background: #f7f5ff;
+  border-radius: 12px;
+}
+.leadSnapshot h3 {
+  color: var(--dark);
+  margin-bottom: 8px;
+}
+.leadCandidate {
+  padding: 10px 0;
+}
+
+@media (min-width: 840px) {
+  table:has(.contactChannels) th:first-child {
+    width: 22%;
+  }
+  table:has(.contactChannels) th:nth-child(2) {
+    width: 34%;
+  }
+}
+@media (max-width: 389px) {
+  .leadComparison {
+    gap: 10px;
+  }
+  .leadCandidate {
+    padding: 6px 0;
+  }
+  .leadSnapshot {
+    padding: 10px;
+  }
+}

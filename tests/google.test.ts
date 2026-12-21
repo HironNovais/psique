@@ -224,7 +224,6 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
     await db.query('SELECT event_id FROM calendar_events WHERE appointment_id=$1', [id])
   ).rows
   assert.equal((await call(base, a.staff, { ...slot, revision: 1 }, 'PUT')).json().revision, 1)
-  assert.equal((await set(automated)).statusCode, 200)
   assert.equal((await read()).conference, 'ready')
   assert.deepEqual(
     (await db.query('SELECT event_id FROM calendar_events WHERE appointment_id=$1', [id])).rows,
@@ -419,6 +418,8 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   const extra = await call('appointments', a.staff, { ...slot, time: '16:00', patient_id: p.id })
   assert.equal(extra.statusCode, 201)
   const extraPath = 'appointments/' + extra.json().id
+  await run()
+  const adoptedEvent = created.at(-1)!.id
   const manage = (revision: number, url?: string) =>
     call(
       extraPath + '/call',
@@ -427,19 +428,32 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
       'PUT',
     )
   await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
-  assert.equal((await manage(1, manual)).statusCode, 200)
-  now = new Date('2032-03-01T18:50Z')
+  assert.equal((await manage(1, automated)).statusCode, 200)
+  assert.equal((await manage(2, automated)).statusCode, 200)
+  const moved = await call(extraPath, a.staff, { ...slot, time: '16:05', revision: 2 }, 'PUT')
+  assert.equal(moved.statusCode, 200, moved.body)
+  const entryState = (await call('appointments', a.staff))
+    .json()
+    .items.find((i: { id: string }) => i.id === extra.json().id)
+  assert.equal(entryState.conference, 'manual')
+  assert.equal(await run(), false)
+  assert.equal(removed.includes(adoptedEvent), false)
+  now = new Date('2032-03-01T18:55Z')
   const accessExtra = () => call('portal/' + extraPath + '/call', p.token)
-  assert.equal((await accessExtra()).headers.location, manual)
+  assert.equal((await accessExtra()).headers.location, automated)
+  assert.equal((await call(extraPath + '/call', a.staff)).headers.location, automated)
+  assert.equal((await accessExtra()).statusCode, 302)
   const second = 'https://meet.google.com/zzz-yyyy-xxx'
-  assert.equal((await manage(2, second)).statusCode, 200)
+  assert.equal((await manage(3, second)).statusCode, 200)
+  await run()
+  assert.ok(removed.includes(adoptedEvent))
   assert.equal((await accessExtra()).headers.location, second)
-  assert.equal((await manage(3)).statusCode, 200)
+  assert.equal((await manage(4)).statusCode, 200)
   assert.equal((await accessExtra()).statusCode, 404)
-  assert.equal((await manage(4, manual)).statusCode, 200)
+  assert.equal((await manage(5, manual)).statusCode, 200)
   assert.doesNotMatch((await call('appointments', a.staff)).body, /meet\.google\.com/)
   assert.equal(
-    (await call(extraPath, a.staff, { status: 'cancelled', revision: 5 }, 'PATCH')).statusCode,
+    (await call(extraPath, a.staff, { status: 'cancelled', revision: 6 }, 'PATCH')).statusCode,
     200,
   )
   assert.equal((await accessExtra()).statusCode, 404)

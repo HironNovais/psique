@@ -16,8 +16,18 @@ import {
   Plus,
   CalendarDays,
 } from 'lucide-react'
-import { api, Brand, Feedback, Load, message, useData, useForm, initials } from './common.tsx'
-import type { Profile, Contact, Account } from '../contracts.ts'
+import {
+  api,
+  Brand,
+  Feedback,
+  Load,
+  Modal,
+  message,
+  useData,
+  useForm,
+  initials,
+} from './common.tsx'
+import type { Profile, Contact, LeadReview, Account } from '../contracts.ts'
 
 import { Charges, unpaid } from './charges.tsx'
 import { Billing } from './billing.tsx'
@@ -231,29 +241,164 @@ function Records({
   )
 }
 
-function Contacts() {
-  const { data, error } = useData<Contact[]>('leads')
-  if (!data) return <Load error={error} />
+function ContactTime({ value }: { value: string }) {
   return (
-    <Records title="Contatos recebidos" columns={['Nome', 'E-mail', 'Recebido em']}>
-      {data.length > 0 &&
-        data.map((c) => (
-          <tr key={c.id}>
-            <td>
-              <strong>{c.name}</strong>
-            </td>
-            <td>{c.email}</td>
-            <td>
-              <time dateTime={c.created_at}>
-                {new Date(c.created_at).toLocaleString('pt-BR', {
-                  dateStyle: 'short',
-                  timeStyle: 'short',
-                })}
-              </time>
-            </td>
-          </tr>
-        ))}
-    </Records>
+    <time dateTime={value}>
+      {new Date(value).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}
+    </time>
+  )
+}
+
+function Channels({ person }: { person: Pick<Contact, 'email' | 'phone'> }) {
+  return (
+    <>
+      {person.email && (
+        <div>
+          <bdi>{person.email}</bdi>
+        </div>
+      )}
+      {person.phone && (
+        <div>
+          <bdi>{person.phone}</bdi>
+        </div>
+      )}
+    </>
+  )
+}
+
+function ReviewDialog({
+  review,
+  close,
+  saved,
+}: {
+  review: LeadReview
+  close: () => void
+  saved: () => void
+}) {
+  const form = useForm('leads/reviews/' + review.id, saved)
+  return (
+    <Modal
+      title="Revisar contato"
+      subtitle="Compare os dados da época do envio."
+      close={close}
+      pending={form.pending}
+    >
+      <form onSubmit={form.submit} className="leadComparison">
+        <div className="leadSnapshot">
+          <h3>Novo envio</h3>
+          <strong>
+            <bdi>{review.name}</bdi>
+          </strong>
+          <Channels person={review} />
+        </div>
+        <div>
+          <h3>Contatos encontrados</h3>
+          {review.candidates.map((person) => (
+            <div className="leadCandidate" key={person.id}>
+              <strong>
+                <bdi>{person.name}</bdi>
+              </strong>
+              <Channels person={person} />
+            </div>
+          ))}
+        </div>
+        <p>Confirmar arquiva o envio sem alterar os contatos.</p>
+        <Feedback error={form.error} />
+        <button className="primary" disabled={form.pending}>
+          {form.pending ? 'Salvando…' : 'Manter separados'}
+        </button>
+      </form>
+    </Modal>
+  )
+}
+
+function Contacts() {
+  const [revision, refresh] = useState(0)
+  const { data, error } = useData<Contact[]>('leads', revision, true)
+  const reviews = useData<LeadReview[]>('leads/reviews', revision, true)
+  const [active, select] = useState<LeadReview>()
+  const [notice, setNotice] = useState('')
+  if (!data || !reviews.data) return <Load error={error || reviews.error} />
+  return (
+    <>
+      <Feedback error={error || reviews.error} />
+      {notice && (
+        <p role="status" className="notice">
+          <ShieldCheck />
+          {notice}
+        </p>
+      )}
+      {reviews.data.length > 0 && (
+        <section className="card">
+          <div className="sectionTitle">
+            <h2>Revisão de contatos</h2>
+            <p>Os dados recebidos correspondem a mais de um contato ou há dúvidas no histórico.</p>
+          </div>
+          {reviews.data.map((r) => (
+            <div className="row leadReview" key={r.id}>
+              <div id={'review-' + r.id}>
+                <strong>
+                  <bdi>{r.name}</bdi>
+                </strong>
+                <small>
+                  Recebido em <ContactTime value={r.received_at} />
+                </small>
+              </div>
+              <button
+                className="secondary"
+                aria-describedby={'review-' + r.id}
+                onClick={() => {
+                  setNotice('')
+                  select(r)
+                }}
+              >
+                Revisar
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+      <Records
+        title="Contatos recebidos"
+        columns={['Nome', 'E-mail e telefone', 'Primeiro contato', 'Último contato']}
+      >
+        {data.length > 0 &&
+          data.map((c) => (
+            <tr key={c.id}>
+              <td>
+                <strong>
+                  <bdi>{c.name}</bdi>
+                </strong>
+                {c.legacy_review && (
+                  <small>
+                    <span className="badge off">Histórico ambíguo</span>
+                  </small>
+                )}
+              </td>
+              <td className="contactChannels">
+                <Channels person={c} />
+              </td>
+              <td data-label="Primeiro contato">
+                <ContactTime value={c.created_at} />
+              </td>
+              <td data-label="Último contato">
+                <ContactTime value={c.last_contact_at} />
+              </td>
+            </tr>
+          ))}
+      </Records>
+      {active && (
+        <ReviewDialog
+          review={active}
+          close={() => select(undefined)}
+          saved={() => {
+            select(undefined)
+            setNotice('Revisão registrada. Os contatos continuam separados.')
+            refresh((n) => n + 1)
+          }}
+        />
+      )}
+    </>
   )
 }
 

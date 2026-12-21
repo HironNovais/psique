@@ -1,3 +1,4 @@
+import { receiveLead, pendingReviews, keepSeparate } from './leads.ts'
 import { withCreationAccess } from './db.ts'
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify'
 import cookie from '@fastify/cookie'
@@ -143,13 +144,10 @@ export async function createApp(
       ).rows,
   )
   app.post('/api/leads', limits(15), async (req, reply) => {
+    z.strictObject({}).parse(req.query)
     const data = lead.parse(req.body)
     const result = await withCreationAccess(db, data.psychologist_id, today, (tx) =>
-      tx.query('INSERT INTO leads (psychologist_id,name,email) VALUES($1,$2,$3)', [
-        data.psychologist_id,
-        data.name,
-        data.email,
-      ]),
+      receiveLead(tx, data, clock),
     )
     if (!result)
       return reply.code(409).send({
@@ -242,13 +240,33 @@ export async function createApp(
     if (user) return user
   })
 
+  app.get('/api/leads/reviews', async (req, reply) => {
+    const user = await authorize(req, reply, 'psychologist')
+    if (!user) return
+    z.strictObject({}).parse(req.query)
+    return (await db.query(pendingReviews, [user.psychologist_id])).rows
+  })
+
+  app.post('/api/leads/reviews/:id', async (req, reply) => {
+    const user = await authorize(req, reply, 'psychologist')
+    if (!user) return
+    z.strictObject({}).parse(req.query)
+    z.strictObject({}).parse(req.body)
+    const { id } = z.object({ id: z.uuid() }).parse(req.params)
+    const result = await db.query(keepSeparate, [user.psychologist_id, id])
+    if (!result.rowCount)
+      return reply.code(404).send({ message: 'Revisão indisponível. Atualize a lista.' })
+    return { reviewed: true }
+  })
+
   app.get('/api/leads', async (req, reply) => {
     const user = await authorize(req, reply, 'psychologist')
     if (!user) return
     z.strictObject({}).parse(req.query)
     return (
       await db.query(
-        'SELECT id, name, email, created_at FROM leads WHERE psychologist_id=$1 ORDER BY created_at DESC',
+        `SELECT id,name,email,phone,created_at,last_contact_at,legacy_review FROM leads
+         WHERE psychologist_id=$1 AND merged_into IS NULL ORDER BY last_contact_at DESC,id`,
         [user.psychologist_id],
       )
     ).rows

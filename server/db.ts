@@ -43,8 +43,10 @@ export async function withCreationAccess<T>(
   const tx = await db.connect()
   try {
     await tx.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    // Serializa as captações do mesmo consultório antes de procurar canais,
+    // inclusive quando ainda não existe uma linha de contato para bloquear.
     const lock = await tx.query(
-      'SELECT id FROM accounts WHERE psychologist_id=$1 AND active FOR SHARE',
+      'SELECT id FROM accounts WHERE psychologist_id=$1 AND active FOR NO KEY UPDATE',
       [owner],
     )
     if (!lock.rowCount || !(await mayCreate(tx, owner, today()))) {
