@@ -619,8 +619,7 @@ BEGIN
  END IF;
 END $$;
 
--- Até o escopo clínico por profissional estar completo, somente o titular
--- responde pela agenda. O UUID do profissional é o da identidade no vínculo.
+-- Atribuição inicial do legado ao titular. O UUID profissional é o da identidade no vínculo.
 DO $$ DECLARE relation text;
 BEGIN
  FOREACH relation IN ARRAY ARRAY['patients','appointments','availability'] LOOP
@@ -638,23 +637,6 @@ BEGIN
     REFERENCES patients(psychologist_id,id,professional_id);
  END IF;
 END $$;
-CREATE OR REPLACE FUNCTION assign_practice_owner() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE responsible uuid;
-BEGIN
- SELECT account_id INTO STRICT responsible FROM memberships WHERE organization_id=NEW.psychologist_id AND role='owner';
- IF NEW.professional_id IS NOT NULL AND NEW.professional_id<>responsible THEN
-  RAISE EXCEPTION 'Atribuição profissional indisponível' USING ERRCODE='23514';
- END IF;
- NEW.professional_id:=responsible;
- RETURN NEW;
-END $$;
-CREATE OR REPLACE TRIGGER assign_owner BEFORE INSERT OR UPDATE OF psychologist_id,professional_id ON patients
- FOR EACH ROW EXECUTE FUNCTION assign_practice_owner();
-CREATE OR REPLACE TRIGGER assign_owner BEFORE INSERT OR UPDATE OF psychologist_id,professional_id ON appointments
- FOR EACH ROW EXECUTE FUNCTION assign_practice_owner();
-CREATE OR REPLACE TRIGGER assign_owner BEFORE INSERT OR UPDATE OF psychologist_id,professional_id ON availability
- FOR EACH ROW EXECUTE FUNCTION assign_practice_owner();
-
 -- Links perdem validade quando o emissor perde acesso. Reenvio renova
 -- explicitamente a autorização com a sessão do titular atual.
 CREATE OR REPLACE VIEW eligible_team_invites AS
@@ -754,3 +736,87 @@ CREATE OR REPLACE FUNCTION trial_expired(org uuid, instant timestamptz)
 RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT coalesce(trial_status(org,instant)->>'state'='expired',false)
 $$;
+
+-- Agenda por profissional. A instalação anterior tinha exatamente um Google
+-- por organização, pertencente ao titular. Mantém o cifrado e todas as chaves.
+DO $$ DECLARE relation text;
+BEGIN
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='availability'::regclass AND conname='availability_scope') THEN
+  ALTER TABLE availability DROP CONSTRAINT availability_pkey,
+    ADD CONSTRAINT availability_scope PRIMARY KEY(psychologist_id,professional_id),
+    ALTER COLUMN fee_cents DROP NOT NULL;
+  FOREACH relation IN ARRAY ARRAY['google_connections','google_identities','google_oauth','calendar_events'] LOOP
+   EXECUTE format('ALTER TABLE %I ADD COLUMN professional_id uuid',relation);
+   EXECUTE format('UPDATE %I t SET professional_id=m.account_id FROM memberships m
+      WHERE t.psychologist_id=m.organization_id AND m.role=''owner''',relation);
+   EXECUTE format('ALTER TABLE %I ALTER COLUMN professional_id SET NOT NULL,
+      ADD FOREIGN KEY(psychologist_id,professional_id) REFERENCES professional_profiles(organization_id,account_id)',relation);
+   IF relation<>'calendar_events' THEN
+    EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I, ADD PRIMARY KEY(psychologist_id,professional_id)',relation,relation||'_pkey');
+   END IF;
+  END LOOP;
+  ALTER TABLE google_identities ADD UNIQUE(psychologist_id,subject_hash);
+  ALTER TABLE sessions ADD UNIQUE(organization_id,account_id,token_hash);
+  ALTER TABLE google_oauth ADD FOREIGN KEY(psychologist_id,professional_id,session_hash)
+    REFERENCES sessions(organization_id,account_id,token_hash) ON DELETE CASCADE;
+  ALTER TABLE appointments ADD UNIQUE(psychologist_id,professional_id,id);
+  ALTER TABLE calendar_events ADD FOREIGN KEY(psychologist_id,professional_id,appointment_id)
+    REFERENCES appointments(psychologist_id,professional_id,id);
+ END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS professional_schedule ON appointments(psychologist_id,professional_id,starts_at);
+
+-- Sem transferência implícita de paciente ou de histórico. Uma atribuição
+-- inicial sem ID explícito conserva a semântica das instalações anteriores.
+CREATE OR REPLACE FUNCTION assign_practitioner() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='UPDATE' AND OLD.psychologist_id IS DISTINCT FROM NEW.psychologist_id THEN
+   RAISE EXCEPTION 'Vínculo inválido para o consultório' USING ERRCODE='23503';
+ END IF;
+ IF TG_OP='UPDATE' AND OLD.professional_id IS DISTINCT FROM NEW.professional_id THEN
+   RAISE EXCEPTION 'Atribuição permanente' USING ERRCODE='23514';
+ END IF;
+ IF NEW.professional_id IS NULL THEN
+   SELECT account_id INTO STRICT NEW.professional_id FROM memberships WHERE organization_id=NEW.psychologist_id AND role='owner';
+ END IF;
+ PERFORM FROM memberships m JOIN accounts a ON a.id=m.account_id
+ WHERE m.organization_id=NEW.psychologist_id AND m.account_id=NEW.professional_id
+ AND m.role IN ('owner','professional') AND m.active AND a.active FOR SHARE OF m,a;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Profissional indisponível' USING ERRCODE='23514'; END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER assign_owner BEFORE INSERT OR UPDATE OF psychologist_id,professional_id ON patients
+ FOR EACH ROW EXECUTE FUNCTION assign_practitioner();
+CREATE OR REPLACE TRIGGER assign_owner BEFORE INSERT OR UPDATE OF psychologist_id,professional_id ON availability
+ FOR EACH ROW EXECUTE FUNCTION assign_practitioner();
+CREATE OR REPLACE TRIGGER assign_owner BEFORE INSERT OR UPDATE OF psychologist_id,professional_id ON appointments
+ FOR EACH ROW EXECUTE FUNCTION assign_practitioner();
+DO $$ DECLARE relation text;
+BEGIN
+ FOREACH relation IN ARRAY ARRAY['google_connections','google_identities','google_oauth','calendar_events'] LOOP
+  EXECUTE format('CREATE OR REPLACE TRIGGER assign_practitioner BEFORE INSERT OR UPDATE OF psychologist_id,professional_id ON %I
+   FOR EACH ROW EXECUTE FUNCTION assign_practitioner()',relation);
+ END LOOP;
+END $$;
+
+-- A saída da equipe nunca transfere a autorização. Preservar o identificador
+-- estável e o histórico para uma reconexão explícita da mesma pessoa.
+CREATE OR REPLACE FUNCTION detach_professional() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE actor uuid;
+BEGIN
+ IF TG_TABLE_NAME='memberships' THEN actor:=OLD.account_id; ELSE actor:=OLD.id; END IF;
+ DELETE FROM google_oauth WHERE professional_id=actor;
+ DELETE FROM google_connections WHERE professional_id=actor;
+ -- Preservar o histórico e exigir nova autorização pessoal para limpar eventos.
+ UPDATE calendar_events SET state='remove',meet_url=NULL,next_try=now(),attempts=0
+ WHERE professional_id=actor AND state NOT IN ('remove','remove_failed')
+ AND EXISTS(SELECT FROM appointments ap WHERE ap.psychologist_id=calendar_events.psychologist_id
+   AND ap.id=calendar_events.appointment_id AND ap.status='scheduled'
+   AND (ap.manual_meet_url IS NULL OR ap.manual_meet_url IS DISTINCT FROM calendar_events.meet_url));
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER detach_member AFTER UPDATE OF active,role ON memberships
+ FOR EACH ROW WHEN (OLD.role='professional' AND OLD.active AND (NOT NEW.active OR NEW.role<>OLD.role))
+ EXECUTE FUNCTION detach_professional();
+CREATE OR REPLACE TRIGGER detach_account AFTER UPDATE OF active ON accounts
+ FOR EACH ROW WHEN (OLD.active AND NOT NEW.active) EXECUTE FUNCTION detach_professional();

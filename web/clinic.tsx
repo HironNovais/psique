@@ -134,10 +134,14 @@ export function Overview({
 export function PatientDialog({
   person,
   defaultFee,
+  limited,
+  responsible,
   saved,
   close,
 }: {
   person?: Patient
+  limited?: boolean
+  responsible?: string
   defaultFee?: number
   saved: (person: Patient) => void
   close: () => void
@@ -150,20 +154,22 @@ export function PatientDialog({
   return (
     <Modal
       title={person ? 'Editar paciente' : 'Novo paciente'}
-      subtitle="Cadastro interno do consultório"
+      subtitle={responsible ? 'Profissional · ' + responsible : 'Cadastro interno do consultório'}
       close={close}
       pending={pending}
     >
       <form noValidate autoComplete="off" onSubmit={submit}>
         {field('name', 'Nome completo', { defaultValue: person?.name })}
-        {field('email', 'E-mail', { type: 'email', defaultValue: person?.email })}
+        {(!person || !limited) &&
+          field('email', 'E-mail', { type: 'email', defaultValue: person?.email })}
         <div className="pair">
-          {field('fee', 'Valor da sessão (R$)', {
-            inputMode: 'decimal',
-            placeholder: 'Opcional',
-            required: false,
-            defaultValue: inputFee(person ? person.fee_cents : defaultFee),
-          })}
+          {!limited &&
+            field('fee', 'Valor da sessão (R$)', {
+              inputMode: 'decimal',
+              placeholder: 'Opcional',
+              required: false,
+              defaultValue: inputFee(person ? person.fee_cents : defaultFee),
+            })}
           {field('frequency', 'Frequência', {
             defaultValue: person?.frequency,
             choices: (
@@ -177,9 +183,11 @@ export function PatientDialog({
         </div>
         <div className="notice">
           <ShieldCheck />
-          {person
-            ? 'Alterar o e-mail encerra o acesso ao portal e exige um novo convite.'
-            : 'Depois de cadastrar, envie o convite pela lista de pacientes.'}
+          {limited
+            ? 'O titular gerencia o e-mail e o acesso ao portal.'
+            : person
+              ? 'Alterar o e-mail encerra o acesso ao portal e exige um novo convite.'
+              : 'Depois de cadastrar, envie o convite pela lista de pacientes.'}
         </div>
         <Feedback error={error} />
         <div className="actions">
@@ -244,6 +252,9 @@ function DeletePatient({
 }
 
 export function Patients({
+  limited,
+  coordinator,
+  readOnly,
   items,
   query,
   create,
@@ -251,6 +262,9 @@ export function Patients({
   remove,
   invited,
 }: {
+  limited?: boolean
+  coordinator?: boolean
+  readOnly?: boolean
   invited: (person: Patient) => void
   items: Patient[]
   query: string
@@ -276,6 +290,8 @@ export function Patients({
     }
   }
   const inviteButton = (person: Patient) =>
+    !limited &&
+    !readOnly &&
     person.access !== 'active' && (
       <button className="invite" disabled={!!sending} onClick={() => send(person)}>
         {sending === person.id
@@ -298,41 +314,61 @@ export function Patients({
       <div className="row patientHeading">
         <div>
           <h2>Pacientes</h2>
-          <p>Convites ficam na caixa local privada. Nenhum e-mail real é enviado.</p>
+          <p>
+            {readOnly
+              ? 'Histórico preservado.'
+              : coordinator
+                ? 'Dados de contato para agendamento.'
+                : limited
+                  ? 'Pacientes sob sua responsabilidade.'
+                  : 'Convites ficam na caixa local privada. Nenhum e-mail real é enviado.'}
+          </p>
         </div>
-        <div
-          className="agendaTabs patientFilters"
-          role="group"
-          aria-label="Filtrar acesso ao portal"
-        >
-          {['Todos', 'Ativo', 'Aguardando ativação'].map((label) => (
-            <button key={label} aria-pressed={label === access} onClick={() => setAccess(label)}>
-              {label}
-            </button>
-          ))}
-        </div>
-        <button className="primary" disabled={!create} onClick={create}>
-          <UserPlus />
-          Cadastrar paciente
-        </button>
+        {!limited && (
+          <div
+            className="agendaTabs patientFilters"
+            role="group"
+            aria-label="Filtrar acesso ao portal"
+          >
+            {['Todos', 'Ativo', 'Aguardando ativação'].map((label) => (
+              <button key={label} aria-pressed={label === access} onClick={() => setAccess(label)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {!readOnly && !coordinator && (
+          <button className="primary" disabled={!create} onClick={create}>
+            <UserPlus />
+            Cadastrar paciente
+          </button>
+        )}
       </div>
       <Feedback error={failure} />
-      <section className="card patientTable" aria-label="Lista de pacientes" tabIndex={0}>
+      <section
+        className={
+          'card patientTable' + (coordinator ? ' contactOnly' : limited ? ' limitedPatients' : '')
+        }
+        aria-label="Lista de pacientes"
+        tabIndex={0}
+      >
         {!rows.length ? (
           <p className="empty">
-            {items.length
-              ? 'Nenhum paciente encontrado.'
-              : 'Nenhum paciente cadastrado. Use Novo paciente para começar.'}
+            {items.length ? 'Nenhum paciente encontrado.' : 'Nenhum paciente cadastrado.'}
           </p>
         ) : (
           <table aria-label="Pacientes cadastrados">
             <thead>
               <tr>
                 <th>Paciente</th>
-                <th>Frequência</th>
-                <th>Valor da sessão</th>
-                <th>Portal</th>
-                <th>Ações</th>
+                {!coordinator && <th>Frequência</th>}
+                {!limited && (
+                  <>
+                    <th>Valor da sessão</th>
+                    <th>Portal</th>
+                  </>
+                )}
+                {!coordinator && !readOnly && <th>Ações</th>}
               </tr>
             </thead>
             <tbody>
@@ -348,48 +384,56 @@ export function Patients({
                       </div>
                     </div>
                   </td>
-                  <td data-label="Frequência">{person.frequency}</td>
-                  <td data-label="Valor da sessão">
-                    {person.fee_cents === null ? (
-                      'Não informado'
-                    ) : (
-                      <strong>{money(person.fee_cents)}</strong>
-                    )}
-                  </td>
-                  <td data-label="Portal">
-                    <span className={person.access === 'active' ? 'badge' : 'badge off'}>
-                      {
-                        {
-                          active: 'Ativado',
-                          invited: 'Convite gerado',
-                          inactive: 'Sem acesso',
-                          expired: 'Convite expirado',
-                          revoked: 'Convite revogado',
-                        }[person.access]
-                      }
-                    </span>
-                    {inviteButton(person)}
-                  </td>
-                  <td>
-                    <div className="actions">
-                      <button
-                        className="secondary"
-                        title="Editar"
-                        aria-label={'Editar ' + person.name}
-                        onClick={() => edit(person)}
-                      >
-                        <Pencil />
-                      </button>
-                      <button
-                        className="error"
-                        title="Excluir"
-                        aria-label={'Excluir ' + person.name}
-                        onClick={() => setDeleting(person)}
-                      >
-                        <Trash2 />
-                      </button>
-                    </div>
-                  </td>
+                  {!coordinator && <td data-label="Frequência">{person.frequency}</td>}
+                  {!limited && (
+                    <>
+                      <td data-label="Valor da sessão">
+                        {person.fee_cents === null ? (
+                          'Não informado'
+                        ) : (
+                          <strong>{money(person.fee_cents)}</strong>
+                        )}
+                      </td>
+                      <td data-label="Portal">
+                        <span className={person.access === 'active' ? 'badge' : 'badge off'}>
+                          {
+                            {
+                              active: 'Ativado',
+                              invited: 'Convite gerado',
+                              inactive: 'Sem acesso',
+                              expired: 'Convite expirado',
+                              revoked: 'Convite revogado',
+                            }[person.access]
+                          }
+                        </span>
+                        {inviteButton(person)}
+                      </td>
+                    </>
+                  )}
+                  {!coordinator && !readOnly && (
+                    <td>
+                      <div className="actions">
+                        <button
+                          className="secondary"
+                          title="Editar"
+                          aria-label={'Editar ' + person.name}
+                          onClick={() => edit(person)}
+                        >
+                          <Pencil />
+                        </button>
+                        {!limited && (
+                          <button
+                            className="error"
+                            title="Excluir"
+                            aria-label={'Excluir ' + person.name}
+                            onClick={() => setDeleting(person)}
+                          >
+                            <Trash2 />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -404,9 +448,11 @@ export function Patients({
 }
 
 export function Settings({
+  limited,
   data,
   saved,
 }: {
+  limited?: boolean
   data: Availability | null
   saved: (value: Availability) => void
 }) {
@@ -454,15 +500,18 @@ export function Settings({
             inputMode: 'numeric',
             defaultValue: data?.duration,
           })}
-          {field('fee', 'Valor padrão (R$)', {
-            inputMode: 'decimal',
-            defaultValue: inputFee(data?.fee_cents),
-          })}
+          {!limited &&
+            field('fee', 'Valor padrão (R$)', {
+              inputMode: 'decimal',
+              defaultValue: inputFee(data?.fee_cents),
+            })}
         </div>
-        <p>
-          O valor padrão preenche novos cadastros de pacientes. Alterá-lo preserva os valores já
-          registrados.
-        </p>
+        {!limited && (
+          <p>
+            O valor padrão preenche novos cadastros de pacientes. Alterá-lo preserva os valores já
+            registrados.
+          </p>
+        )}
         <Feedback error={error} />
         <div className="actions">
           <button className="primary" disabled={pending}>

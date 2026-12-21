@@ -22,15 +22,20 @@ function category(item: Appointment, today: string): Filter {
   return item.date === today ? 'Hoje' : 'Próximas'
 }
 
+import { scopeSuffix } from './common.tsx'
+type Permissions = { coordinator?: boolean; personal?: boolean; readOnly?: boolean }
 export function SessionCard({
   item,
   open,
   compact = false,
+  coordinator,
+  personal = true,
+  readOnly,
 }: {
   item: Appointment
   open: Open
   compact?: boolean
-}) {
+} & Permissions) {
   const scheduled = item.status === 'scheduled'
   return (
     <article className={compact ? 'session compact' : 'session card'}>
@@ -49,7 +54,7 @@ export function SessionCard({
           <p>
             {item.mode} · {item.duration} min
           </p>
-          {scheduled && item.mode === 'Online' && !item.ended && (
+          {scheduled && personal && item.mode === 'Online' && !item.ended && (
             <p>{meetingLabels[item.conference]}</p>
           )}
           {item.request_status === 'pending' && item.requested_date && (
@@ -63,17 +68,17 @@ export function SessionCard({
           )}
         </div>
       </div>
-      {scheduled && (
+      {scheduled && !readOnly && (
         <div className="sessionActions">
-          {item.mode === 'Online' && !item.ended && (
+          {personal && item.mode === 'Online' && !item.ended && (
             <button className="secondary" onClick={() => open({ type: 'call', item })}>
               Google Meet
             </button>
           )}
-          {item.call_access === 'open' && (
+          {personal && item.call_access === 'open' && (
             <a
               className="button primary"
-              href={'/api/appointments/' + item.id + '/call'}
+              href={'/api/appointments/' + item.id + '/call' + scopeSuffix}
               target="_blank"
               rel="noreferrer"
             >
@@ -93,7 +98,7 @@ export function SessionCard({
           <button className="secondary" onClick={() => open({ type: 'move', item })}>
             Reagendar
           </button>
-          {item.ended && (
+          {!coordinator && item.ended && (
             <button className="primary" onClick={() => open({ type: 'completed', item })}>
               Marcar como realizada
             </button>
@@ -106,6 +111,9 @@ export function SessionCard({
 
 export function Agenda({
   restricted,
+  coordinator,
+  personal,
+  readOnly,
   calendar,
   open,
   filter,
@@ -118,8 +126,10 @@ export function Agenda({
   restricted: boolean
   setFilter: (value: Filter) => void
   query: string
-}) {
-  const tabs: Filter[] = ['Hoje', 'Próximas', 'Realizadas', 'Canceladas']
+} & Permissions) {
+  const tabs: Filter[] = coordinator
+    ? ['Hoje', 'Próximas']
+    : ['Hoje', 'Próximas', 'Realizadas', 'Canceladas']
   if (
     filter === 'Anteriores' ||
     calendar.items.some((item) => category(item, calendar.today) === 'Anteriores')
@@ -150,10 +160,12 @@ export function Agenda({
               </button>
             ))}
           </div>
-          <button className="primary" disabled={restricted} onClick={() => open({ type: 'new' })}>
-            <Plus />
-            Novo Agendamento
-          </button>
+          {!readOnly && (
+            <button className="primary" disabled={restricted} onClick={() => open({ type: 'new' })}>
+              <Plus />
+              Novo Agendamento
+            </button>
+          )}
         </div>
       </div>
       <section aria-label={'Consultas · ' + filter} className="appointmentList">
@@ -162,7 +174,16 @@ export function Agenda({
             {query ? 'Nenhuma consulta encontrada.' : 'Nenhuma sessão nesta categoria.'}
           </p>
         ) : (
-          items.map((item) => <SessionCard key={item.id} item={item} open={open} />)
+          items.map((item) => (
+            <SessionCard
+              key={item.id}
+              item={item}
+              open={open}
+              coordinator={coordinator}
+              personal={personal}
+              readOnly={readOnly}
+            />
+          ))
         )}
       </section>
     </>
@@ -170,6 +191,8 @@ export function Agenda({
 }
 
 type DialogProps = {
+  coordinator?: boolean
+  responsible?: string
   action: Exclude<ScheduleAction, { type: 'call' }>
   calendar: CalendarData
   summary: Summary
@@ -177,7 +200,15 @@ type DialogProps = {
   saved: (message: string, target: Filter) => void
 }
 
-export function BookingDialog({ action, calendar, summary, close, saved }: DialogProps) {
+export function BookingDialog({
+  coordinator,
+  responsible,
+  action,
+  calendar,
+  summary,
+  close,
+  saved,
+}: DialogProps) {
   const item = action.type === 'new' ? undefined : action.item
   const editing = action.type === 'move'
   const settingTime = editing || action.type === 'new'
@@ -223,7 +254,10 @@ export function BookingDialog({ action, calendar, summary, close, saved }: Dialo
       } else if (declining && item)
         saved('Pedido recusado. Horário original mantido.', category(item, calendar.today))
       else if (cancelling)
-        saved('Consulta cancelada. O registro permanece no histórico.', 'Canceladas')
+        saved(
+          'Consulta cancelada. O registro permanece no histórico.',
+          coordinator ? 'Hoje' : 'Canceladas',
+        )
       else saved('Consulta marcada como realizada.', 'Realizadas')
     },
     method,
@@ -280,11 +314,17 @@ export function BookingDialog({ action, calendar, summary, close, saved }: Dialo
         </form>
       ) : !schedule ? (
         <div className="bookingHelp">
-          <p>Configure os dias e horários de atendimento antes de agendar.</p>
-          <a className="button primary" href="/painel/disponibilidade">
-            <CalendarClock />
-            Configurar disponibilidade
-          </a>
+          {coordinator ? (
+            <p>Peça ao profissional que configure os horários antes de agendar.</p>
+          ) : (
+            <>
+              <p>Configure os dias e horários de atendimento antes de agendar.</p>
+              <a className="button primary" href={'/painel/disponibilidade' + scopeSuffix}>
+                <CalendarClock />
+                Configurar disponibilidade
+              </a>
+            </>
+          )}
         </div>
       ) : !item && !patients.data ? (
         <div className="bookingHelp">
@@ -292,13 +332,24 @@ export function BookingDialog({ action, calendar, summary, close, saved }: Dialo
         </div>
       ) : !item && !patients.data?.length ? (
         <div className="bookingHelp">
-          <p>Cadastre um paciente antes de marcar uma consulta.</p>
-          <a className="button primary" href="/painel/pacientes">
-            Ir para Pacientes
-          </a>
+          {coordinator ? (
+            <p>Peça ao profissional que cadastre um paciente antes de agendar.</p>
+          ) : (
+            <>
+              <p>Cadastre um paciente antes de marcar uma consulta.</p>
+              <a className="button primary" href={'/painel/pacientes' + scopeSuffix}>
+                Ir para Pacientes
+              </a>
+            </>
+          )}
         </div>
       ) : (
         <form onSubmit={submit} noValidate>
+          {responsible && (
+            <p>
+              Profissional · <strong>{responsible}</strong>
+            </p>
+          )}
           {item ? (
             <div>
               <small>Paciente</small>

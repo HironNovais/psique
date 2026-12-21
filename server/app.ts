@@ -1,3 +1,4 @@
+import { careAccess } from './care.ts'
 import { type SignupSettings, signupRoutes, signupReviewRoutes } from './signup.ts'
 import { teamRoutes } from './team.ts'
 import { allowed, type Permission, registerPractice, directoryFields } from './organizations.ts'
@@ -224,29 +225,10 @@ export async function createApp(
       : localSecret,
   )
   await billingRoutes(app, db, platform, authorize, clock, zone)
-  await googleRoutes(
-    app,
-    db,
-    async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
-    google,
-    clock,
-  )
-  await portalRoutes(
-    app,
-    db,
-    mail,
-    clock,
-    zone,
-    async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
-  )
-  await clinicRoutes(
-    app,
-    db,
-    async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
-    clock,
-    zone,
-    simulation,
-  )
+  const care = careAccess(app, db, (req, reply) => authorize(req, reply, 'profile'), clock, zone)
+  await googleRoutes(app, db, care, google, clock)
+  await portalRoutes(app, db, mail, clock, zone, care)
+  await clinicRoutes(app, db, care, clock, zone, simulation)
   app.get('/api/me', async (req, reply) => {
     const user = await authorize(req, reply, 'profile')
     if (!user) return

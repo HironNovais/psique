@@ -115,7 +115,7 @@ function minutes(time: string) {
   const [h, m] = time.split(':').map(Number)
   return h * 60 + m
 }
-export const availability = z
+export const workingHours = z
   .strictObject({
     days: z
       .array(z.number().int().min(1).max(7))
@@ -128,12 +128,12 @@ export const availability = z
       .string()
       .regex(/^[1-9]\d{0,3}$/, 'Informe os minutos da sessão.')
       .transform(Number),
-    fee,
   })
   .refine((data) => minutes(data.ends_at) - minutes(data.starts_at) >= data.duration, {
     path: ['ends_at'],
     message: 'O intervalo precisa comportar uma sessão.',
   })
+export const availability = workingHours.safeExtend({ fee })
 export type Availability = Omit<z.output<typeof availability>, 'fee'> & { fee_cents: number }
 export type Summary = {
   patients: number
@@ -199,6 +199,7 @@ export type PortalData = {
   name: string
   email: string
   professional: string
+  professional_active: boolean
   crp: string | null
   frequency: string
   zone: string

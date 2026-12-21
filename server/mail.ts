@@ -147,7 +147,8 @@ export function createMail(
         `INSERT INTO mail_outbox(kind,psychologist_id,patient_id,appointment_id,session_start)
    SELECT 'session_reminder',ap.psychologist_id,ap.patient_id,ap.id,ap.starts_at
    FROM appointments ap JOIN clinics a USING(psychologist_id)
-   WHERE ap.status='scheduled' AND a.active
+   JOIN account_access pro ON pro.organization_id=ap.psychologist_id AND pro.id=ap.professional_id
+   WHERE ap.status='scheduled' AND a.active AND pro.membership_role IN ('owner','professional')
    AND ap.starts_at>$1 AND ap.starts_at<=$2
    ON CONFLICT DO NOTHING`,
         [new Date(now + lead - grace), new Date(now + lead)],
@@ -205,14 +206,14 @@ export function createMail(
       return
     }
     const keys = [j.psychologist_id, j.patient_id]
-    const recipient = ` FROM patients p JOIN clinics a USING(psychologist_id)
+    const recipient = ` FROM patients p JOIN clinics a USING(psychologist_id) JOIN professional_profiles pr ON pr.organization_id=p.psychologist_id AND pr.account_id=p.professional_id
     WHERE p.psychologist_id=$1 AND p.id=$2 AND a.active`
     if (j.kind === 'patient_invite' || j.kind === 'patient_reset') {
       const invite = j.kind === 'patient_invite'
       const {
         rows: [p],
       } = await tx.query(
-        `SELECT p.email,a.name AS professional,p.link_expires_at AS expires_at ` +
+        `SELECT p.email,pr.display_name AS professional,p.link_expires_at AS expires_at ` +
           recipient +
           `
      AND p.link_hash=$3 AND p.link_expires_at>clock_timestamp() AND p.link_clinic_version=a.portal_version
@@ -246,8 +247,10 @@ export function createMail(
       if (!c) return
     } else {
       const { rowCount } = await tx.query(
-        `SELECT id FROM appointments WHERE psychologist_id=$1 AND patient_id=$2
-    AND id=$3 AND starts_at=$4 AND status='scheduled' FOR SHARE`,
+        `SELECT FROM appointments ap JOIN memberships m ON m.organization_id=ap.psychologist_id AND m.account_id=ap.professional_id
+    JOIN accounts u ON u.id=m.account_id WHERE ap.psychologist_id=$1 AND ap.patient_id=$2
+    AND ap.id=$3 AND ap.starts_at=$4 AND ap.status='scheduled' AND m.role IN ('owner','professional')
+    AND m.active AND u.active FOR SHARE OF ap,m,u`,
         [...keys, j.appointment_id, j.session_start],
       )
       if (!rowCount) return
@@ -255,7 +258,7 @@ export function createMail(
     const {
       rows: [p],
     } = await tx.query(
-      'SELECT p.email,a.name AS professional ' + recipient + ' FOR SHARE OF p,a',
+      'SELECT p.email,pr.display_name AS professional ' + recipient + ' FOR SHARE OF p,a',
       keys,
     )
     if (!p) return

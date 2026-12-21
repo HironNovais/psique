@@ -109,7 +109,8 @@ function Overview({
 }) {
   const due = data.charges.filter(unpaid)
   const upcoming = data.items.find((s) => s.status === 'scheduled' && !s.ended)
-  const canRequest = next && !next.started && next.request_status !== 'pending'
+  const canRequest =
+    data.professional_active && next && !next.started && next.request_status !== 'pending'
   const activity = [
     ...data.items.filter((s) => s.status === 'scheduled' && !s.ended),
     ...data.items.filter((s) => s.status !== 'scheduled' || s.ended).reverse(),
@@ -290,7 +291,7 @@ function Sessions({ data, open }: { data: PortalData; open: Open }) {
             {s.status === 'scheduled' && (!s.ended || s.call_access === 'open') && (
               <div className="sessionActions">
                 <Call item={s} />
-                {!s.started && s.request_status !== 'pending' && (
+                {data.professional_active && !s.started && s.request_status !== 'pending' && (
                   <button className="secondary" onClick={() => open(s)}>
                     Reagendar
                   </button>
@@ -494,6 +495,12 @@ export function Portal() {
         </header>
         <main>
           <Feedback error={error} />
+          {!data.professional_active && (
+            <p role="status" className="notice">
+              Profissional indisponível. Entre em contato com o consultório para confirmar os
+              próximos atendimentos.
+            </p>
+          )}
           {notice && (
             <p className="notice" role="status">
               {notice}
@@ -524,7 +531,7 @@ export function Portal() {
               open={open}
             />
           )}
-          {request && (
+          {data.professional_active && request && (
             <RequestDialog
               item={request}
               data={data}

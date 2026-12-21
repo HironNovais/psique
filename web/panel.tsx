@@ -24,6 +24,9 @@ import {
   Modal,
   message,
   useData,
+  scopedPage,
+  scopeSuffix,
+  selected,
   useForm,
   initials,
 } from './common.tsx'
@@ -49,6 +52,24 @@ const navigation = [
   { title: 'Equipe', path: '/painel/equipe', icon: Users },
   { title: 'Integrações', path: '/painel/integracoes', icon: Plug },
 ]
+type Directory = {
+  choices: { id: string; name: string; active: boolean; self: boolean }[]
+  restricted: boolean
+}
+function accessible(profile: Profile, title: string) {
+  return (
+    profile.role !== 'staff' ||
+    ['Pacientes', 'Agenda Clínica', 'Contatos'].includes(title) ||
+    (profile.membership_role === 'professional' &&
+      ['Disponibilidade', 'Integrações'].includes(title))
+  )
+}
+function scopedPath(profile: Profile, path: string) {
+  if (!['/painel/pacientes', '/painel/agenda', '/painel/disponibilidade'].includes(path))
+    return path
+  if (profile.membership_role === 'professional') return path + '?professional_id=self'
+  return path + scopeSuffix
+}
 const billingPage = location.pathname === '/painel/assinatura'
 const section = navigation.find((n) => n.path === location.pathname) ?? navigation[0]
 
@@ -116,15 +137,21 @@ function Sidebar({
         ) : (
           <>
             {navigation
-              .filter((item) => profile.role !== 'staff' || item.title === 'Contatos')
+              .filter((item) => accessible(profile, item.title))
               .map(({ title, path, icon: Icon }) => (
                 <a
                   key={path}
                   className="button"
                   aria-current={
-                    profile.role === 'staff' || path === section.path ? 'page' : undefined
+                    (
+                      accessible(profile, section.title)
+                        ? path === section.path
+                        : title === 'Contatos'
+                    )
+                      ? 'page'
+                      : undefined
                   }
-                  href={path}
+                  href={scopedPath(profile, path)}
                 >
                   <Icon />
                   {title === 'Agenda Clínica' ? 'Agenda' : title}
@@ -506,7 +533,24 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
 
 export function Panel() {
   const { data: profile, error, setData: updateProfile } = useData<Profile>('me')
-  const professional = profile?.role === 'psychologist'
+  const staff = profile?.role === 'staff'
+  const coordinator = staff && profile.membership_role !== 'professional'
+  const clinical =
+    !!profile && profile.role !== 'admin' && scopedPage && accessible(profile, section.title)
+  useEffect(() => {
+    if (clinical && staff && !coordinator && !selected)
+      location.replace(section.path + '?professional_id=self')
+  }, [clinical, staff, coordinator])
+  const directory = useData<Directory>(clinical ? 'care' : null, 0, true)
+  const selectedProfessional = directory.data?.choices.find((p) =>
+    selected && selected !== 'self' ? p.id === selected : p.self && !coordinator,
+  )
+  const readOnly = clinical && !selectedProfessional?.active
+  const restricted = profile?.billing_blocked || !!directory.data?.restricted
+  const staffPage = staff && accessible(profile, section.title) && section.title !== 'Contatos'
+  const professional = clinical
+    ? !!selectedProfessional && (!staff || !!selected)
+    : profile?.role === 'psychologist'
   const summary = useData<Summary>(professional ? 'summary' : null)
   const [query, setQuery] = useState('')
   const onAgenda = section.path === '/painel/agenda'
@@ -570,41 +614,44 @@ export function Panel() {
       </main>
     )
   const admin = profile.role === 'admin'
-  const staff = profile.role === 'staff'
   const finance = !staff && billingPage
-  const title = staff
-    ? 'Contatos'
-    : finance
-      ? admin
-        ? 'Assinaturas e faturas'
-        : 'Minha Assinatura'
-      : admin
-        ? 'Consultórios'
-        : section.title
-  const subtitle = staff
-    ? profile.organization_name +
-      ' · ' +
-      (profile.membership_role === 'professional' ? 'Somente leitura' : 'Recebimento e revisão')
-    : {
-        'Visão Geral':
-          new Date(
-            (schedule.data?.today ?? new Date().toISOString().slice(0, 10)) + 'T12:00Z',
-          ).toLocaleDateString('pt-BR', {
-            weekday: 'long',
-            day: 'numeric',
-            month: 'long',
-            timeZone: 'UTC',
-          }) + ' · Cadastro de pacientes controlado internamente',
-        'Agenda Clínica': 'Sessões de hoje, próximas consultas e histórico realizado',
-        Pacientes: 'Cadastro interno do consultório',
-        Cobranças: 'Controle de recebimentos, pendências e cobranças',
-        Contatos: 'Solicitações enviadas pelo formulário público.',
-        'Minha Assinatura': 'Acompanhe seu plano e suas faturas do Psique.',
-        'Assinaturas e faturas': 'Receita recorrente e pagamentos dos profissionais.',
-        Equipe: 'Gerencie as funções e os acessos da sua equipe.',
-        Integrações: 'Gerencie as conexões do consultório.',
-        Disponibilidade: 'Horários e valores padrão para o atendimento.',
-      }[title]
+  const title =
+    staff && !staffPage
+      ? 'Contatos'
+      : finance
+        ? admin
+          ? 'Assinaturas e faturas'
+          : 'Minha Assinatura'
+        : admin
+          ? 'Consultórios'
+          : section.title
+  const subtitle =
+    staff && staffPage
+      ? profile.organization_name + ' · ' + teamLabels[profile.membership_role!]
+      : staff
+        ? profile.organization_name +
+          ' · ' +
+          (profile.membership_role === 'professional' ? 'Somente leitura' : 'Recebimento e revisão')
+        : {
+            'Visão Geral':
+              new Date(
+                (schedule.data?.today ?? new Date().toISOString().slice(0, 10)) + 'T12:00Z',
+              ).toLocaleDateString('pt-BR', {
+                weekday: 'long',
+                day: 'numeric',
+                month: 'long',
+                timeZone: 'UTC',
+              }) + ' · Cadastro de pacientes controlado internamente',
+            'Agenda Clínica': 'Sessões de hoje, próximas consultas e histórico realizado',
+            Pacientes: 'Cadastro interno do consultório',
+            Cobranças: 'Controle de recebimentos, pendências e cobranças',
+            Contatos: 'Solicitações enviadas pelo formulário público.',
+            'Minha Assinatura': 'Acompanhe seu plano e suas faturas do Psique.',
+            'Assinaturas e faturas': 'Receita recorrente e pagamentos dos profissionais.',
+            Equipe: 'Gerencie as funções e os acessos da sua equipe.',
+            Integrações: 'Gerencie as conexões do consultório.',
+            Disponibilidade: 'Horários e valores padrão para o atendimento.',
+          }[title]
   function changed(person: Patient, action: 'create' | 'update' | 'delete') {
     const delta = action === 'create' ? 1 : action === 'delete' ? -1 : 0
     listing.setData(
@@ -615,7 +662,7 @@ export function Panel() {
           ...items.filter((item) => item.id !== person.id),
         ].sort((a, b) => a.name.localeCompare(b.name)),
     )
-    summary.setData((old) => old && { ...old, patients: old.patients + delta })
+    if (!staff) summary.setData((old) => old && { ...old, patients: old.patients + delta })
     if (action === 'update') refresh((n) => n + 1)
     setQuery('')
     setNotice(
@@ -672,7 +719,11 @@ export function Panel() {
                 </p>
               </div>
             </div>
-            {staff || title === 'Equipe' || (admin && finance) ? null : admin ? (
+            {(staff && !staffPage) ||
+            readOnly ||
+            (staff && title === 'Integrações') ||
+            title === 'Equipe' ||
+            (admin && finance) ? null : admin ? (
               <button ref={add} className="primary" onClick={() => setCreating(true)}>
                 <UserPlus />
                 Novo psicólogo
@@ -694,20 +745,20 @@ export function Panel() {
                     />
                   </div>
                 )}
-                <button
-                  ref={add}
-                  className="secondary"
-                  disabled={
-                    profile.billing_blocked || !summary.data || (showPatients && !listing.data)
-                  }
-                  onClick={() => setCreating(true)}
-                >
-                  <UserPlus />
-                  Novo paciente
-                </button>
+                {!coordinator && (
+                  <button
+                    ref={add}
+                    className="secondary"
+                    disabled={restricted || !summary.data || (showPatients && !listing.data)}
+                    onClick={() => setCreating(true)}
+                  >
+                    <UserPlus />
+                    Novo paciente
+                  </button>
+                )}
                 <button
                   className="primary"
-                  disabled={profile.billing_blocked || !schedule.data || !summary.data}
+                  disabled={restricted || !schedule.data || !summary.data}
                   onClick={() => open({ type: 'new' })}
                 >
                   <Plus />
@@ -718,7 +769,7 @@ export function Panel() {
           </div>
         </header>
         <main onChange={() => setNotice('')}>
-          {staff ? (
+          {staff && !staffPage ? (
             <Contacts readOnly={profile.membership_role === 'professional'} />
           ) : admin && finance ? (
             <Billing admin />
@@ -732,6 +783,64 @@ export function Panel() {
             />
           ) : (
             <>
+              {clinical &&
+                directory.data &&
+                (staff || directory.data.choices.length > 1 || !!selected) && (
+                  <section className="card careScope">
+                    {staff && !coordinator ? (
+                      <strong>Profissional · {selectedProfessional?.name}</strong>
+                    ) : (
+                      <label>
+                        Profissional responsável
+                        <select
+                          value={selectedProfessional?.id ?? ''}
+                          onChange={(event) => {
+                            const choice = directory.data?.choices.find(
+                              (p) => p.id === event.target.value,
+                            )
+                            if (choice)
+                              location.assign(
+                                section.path + (choice.self ? '' : '?professional_id=' + choice.id),
+                              )
+                          }}
+                        >
+                          <option disabled value="">
+                            Escolha um profissional
+                          </option>
+                          {directory.data.choices.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                              {directory.data!.choices.some(
+                                (other) => other.id !== p.id && other.name === p.name,
+                              )
+                                ? ' · ' + p.id.slice(0, 8)
+                                : ''}
+                              {p.self ? ' · Você' : ''}
+                              {p.active ? '' : ' · Inativo'}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <p>
+                      {!selectedProfessional
+                        ? 'Selecione quem atende para consultar os registros.'
+                        : readOnly
+                          ? 'Vínculo inativo. Disponível apenas para consulta.'
+                          : coordinator
+                            ? 'Coordenação de horários e contatos.'
+                            : selectedProfessional.self
+                              ? 'Seus pacientes e horários.'
+                              : 'Os novos registros ficarão com este profissional.'}
+                    </p>
+                  </section>
+                )}
+              {clinical && staff && restricted && (
+                <p className="notice">
+                  Novos pacientes e consultas estão temporariamente indisponíveis. Procure o
+                  titular.
+                </p>
+              )}
               {profile.trial && profile.trial.state !== 'converted' && (
                 <TrialNotice trial={profile.trial} finance={finance} />
               )}
@@ -772,16 +881,25 @@ export function Panel() {
                   refresh={() => refreshCharges((n) => n + 1)}
                 />
               ) : title === 'Integrações' ? (
-                <Integrations simulation={profile.simulation} />
+                <Integrations personalOnly={staff} simulation={profile.simulation} />
               ) : title === 'Equipe' ? (
                 <Team />
               ) : title === 'Contatos' ? (
                 <Contacts />
+              ) : clinical && !directory.data ? (
+                <Load error={directory.error} />
+              ) : clinical && !selectedProfessional ? (
+                selected || !coordinator ? (
+                  <Feedback error="Profissional indisponível." />
+                ) : null
               ) : !summary.data ? (
                 <Load error={summary.error} />
               ) : showPatients ? (
                 listing.data ? (
                   <Patients
+                    limited={staff}
+                    coordinator={coordinator}
+                    readOnly={readOnly}
                     items={listing.data}
                     invited={(person) => {
                       listing.setData((items) =>
@@ -795,7 +913,7 @@ export function Panel() {
                       )
                     }}
                     query={query}
-                    create={profile.billing_blocked ? undefined : () => setCreating(true)}
+                    create={restricted ? undefined : () => setCreating(true)}
                     edit={setEditing}
                     remove={(person) => changed(person, 'delete')}
                   />
@@ -803,18 +921,26 @@ export function Panel() {
                   <Load error={listing.error} />
                 )
               ) : title === 'Disponibilidade' ? (
-                <Settings
-                  data={summary.data.availability}
-                  saved={(availability) => {
-                    summary.setData((s) => s && { ...s, availability })
-                    setNotice('Disponibilidade salva.')
-                  }}
-                />
+                readOnly ? (
+                  <p className="notice">Agenda inativa.</p>
+                ) : (
+                  <Settings
+                    limited={staff}
+                    data={summary.data.availability}
+                    saved={(availability) => {
+                      summary.setData((s) => s && { ...s, availability })
+                      setNotice('Disponibilidade salva.')
+                    }}
+                  />
+                )
               ) : !schedule.data ? (
                 <Load error={schedule.error} />
               ) : onAgenda ? (
                 <Agenda
-                  restricted={profile.billing_blocked}
+                  restricted={restricted}
+                  coordinator={coordinator}
+                  personal={!clinical || selectedProfessional?.self}
+                  readOnly={readOnly}
                   calendar={schedule.data}
                   open={open}
                   filter={filter}
@@ -844,6 +970,8 @@ export function Panel() {
                 summary.data &&
                 schedule.data && (
                   <BookingDialog
+                    coordinator={coordinator}
+                    responsible={selectedProfessional?.name}
                     action={action}
                     calendar={schedule.data}
                     summary={summary.data}
@@ -860,6 +988,8 @@ export function Panel() {
               )}
               {(creating || editing) && (
                 <PatientDialog
+                  limited={staff}
+                  responsible={selectedProfessional?.name}
                   person={editing}
                   defaultFee={summary.data?.availability?.fee_cents}
                   close={() => {

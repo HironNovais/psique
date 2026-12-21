@@ -1,0 +1,123 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import type { Pool, PoolClient } from 'pg'
+import { z } from 'zod'
+import type { Profile } from '../contracts.ts'
+import { tokenHash } from './auth.ts'
+import { transaction, lockOffice } from './owner-access.ts'
+
+const selector = z.strictObject({
+  professional_id: z.union([z.uuid(), z.literal('self')]).optional(),
+})
+type Actor = (req: FastifyRequest, reply: FastifyReply) => Promise<Profile | undefined>
+export type Scope = {
+  org: string
+  professional: string
+  role: NonNullable<Profile['membership_role']>
+  self: boolean
+  active: boolean
+  coordinator: boolean
+  owner: boolean
+}
+export type AuthorizeCare = (req: FastifyRequest, reply: FastifyReply) => Promise<Scope | undefined>
+const denied = () => Object.assign(new Error('Escopo clínico indisponível'), { statusCode: 403 })
+const directory = `SELECT p.account_id AS id,p.display_name AS name,
+ (m.active AND a.active AND m.role IN ('owner','professional')) AS active,
+ p.account_id=s.account_id AS self
+ FROM professional_profiles p JOIN memberships m USING(organization_id,account_id)
+ JOIN accounts a ON a.id=m.account_id
+ JOIN sessions s ON s.organization_id=p.organization_id AND s.token_hash=$2
+ JOIN account_access actor ON actor.id=s.account_id AND actor.organization_id=s.organization_id
+  AND actor.session_version=s.version AND actor.membership_role=$3 AND s.expires_at>clock_timestamp()
+ WHERE p.organization_id=$1 AND ($3<>'professional' OR p.account_id=s.account_id)`
+
+export function careAccess(
+  app: FastifyInstance,
+  db: Pool,
+  profile: Actor,
+  clock: () => Date,
+  zone: string,
+): AuthorizeCare {
+  app.get('/api/care', async (req, reply) => {
+    const actor = await profile(req, reply)
+    if (!actor) return
+    if (!actor.membership_role) throw denied()
+    z.strictObject({}).parse(req.query)
+    const { rows } = await db.query(
+      directory + ' ORDER BY self DESC,active DESC,name,p.account_id',
+      [actor.organization_id, tokenHash(req.cookies.psique!), actor.membership_role],
+    )
+    const now = clock()
+    const {
+      rows: [office],
+    } = await db.query(
+      'SELECT billing_restricted(billing_blocked,billing_grace_until,$2,trial_expired(id,$3)) AS restricted FROM organizations WHERE id=$1 AND active',
+      [
+        actor.organization_id,
+        new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(now),
+        now,
+      ],
+    )
+    if (!office) throw denied()
+    return {
+      choices: rows.filter((r) => r.active || actor.membership_role === 'owner'),
+      restricted: office.restricted,
+    }
+  })
+  return async (req, reply) => {
+    const actor = await profile(req, reply)
+    if (!actor) return
+    const role = actor.membership_role,
+      org = actor.organization_id
+    if (!role || !org) throw denied()
+    const { professional_id: target } = selector.parse(req.query)
+    // A rota legada sem seletor é sempre a agenda do titular.
+    if (!target && role !== 'owner') throw denied()
+    const {
+      rows: [row],
+    } = await db.query(directory + ' AND p.account_id=coalesce($4::uuid,s.account_id)', [
+      org,
+      tokenHash(req.cookies.psique!),
+      role,
+      target === 'self' ? null : target,
+    ])
+    if (!row || (!row.active && (role !== 'owner' || req.method !== 'GET'))) throw denied()
+    return {
+      org,
+      professional: row.id,
+      role,
+      active: row.active,
+      self: row.self,
+      owner: role === 'owner',
+      coordinator: role === 'manager' || role === 'secretary',
+    }
+  }
+}
+
+// Revalidar ator e profissional após obter o bloqueio da organização. Esse
+// mesmo bloqueio serializa alterações de função, revogações e reservas.
+export async function lockCare(tx: PoolClient, scope: Scope, req: FastifyRequest) {
+  const result = await tx.query(
+    `SELECT FROM sessions s JOIN accounts a ON s.account_id=a.id
+ JOIN memberships m ON m.account_id=s.account_id AND m.organization_id=s.organization_id
+ JOIN memberships target ON target.organization_id=m.organization_id AND target.account_id=$3
+ JOIN accounts t ON t.id=target.account_id JOIN professional_profiles p ON p.organization_id=target.organization_id AND p.account_id=target.account_id
+ WHERE m.organization_id=$1 AND s.token_hash=$2 AND s.version=a.session_version AND s.expires_at>clock_timestamp()
+ AND a.active AND m.active AND m.role=$4 AND (m.role IN ('owner','manager','secretary') OR (m.role='professional' AND m.account_id=$3))
+ AND t.active AND target.active AND target.role IN ('owner','professional')
+ FOR SHARE OF s,a,m,target,t,p`,
+    [scope.org, tokenHash(req.cookies.psique!), scope.professional, scope.role],
+  )
+  if (!result.rowCount) throw denied()
+}
+export function careWrite<T>(
+  db: Pool,
+  scope: Scope,
+  req: FastifyRequest,
+  work: (tx: PoolClient) => Promise<T>,
+) {
+  return transaction(db, async (tx) => {
+    if (!(await lockOffice(tx, scope.org))) throw denied()
+    await lockCare(tx, scope, req)
+    return work(tx)
+  })
+}

@@ -6,7 +6,8 @@ import { callWindow, callAccess, callJoin, callUrl } from './calendar.ts'
 import { meetLink } from './google.ts'
 import { z } from 'zod'
 import { sessionRequest } from '../contracts.ts'
-import { accessRoutes, portalToken, viewer, type Owner } from './portal-access.ts'
+import { accessRoutes, portalToken, viewer } from './portal-access.ts'
+import type { AuthorizeCare } from './care.ts'
 
 const expired = { message: 'Entre novamente no portal.' }
 export async function portalRoutes(
@@ -15,7 +16,7 @@ export async function portalRoutes(
   mail: Mail,
   clock: () => Date,
   zone: string,
-  owner: Owner,
+  owner: AuthorizeCare,
 ) {
   await accessRoutes(app, db, mail, owner)
   const [before, after] = callWindow()
@@ -45,7 +46,7 @@ export async function portalRoutes(
       rows: [data],
     } = await db.query(
       `WITH viewer AS (${viewer})
-    SELECT v.name,v.email,v.frequency,v.professional,v.crp,${mail.simulation ? statement : "'[]'::json AS charges"},
+    SELECT v.name,v.email,v.frequency,v.professional,v.professional_active,v.crp,${mail.simulation ? statement : "'[]'::json AS charges"},
       to_char($3::timestamptz AT TIME ZONE $2,'YYYY-MM-DD') AS today,
       ARRAY(SELECT row_to_json(item) FROM (
         SELECT ap.id,mode,status,revision,request_status,${callAccess} AS call_access,
@@ -71,12 +72,12 @@ export async function portalRoutes(
     const {
       rows: [result],
     } = await db.query(
-      `WITH viewer AS (${viewer} FOR SHARE OF a,p,s),
+      `WITH viewer AS (${viewer} FOR SHARE OF a,p,s,m,actor),
    proposed AS (SELECT $3::date+$4::time AS wall),
    slot AS (SELECT wall AT TIME ZONE $5 AS instant,wall FROM proposed),
    changed AS (
      UPDATE appointments ap SET request_status='pending',requested_at=slot.instant,request_note=$6,revision=revision+1
-     FROM viewer v,slot WHERE ap.psychologist_id=v.psychologist_id AND ap.patient_id=v.id
+     FROM viewer v,slot WHERE v.professional_active AND ap.psychologist_id=v.psychologist_id AND ap.patient_id=v.id
      AND ap.id=$2 AND ap.revision=$7 AND ap.status='scheduled' AND ap.starts_at>$8::timestamptz
      AND ap.request_status IS DISTINCT FROM 'pending' AND ap.starts_at<>slot.instant
      AND slot.instant>$8 AND slot.instant AT TIME ZONE $5=slot.wall RETURNING ap.id)

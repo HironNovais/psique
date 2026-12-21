@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import type { Mail } from './mail.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { ownerWrite } from './owner-access.ts'
+import { careWrite, type AuthorizeCare, type Scope } from './care.ts'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { confirmLink, linkCheck, portalLogin, portalRecovery } from '../contracts.ts'
@@ -15,7 +15,12 @@ const scope = '/api/portal'
 const invalid = { message: 'Link inválido ou expirado. Solicite um novo link.' }
 export type Owner = (req: FastifyRequest, reply: FastifyReply) => Promise<string | null | undefined>
 
-export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, owner: Owner) {
+export async function accessRoutes(
+  app: FastifyInstance,
+  db: Pool,
+  mail: Mail,
+  owner: AuthorizeCare,
+) {
   const hours = z.coerce
     .number()
     .int()
@@ -29,7 +34,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
     .max(1440)
     .parse(process.env.RESET_MINUTES ?? 30)
   // A conta sem senha só aceita convite. Após ativação, só aceita recuperação.
-  async function issue(clinic: string, target: string, request?: FastifyRequest) {
+  async function issue(clinic: string, target: string, request?: FastifyRequest, assigned?: Scope) {
     const invite = !!request
     const { id, hash } = mail.issue()
     const write = (tx: Pool | PoolClient) =>
@@ -38,7 +43,7 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
       UPDATE patients p SET link_hash=$3,link_expires_at=clock_timestamp()+$4*interval '1 minute',
         link_clinic_version=a.portal_version
        FROM clinics a WHERE p.psychologist_id=$1 AND a.psychologist_id=p.psychologist_id AND a.active
-       AND ${invite ? 'p.id=$2 AND p.portal_password IS NULL' : 'p.email=$2 AND p.portal_password IS NOT NULL'}
+       AND ${invite ? 'p.id=$2 AND p.professional_id=$7 AND p.portal_password IS NULL' : 'p.email=$2 AND p.portal_password IS NOT NULL'}
        RETURNING p.psychologist_id,p.id)
       INSERT INTO mail_outbox(id,kind,psychologist_id,patient_id) SELECT $5,$6,psychologist_id,id FROM recipient`,
         [
@@ -48,19 +53,21 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
           invite ? hours * 60 : reset,
           id,
           invite ? 'patient_invite' : 'patient_reset',
+          ...(assigned ? [assigned.professional] : []),
         ],
       )
-    const result = request ? await ownerWrite(db, clinic, request, write) : await write(db)
+    const result =
+      request && assigned ? await careWrite(db, assigned, request, write) : await write(db)
     if (result.rowCount) await mail.flush(id)
     return !!result.rowCount
   }
   app.post('/api/patients/:id/invite', limit(30), async (req, reply) => {
     const clinic = await owner(req, reply)
     if (!clinic) return
-    z.strictObject({}).parse(req.query)
+    if (!clinic.owner) return reply.code(403).send({ message: 'Acesso restrito.' })
     z.strictObject({}).parse(req.body ?? {})
     const { id } = z.strictObject({ id: z.uuid() }).parse(req.params)
-    if (!(await issue(clinic, id, req)))
+    if (!(await issue(clinic.org, id, req, clinic)))
       return reply.code(409).send({ message: 'Paciente indisponível ou com acesso já ativado.' })
     return reply.code(202).send({ local: true })
   })
@@ -85,8 +92,8 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
       const {
         rows: [details],
       } = await db.query(
-        `SELECT p.email,a.name AS professional,a.psychologist_id
-       FROM patients p,clinics a WHERE ${usable}`,
+        `SELECT p.email,pr.display_name AS professional,a.psychologist_id
+       FROM patients p JOIN professional_profiles pr ON pr.organization_id=p.psychologist_id AND pr.account_id=p.professional_id,clinics a WHERE ${usable}`,
         [tokenHash(token), invite],
       )
       return details ?? reply.code(400).send(invalid)
@@ -145,8 +152,10 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, mail: Mail, o
 }
 
 // O escopo das consultas vem exclusivamente da sessão, inclusive nas mutações.
-export const viewer = `SELECT p.id,p.psychologist_id,p.name,p.email,p.frequency,a.name AS professional,a.crp
+export const viewer = `SELECT p.id,p.psychologist_id,p.name,p.email,p.frequency,pr.display_name AS professional,pr.crp,
+    (m.active AND actor.active AND m.role IN ('owner','professional')) AS professional_active
   FROM patient_sessions s JOIN patients p ON p.id=s.patient_id AND p.psychologist_id=s.psychologist_id
-  JOIN office_directory a ON a.psychologist_id=p.psychologist_id
+  JOIN clinics a ON a.psychologist_id=p.psychologist_id JOIN professional_profiles pr ON pr.organization_id=p.psychologist_id AND pr.account_id=p.professional_id
+  JOIN memberships m ON m.organization_id=p.psychologist_id AND m.account_id=p.professional_id JOIN accounts actor ON actor.id=m.account_id
   WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND s.patient_version=p.portal_version
   AND s.clinic_version=a.portal_version AND a.active AND p.portal_password IS NOT NULL`

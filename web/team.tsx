@@ -32,8 +32,8 @@ const date = (value: string) =>
   new Date(value).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 function scope(role: TeamRole) {
   return role === 'professional'
-    ? 'Acesso apenas para leitura dos contatos recebidos pelo consultório.'
-    : 'Acesso apenas para leitura e revisão dos contatos recebidos pelo consultório.'
+    ? 'Gerencia os próprios pacientes, horários, agenda e Google Meet. Pode consultar os contatos do consultório.'
+    : 'Coordena consultas em aberto e consulta nomes e e-mails de pacientes. Pode revisar contatos. Sem acesso a valores ou chamadas.'
 }
 function activityLabel(activity: string, crp: string | null) {
   return activity === 'psychology' ? 'Psicologia · CRP ' + crp : 'Outra atividade'
@@ -182,6 +182,12 @@ function TeamDialog({
         )}
         {kind === 'revoke' && (
           <p>As sessões deste integrante serão encerradas. O histórico será mantido.</p>
+        )}
+        {(kind === 'revoke' || changing) && person?.role === 'professional' && (
+          <p className="notice">
+            Revise a agenda antes de continuar. Os pacientes continuam vinculados a esta pessoa. Com
+            o vínculo inativo, o histórico fica em leitura e as chamadas ficam indisponíveis.
+          </p>
         )}
         <Feedback error={form.error} />
         <div className="actions">

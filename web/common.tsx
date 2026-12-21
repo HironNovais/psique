@@ -22,12 +22,23 @@ class RequestError extends Error {
   fields: Errors = {}
 }
 // Mantido apenas em memória, separado entre painel e portal.
+export const scopedPage = [
+  '/painel/pacientes',
+  '/painel/agenda',
+  '/painel/disponibilidade',
+].includes(location.pathname)
+export const selected = scopedPage
+  ? new URLSearchParams(location.search).get('professional_id')
+  : null
+export const scopeSuffix = selected ? '?professional_id=' + encodeURIComponent(selected) : ''
 const contexts = new Map<string, string>()
 export async function api<T>(
   path: string,
   body?: object,
   method = body ? 'POST' : 'GET',
 ): Promise<T> {
+  if (/^(patients|appointments|availability|summary)(\/|$)/.test(path)) path += scopeSuffix
+  if (/^google(\/|$)/.test(path)) path += '?professional_id=self'
   const area = path.startsWith('portal/') ? 'portal' : 'staff'
   const context = contexts.get(area)
   const response = await fetch('/api/' + path, {

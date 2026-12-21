@@ -11,30 +11,44 @@ export function callWindow() {
 
 export const currentEvent = `e.state NOT IN ('remove','remove_failed')`
 export const connected = `g.refresh_cipher IS NOT NULL AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp())`
-export const callJoin = `LEFT JOIN calendar_events e ON e.psychologist_id=ap.psychologist_id AND e.appointment_id=ap.id AND ${currentEvent}`
-export const callUrl = 'COALESCE(ap.manual_meet_url,e.meet_url)'
+export const callJoin = `LEFT JOIN calendar_events e ON e.psychologist_id=ap.psychologist_id AND e.professional_id=ap.professional_id AND e.appointment_id=ap.id AND ${currentEvent}`
+export const callUrl = `CASE WHEN EXISTS(SELECT FROM memberships member JOIN accounts actor ON actor.id=member.account_id
+ WHERE member.organization_id=ap.psychologist_id AND member.account_id=ap.professional_id AND member.active AND actor.active
+ AND member.role IN ('owner','professional')) THEN COALESCE(ap.manual_meet_url,e.meet_url) END`
 export const callAccess = `CASE WHEN ap.status<>'scheduled' OR ap.mode<>'Online' OR ${callUrl} IS NULL THEN 'unavailable'
  WHEN $3::timestamptz < ap.starts_at-$4*interval '1 minute' THEN 'early'
  WHEN $3::timestamptz >= ap.ends_at+$5*interval '1 minute' THEN 'closed' ELSE 'open' END`
 
-export async function enqueue(db: PoolClient, owner: string, now: Date, id: string | null = null) {
+export async function enqueue(
+  db: PoolClient,
+  owner: string,
+  now: Date,
+  professional: string,
+  id: string | null = null,
+) {
   await db.query(
-    `INSERT INTO calendar_events(psychologist_id,appointment_id,state)
-    SELECT ap.psychologist_id,ap.id,'queued' FROM appointments ap
-    JOIN google_connections g ON ap.psychologist_id=g.psychologist_id
-    WHERE ap.psychologist_id=$1 AND ($2::uuid IS NULL OR ap.id=$2) AND ap.mode='Online'
+    `INSERT INTO calendar_events(psychologist_id,appointment_id,state,professional_id)
+    SELECT ap.psychologist_id,ap.id,'queued',ap.professional_id FROM appointments ap
+    JOIN google_connections g ON ap.psychologist_id=g.psychologist_id AND ap.professional_id=g.professional_id
+    WHERE ap.professional_id=$4 AND ap.psychologist_id=$1 AND ($2::uuid IS NULL OR ap.id=$2) AND ap.mode='Online'
     AND ap.status='scheduled' AND ap.ends_at>$3 AND ap.manual_meet_url IS NULL AND ${connected}
     ON CONFLICT DO NOTHING`,
-    [owner, id, now],
+    [owner, id, now, professional],
   )
 }
 
 // Invalida a conferência na mesma transação que altera a agenda. Uma gravação
 // tardia do provedor nunca torna visível um evento retirado.
-export async function retire(db: PoolClient, owner: string, id: string | null, now: Date) {
+export async function retire(
+  db: PoolClient,
+  owner: string,
+  id: string | null,
+  now: Date,
+  professional: string,
+) {
   await db.query(
     `UPDATE calendar_events e SET state='remove',meet_url=NULL,next_try=now(),attempts=0
-    WHERE e.psychologist_id=$1 AND ${currentEvent}
+    WHERE e.professional_id=$5 AND e.psychologist_id=$1 AND ${currentEvent}
       -- Uma sala adotada manualmente ainda pode depender do evento que a criou.
       -- Só retirar esse evento depois da remoção ou substituição da sala.
       AND NOT EXISTS (SELECT 1 FROM appointments linked
@@ -43,26 +57,34 @@ export async function retire(db: PoolClient, owner: string, id: string | null, n
       AND (e.appointment_id=$2 OR ($2::uuid IS NULL AND EXISTS (
         SELECT 1 FROM appointments ap WHERE ap.psychologist_id=e.psychologist_id
           AND ap.id=e.appointment_id AND ap.status='scheduled' AND ap.ends_at+$4*interval '1 minute'>$3)))`,
-    [owner, id, now, callWindow()[1]],
+    [owner, id, now, callWindow()[1], professional],
   )
 }
 
-export async function calendarChanged(db: PoolClient, owner: string, id: string, now: Date) {
+export async function calendarChanged(
+  db: PoolClient,
+  owner: string,
+  id: string,
+  now: Date,
+  professional: string,
+) {
   await db.query(
-    `UPDATE appointments SET manual_meet_url=NULL WHERE psychologist_id=$1 AND id=$2
+    `UPDATE appointments SET manual_meet_url=NULL WHERE psychologist_id=$1 AND id=$2 AND professional_id=$3
        AND (mode<>'Online' OR status<>'scheduled') AND manual_meet_url IS NOT NULL`,
-    [owner, id],
+    [owner, id, professional],
   )
-  await retire(db, owner, id, now)
-  await enqueue(db, owner, now, id)
+  await retire(db, owner, id, now, professional)
+  await enqueue(db, owner, now, professional, id)
 }
 
 const eligibleJob = `
    FROM calendar_events e
-   JOIN google_connections g USING(psychologist_id)
+   JOIN google_connections g USING(psychologist_id,professional_id)
    JOIN clinics a USING(psychologist_id)
    JOIN appointments ap ON ap.psychologist_id=e.psychologist_id AND ap.id=e.appointment_id
-   WHERE a.active AND ${connected} AND e.next_try<=clock_timestamp()
+   JOIN memberships m ON m.organization_id=e.psychologist_id AND m.account_id=e.professional_id
+   JOIN accounts acct ON acct.id=m.account_id
+   WHERE m.active AND m.role IN ('owner','professional') AND acct.active AND ap.professional_id=e.professional_id AND a.active AND ${connected} AND e.next_try<=clock_timestamp()
     AND (e.state='remove' OR (e.state IN ('queued','pending') AND ap.status='scheduled' AND ap.mode='Online'
      AND ap.ends_at>$1 AND ap.manual_meet_url IS NULL AND NOT EXISTS(
        SELECT 1 FROM calendar_events old WHERE old.psychologist_id=e.psychologist_id
@@ -84,10 +106,10 @@ async function claimJob(client: PoolClient, now: Date) {
   const {
     rows: [current],
   } = await client.query(
-    `SELECT e.event_id,e.psychologist_id,e.state,g.refresh_cipher,ap.starts_at,ap.ends_at
+    `SELECT e.event_id,e.psychologist_id,e.professional_id,m.role,e.state,g.refresh_cipher,ap.starts_at,ap.ends_at
      ${eligibleJob}
      AND e.psychologist_id=$2 AND e.event_id=$3 AND e.state=$4
-     AND ap.revision=$5 AND e.next_try=$6::timestamptz`,
+     AND ap.revision=$5 AND e.next_try=$6::timestamptz FOR SHARE OF m,acct SKIP LOCKED`,
     [
       now,
       candidate.psychologist_id,
@@ -111,7 +133,14 @@ export async function runCalendarJob(db: Pool, google: GoogleConfig, now: Date) 
       const remove = job.state === 'remove'
       const event = { id: job.event_id, start: job.starts_at, end: job.ends_at }
       try {
-        const refresh = reveal(google.key, 'refresh:' + job.psychologist_id, job.refresh_cipher)
+        const refresh = reveal(
+          google.key,
+          'refresh:' +
+            (job.role === 'owner'
+              ? job.psychologist_id
+              : job.psychologist_id + ':' + job.professional_id),
+          job.refresh_cipher,
+        )
         const access = await google.provider.access(refresh)
         if (remove) {
           await google.provider.remove(access, event.id)
@@ -130,8 +159,8 @@ export async function runCalendarJob(db: Pool, google: GoogleConfig, now: Date) 
       } catch (error) {
         if (error instanceof ExpiredGrant) {
           await client.query(
-            'UPDATE google_connections SET refresh_cipher=NULL,expires_at=NULL WHERE psychologist_id=$1',
-            [job.psychologist_id],
+            'UPDATE google_connections SET refresh_cipher=NULL,expires_at=NULL WHERE psychologist_id=$1 AND professional_id=$2',
+            [job.psychologist_id, job.professional_id],
           )
         } else {
           // Uma resposta perdida é repetida com o mesmo ID. Falha definitiva exige ação na agenda.

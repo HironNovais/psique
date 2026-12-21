@@ -10,7 +10,8 @@ import { fakePlatform } from './platform-fake.ts'
 import { syncBilling } from '../server/billing.ts'
 import { createApp } from '../server/app.ts'
 import { localDelivery } from '../server/mail.ts'
-import { fixture } from './fixture.ts'
+import { fixture, seedOffice, seedMember } from './fixture.ts'
+import { hashPassword } from '../server/auth.ts'
 
 async function capture(page: Page, name: string) {
   for (const [width, height] of [
@@ -222,7 +223,11 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   assert.equal(await button(team, 'Novo paciente').count(), 0)
   assert.equal(await team.getByText('Minha Assinatura').count(), 0)
   await button(team, 'Abrir menu').click()
-  assert.deepEqual(await team.locator('dialog[open] nav a').allTextContents(), ['Contatos'])
+  assert.deepEqual(await team.locator('dialog[open] nav a').allTextContents(), [
+    'Pacientes',
+    'Agenda',
+    'Contatos',
+  ])
   await team.keyboard.press('Escape')
   await visitor.reload()
   await button(visitor, 'Revogar acesso').click()
@@ -399,6 +404,9 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await review.click()
   await button(visitor, 'Manter separados').click()
   await visitor.getByText(/Revisão registrada/).waitFor()
+  // A confirmação pode aparecer antes da recarga das duas listas.
+  await review.waitFor({ state: 'hidden' })
+  await updatedContact.waitFor()
   assert.equal(await list.count(), 2)
   assert.equal(await review.count(), 0)
   await menu.click()
@@ -1070,5 +1078,121 @@ test('Site, ativação profissional, fim da avaliação e análise administrativ
   await button('Autorizar sem avaliação').click()
   await button('Confirmar decisão').click()
   await page.getByText(/Decisão registrada/).waitFor()
+  assert.deepEqual(errors, [])
+})
+
+test('Equipe seleciona profissional, agenda e confere permissões por função', async (t) => {
+  const { app, db } = await fixture(t, true, () => new Date('2032-03-01T11:00Z'))
+  const office = { email: 'owner@example.test', password: randomBytes(18).toString('hex') }
+  const owner = await seedOffice(db, office.email, '01/1212', 'Titular Exemplo')
+  await db.query('UPDATE accounts SET password_hash=$1 WHERE id=$2', [
+    await hashPassword(office.password),
+    owner.id,
+  ])
+  const member = await seedMember(
+    db,
+    owner.psychologist_id,
+    'professional',
+    'pro@example.test',
+    randomBytes(18).toString('hex'),
+  )
+  const secretary = await seedMember(
+    db,
+    owner.psychologist_id,
+    'secretary',
+    'desk@example.test',
+    randomBytes(18).toString('hex'),
+  )
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const errors: string[] = []
+  const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+  async function login(user: typeof office) {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    page.setDefaultTimeout(6000)
+    page.on('pageerror', (e) => errors.push(e.message))
+    await page.goto(url + '/entrar')
+    await page.getByLabel('E-mail', { exact: true }).fill(user.email)
+    await page.getByLabel('Senha', { exact: true }).fill(user.password)
+    await button(page, 'Entrar').click()
+    await page.waitForURL(url + '/painel')
+    return page
+  }
+  async function navigate(page: Page, title: string) {
+    const open = button(page, 'Abrir menu')
+    if (await open.isVisible()) await open.press('Enter')
+    await page
+      .getByRole('link', { name: new RegExp('^' + title) })
+      .first()
+      .press('Enter')
+  }
+  const pro = await login(member)
+  await navigate(pro, 'Disponibilidade')
+  await pro.getByLabel('Segunda').check()
+  await pro.getByLabel('Início').fill('08:00')
+  await pro.getByLabel('Fim', { exact: true }).fill('16:00')
+  await pro.getByLabel('Duração (minutos)').fill('45')
+  assert.equal(await pro.getByLabel(/Valor padrão/).count(), 0)
+  await button(pro, 'Salvar disponibilidade').click()
+  await pro.getByText('Disponibilidade salva.').waitFor()
+  const page = await login(office)
+  await navigate(page, 'Pacientes')
+  const select = page.getByLabel('Profissional responsável')
+  await select.selectOption(member.id)
+  await page.waitForURL('**/pacientes?professional_id=' + member.id)
+  await page.getByText(/Nenhum paciente cadastrado/).waitFor()
+  await button(page, 'Novo paciente').press('Enter')
+  await page
+    .getByRole('dialog')
+    .getByText(/Equipe de teste/)
+    .waitFor()
+  await page.getByLabel('Nome completo').fill('Paciente da Equipe')
+  await page.getByLabel('E-mail', { exact: true }).fill('paciente@example.test')
+  await button(page, 'Cadastrar').click()
+  await page.getByText(/Cadastro confirmado/).waitFor()
+  await capture(page, 'clinica-pacientes')
+  await navigate(page, 'Agenda')
+  await button(page, 'Novo Agendamento').first().click()
+  const modal = page.getByRole('dialog')
+  await modal.getByLabel('Paciente', { exact: true }).selectOption({ index: 1 })
+  await modal.getByLabel('Horário', { exact: true }).fill('10:00')
+  await capture(page, 'clinica-modal')
+  await button(page, 'Confirmar sessão').click()
+  await page.getByText(/Consulta agendada para/).waitFor()
+  await page
+    .getByRole('article')
+    .getByText(/45 min/)
+    .waitFor()
+  assert.equal(await button(page, 'Google Meet').count(), 0)
+  await select.selectOption(owner.id)
+  await page.waitForURL(url + '/painel/agenda')
+  await page.getByText('Nenhuma sessão nesta categoria.').waitFor()
+  await navigate(pro, 'Agenda')
+  await button(pro, 'Google Meet').waitFor()
+  await capture(pro, 'clinica-agenda')
+  await navigate(pro, 'Pacientes')
+  await button(pro, 'Editar Paciente da Equipe').waitFor()
+  assert.equal(await pro.getByText('Valor da sessão').count(), 0)
+  assert.equal(await button(pro, 'Enviar convite').count(), 0)
+  await capture(pro, 'clinica-pro')
+  await navigate(pro, 'Integrações')
+  await pro.getByRole('heading', { name: /Google Calendar/ }).waitFor()
+  assert.equal(await pro.getByText('Asaas').count(), 0)
+  const desk = await login(secretary)
+  await navigate(desk, 'Agenda')
+  await desk.getByLabel('Profissional responsável').selectOption(member.id)
+  await button(desk, 'Reagendar').waitFor()
+  assert.equal(await button(desk, 'Google Meet').count(), 0)
+  await capture(desk, 'clinica-secretaria')
+  await button(desk, 'Reagendar').click()
+  await desk.getByLabel('Horário', { exact: true }).fill('11:00')
+  await desk.locator('dialog[open] button.primary').click()
+  await desk.getByText(/Consulta reagendada/).waitFor()
+  await navigate(desk, 'Pacientes')
+  await desk.getByText('paciente@example.test').waitFor()
+  assert.equal(await desk.getByText('Frequência').count(), 0)
+  assert.equal(await button(desk, 'Novo paciente').count(), 0)
+  await capture(desk, 'clinica-contatos')
   assert.deepEqual(errors, [])
 })

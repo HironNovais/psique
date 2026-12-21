@@ -142,7 +142,7 @@ export function chargeRoutes(
  ARRAY(SELECT row_to_json(choice) FROM (
  SELECT ap.id AS appointment_id,ap.patient_id,ap.revision,p.name,${session} AS session,coalesce(p.fee_cents,av.fee_cents) AS fee_cents
  FROM appointments ap JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id
- LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id
+ LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id AND av.professional_id=ap.professional_id
  WHERE ap.psychologist_id=$1 AND ap.status<>'cancelled' AND NOT EXISTS
  (SELECT FROM patient_charges c WHERE c.psychologist_id=$1 AND c.appointment_id=ap.id)
  ORDER BY ap.starts_at DESC,ap.id) choice) AS choices`,

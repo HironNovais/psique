@@ -1436,3 +1436,58 @@ nav .button[aria-current] {
     padding-inline: 9px;
   }
 }
+
+.careScope {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  padding: 16px 20px;
+  overflow-wrap: anywhere;
+}
+.careScope label {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  width: min(100%, 340px);
+  font-weight: 700;
+}
+.careScope select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.careScope p {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.careScope ~ .patientHeading,
+.careScope ~ .agendaHeading {
+  margin-top: 0;
+}
+.patientTable.contactOnly table,
+.patientTable.contactOnly th:first-child {
+  width: 100%;
+}
+.patientTable.contactOnly :is(th, td):first-child {
+  text-align: left;
+}
+.patientTable.contactOnly .person {
+  overflow-wrap: anywhere;
+}
+.patientTable.limitedPatients th:last-child {
+  width: 96px;
+}
+@media (max-width: 950px) {
+  .patientTable.limitedPatients table {
+    width: 520px;
+  }
+  .careScope {
+    padding: 12px 14px;
+    gap: 6px;
+  }
+  .page main:has(.careScope) {
+    gap: 16px;
+  }
+}

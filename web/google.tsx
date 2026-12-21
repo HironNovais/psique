@@ -54,7 +54,13 @@ export function GoogleReturn() {
   )
 }
 
-export function Integrations({ simulation }: { simulation: boolean }) {
+export function Integrations({
+  simulation,
+  personalOnly,
+}: {
+  simulation: boolean
+  personalOnly?: boolean
+}) {
   const [version, reload] = useState(0)
   const { data, error } = useData<Connection>('google', version, true)
   const [confirm, setConfirm] = useState(false)
@@ -156,22 +162,24 @@ export function Integrations({ simulation }: { simulation: boolean }) {
           </div>
         </div>
       </section>
-      <section className="card integration">
-        <div className="sectionTitle person">
-          <span className="icon">
-            <Wallet />
-          </span>
-          <div>
-            <h2>Asaas</h2>
-            <p>
-              {simulation
-                ? 'Cobranças de pacientes em simulação local.'
-                : 'Cobranças de pacientes indisponíveis.'}{' '}
-              Integração Asaas indisponível para pacientes.
-            </p>
+      {!personalOnly && (
+        <section className="card integration">
+          <div className="sectionTitle person">
+            <span className="icon">
+              <Wallet />
+            </span>
+            <div>
+              <h2>Asaas</h2>
+              <p>
+                {simulation
+                  ? 'Cobranças de pacientes em simulação local.'
+                  : 'Cobranças de pacientes indisponíveis.'}{' '}
+                Integração Asaas indisponível para pacientes.
+              </p>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
       {confirm && (
         <Modal
           title="Desconectar Google?"

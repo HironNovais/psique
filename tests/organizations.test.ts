@@ -122,7 +122,15 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
   const before = await snapshot(tables)
   await initialize(db)
   assert.deepEqual(await snapshot(tables), before)
-  for (const table of ['patients', 'appointments', 'availability']) {
+  for (const table of [
+    'patients',
+    'appointments',
+    'availability',
+    'google_connections',
+    'google_oauth',
+    'google_identities',
+    'calendar_events',
+  ]) {
     assert.equal(
       (
         await db.query(`SELECT FROM ${table} t JOIN memberships m ON m.organization_id=t.psychologist_id AND m.role='owner'
