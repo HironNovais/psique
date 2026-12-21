@@ -38,3 +38,55 @@ export type Profile = {
 export type Professional = { psychologist_id: string; name: string; crp: string }
 export type Account = Professional & { email: string; plan: string; active: boolean }
 export type Contact = { id: string; name: string; email: string; created_at: string }
+
+export const requestReset = z.strictObject({ email })
+export const resetPassword = z.strictObject({
+  token: z.string().regex(/^[0-9a-f]{64}$/),
+  password,
+})
+
+const fee = z
+  .string()
+  .trim()
+  .regex(/^\d{1,7}([.,]\d{1,2})?$/, 'Informe um valor válido em reais.')
+  .transform((value) => Math.round(Number(value.replace(',', '.')) * 100))
+export const patient = z.strictObject({
+  name,
+  email,
+  frequency: z.enum(['Semanal', 'Quinzenal', 'Avulsa']),
+  fee: z.union(
+    [z.literal('').transform(() => null), fee],
+    'Informe um valor em reais ou deixe em branco.',
+  ),
+})
+export type Patient = Pick<z.output<typeof patient>, 'name' | 'email' | 'frequency'> & {
+  id: string
+  fee_cents: number | null
+}
+
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Informe um horário válido.')
+function minutes(time: string) {
+  const [h, m] = time.split(':').map(Number)
+  return h * 60 + m
+}
+export const availability = z
+  .strictObject({
+    days: z
+      .array(z.number().int().min(1).max(7))
+      .min(1, 'Escolha ao menos um dia.')
+      .max(7)
+      .refine((days) => new Set(days).size === days.length, 'Dia repetido.'),
+    starts_at: clock,
+    ends_at: clock,
+    duration: z
+      .string()
+      .regex(/^[1-9]\d{0,3}$/, 'Informe os minutos da sessão.')
+      .transform(Number),
+    fee,
+  })
+  .refine((data) => minutes(data.ends_at) - minutes(data.starts_at) >= data.duration, {
+    path: ['ends_at'],
+    message: 'O intervalo precisa comportar uma sessão.',
+  })
+export type Availability = Omit<z.output<typeof availability>, 'fee'> & { fee_cents: number }
+export type Summary = { patients: number; contacts: number; availability: Availability | null }

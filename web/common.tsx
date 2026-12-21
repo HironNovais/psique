@@ -15,7 +15,7 @@ export async function api<T>(
     headers: body ? { 'Content-Type': 'application/json', 'X-Psique': '1' } : undefined,
     body: JSON.stringify(body),
   })
-  if (response.status === 401 && location.pathname === '/painel')
+  if (response.status === 401 && location.pathname.startsWith('/painel'))
     location.replace('/entrar?expirada')
   const data = await response.json()
   if (!response.ok) {
@@ -28,10 +28,13 @@ export async function api<T>(
 export function message(error: unknown) {
   return error instanceof RequestError ? error.message : 'Falha na conexão. Tente novamente.'
 }
-export function useData<T>(path: string) {
+export function useData<T>(path: string | null) {
   const [data, setData] = useState<T>()
   const [error, setError] = useState('')
   useEffect(() => {
+    setError('')
+    setData(undefined)
+    if (!path) return
     let live = true
     api<T>(path)
       .then((result) => {
@@ -47,7 +50,12 @@ export function useData<T>(path: string) {
   return { data, setData, error }
 }
 
-export function useForm<T>(path: string, success: (result: T) => void) {
+export function useForm<T>(
+  path: string,
+  success: (result: T) => void,
+  method = 'POST',
+  extra: object = {},
+) {
   const [errors, setErrors] = useState<Errors>({})
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
@@ -60,7 +68,7 @@ export function useForm<T>(path: string, success: (result: T) => void) {
     setErrors({})
     setError('')
     try {
-      success(await api<T>(path, data))
+      success(await api<T>(path, { ...data, ...extra }, method))
     } catch (e) {
       setError(message(e))
       if (e instanceof RequestError) {
@@ -79,6 +87,9 @@ export function useForm<T>(path: string, success: (result: T) => void) {
       placeholder?: string
       autoComplete?: string
       choices?: ReactNode
+      required?: boolean
+      defaultValue?: string | number
+      inputMode?: 'decimal' | 'numeric'
     } = {},
   ) {
     const { choices, ...attrs } = options
@@ -93,7 +104,13 @@ export function useForm<T>(path: string, success: (result: T) => void) {
     return (
       <div className="field">
         <label htmlFor={name}>{label}</label>
-        {choices ? <select {...props}>{choices}</select> : <input {...props} {...attrs} />}
+        {choices ? (
+          <select {...props} {...attrs}>
+            {choices}
+          </select>
+        ) : (
+          <input {...props} {...attrs} />
+        )}
         {issue && (
           <small id={name + '-error'} className="error">
             {issue}
@@ -102,7 +119,7 @@ export function useForm<T>(path: string, success: (result: T) => void) {
       </div>
     )
   }
-  return { submit, field, pending, error }
+  return { submit, field, pending, error, errors }
 }
 
 export function Brand({ subtitle }: { subtitle?: string }) {
@@ -130,4 +147,9 @@ export function Feedback({ error }: { error: string }) {
       {error}
     </p>
   ) : null
+}
+
+export function initials(name: string) {
+  const parts = name.split(/\s+/)
+  return (parts[0][0] + (parts.length > 1 ? (parts.at(-1)?.[0] ?? '') : '')).toUpperCase()
 }

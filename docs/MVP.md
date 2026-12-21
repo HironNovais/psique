@@ -24,16 +24,20 @@ Guia de implementação para clientes psicólogos, portal de pacientes, Google M
 - [ ] Cadastro de clientes do Psique (psicólogos): dados, CRP, plano e status
   - Implementado no diálogo do Super Admin e em [server/schema.sql](../server/schema.sql). Nome, e-mail, senha definida pelo administrador, CRP, plano de texto livre e situação. Testados cadastro e persistência, formato do CRP e conflitos de CRP e e-mail. Sem consulta a conselho ou contratação de plano.
 - [ ] Login, recuperação de senha e bloqueio automático por inadimplência de assinatura
-  - Implementação parcial em [server/auth.ts](../server/auth.ts) e [web/main.tsx](../web/main.tsx). Login comum com acesso por perfil e saída. Testados senha incorreta, expiração, limite de tentativas, suspensão manual e reativação sem recuperar a sessão antiga. Faltam recuperação e bloqueio por inadimplência.
+  - Implementação parcial em [server/auth.ts](../server/auth.ts) e [web/main.tsx](../web/main.tsx). Login comum com acesso por perfil e saída. Testados senha incorreta, expiração, limite de tentativas, suspensão manual e reativação sem recuperar a sessão antiga. Falta o bloqueio automático por inadimplência.
+  - Recuperação para Super Admin e psicólogo em [server/recovery.ts](../server/recovery.ts), com [caixa local simulada](../README.md#recuperar-a-senha-em-ambiente-local). Testados resposta pública uniforme, hash, expiração configurável, substituição, suspensão, limites e revogação das sessões. Duas confirmações simultâneas aceitaram o link uma única vez. Fluxo pelo Chromium até o novo login. Nenhum e-mail real.
 - [ ] Painel Super Admin (seu): lista de psicólogos, MRR, faturas Asaas e ativação manual
-  - Implementação parcial em [web/panel.tsx](../web/panel.tsx). Lista, ativação e suspensão testadas pelo navegador. Faltam assinaturas, MRR e faturas Asaas. Comparação com os dois HTMLs privados em 1440×900 e 390×844, com fonte e ícones carregados. O público e o Super Admin usam o padrão comum, sem telas equivalentes nas artes. O painel mostra só as ações disponíveis. As tabelas viram listas no celular. Controles de pelo menos 44 px e lilás #6543E8 sob texto branco pequeno (5,96:1 frente a 4,40:1 no original). Testados menu, Escape, retorno de foco, texto longo e largura de 320 px. Capturas privadas. Aguardando avaliação humana.
+  - Implementação parcial em [web/panel.tsx](../web/panel.tsx). Lista, ativação e suspensão testadas pelo navegador. Faltam assinaturas, MRR e faturas Asaas. A restrição de Super Admin único em [server/schema.sql](../server/schema.sql) foi testada com duas inicializações concorrentes. Comparação com os dois HTMLs privados em 1440×900 e 390×844, com fonte e ícones carregados. O público e o Super Admin usam o padrão comum, sem telas equivalentes nas artes. O painel mostra só as ações disponíveis. As tabelas viram listas no celular. Controles de pelo menos 44 px e lilás #6543E8 sob texto branco pequeno (5,96:1 frente a 4,40:1 no original). Testados menu, Escape, retorno de foco, texto longo e largura de 320 px. Capturas privadas. Aguardando avaliação humana.
 
 ### 2. Área do Psicólogo & Agenda
 
 - [ ] Dashboard do psicólogo: sessões do dia, pendências financeiras e atalhos
+  - Parcial em [web/clinic.tsx](../web/clinic.tsx). Testados resumos reais de pacientes, contatos, dias e duração, busca e atalhos. Agenda e pendências financeiras aparecem indisponíveis. Comparação com o painel privado em 1440×900 e 390×844, também verificada largura de 320 px. Mantidos quatro cartões, proporção 2:1 abaixo no desktop, menu móvel e tabela com rolagem interna. Disponibilidade ocupa a ação de destaque enquanto falta agendamento. Capturas privadas, sem aceite visual.
 - [ ] CRUD de pacientes (cadastro interno feito pelo psicólogo, sem auto-registro)
+  - Implementado em [server/clinic.ts](../server/clinic.ts) e [web/clinic.tsx](../web/clinic.tsx). No Chromium, cadastro interno, busca, alteração e recarga, cancelamento da exclusão e exclusão confirmada. O e-mail é único dentro do consultório. Nenhuma conta de paciente criada. Convite, reenvio e ativação ainda indisponíveis.
 - [ ] Agenda do psicólogo: criar, reagendar e cancelar consultas (próximas, hoje e realizadas)
 - [ ] Configuração de disponibilidade (dias, horários, duração da sessão e valor padrão)
+  - Configuração básica em [server/clinic.ts](../server/clinic.ts). Testados dias, intervalo comum, duração, valor padrão, validação de horários, persistência e preenchimento do novo cadastro. Ainda sem vínculo com consultas.
 
 ### 3. Portal do Paciente & Onboarding
 
@@ -57,7 +61,7 @@ Guia de implementação para clientes psicólogos, portal de pacientes, Google M
 ### 6. Segurança, Webhooks & Base Técnica
 
 - [ ] Isolamento multi-tenant por psychologist_id em todas as queries e rotas
-  - Implementação parcial para contatos. [Teste de API](../tests/api.test.ts) e [navegador](../tests/browser.test.ts) executados com Fastify e PostgreSQL local, sem Docker disponível. Dois psicólogos fictícios receberam contatos separados. A API recusou troca de identificador, leitura pelo Super Admin e gestão pelo psicólogo. As demais entidades e o portal ainda não foram verificados.
+  - Implementação parcial para contatos. [Teste de API](../tests/api.test.ts) e [navegador](../tests/browser.test.ts) executados com Fastify e PostgreSQL local, sem Docker disponível. Dois psicólogos fictícios receberam contatos separados. A API recusou troca de identificador, leitura pelo Super Admin e gestão pelo psicólogo. Pacientes, disponibilidade e resumo também foram testados no PostgreSQL 17.9. Dois consultórios usaram o mesmo e-mail de paciente sem compartilhar cadastros. Leitura, alteração e exclusão cruzadas foram recusadas. Outras entidades e portal permanecem pendentes.
 - [ ] Webhook Asaas idempotente (PAYMENT_RECEIVED, PAYMENT_OVERDUE, SUBSCRIPTION_*)
 - [ ] Envio transacional de e-mails (convite do paciente, lembrete de sessão, cobrança gerada)
 

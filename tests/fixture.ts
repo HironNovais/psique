@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type { TestContext } from 'node:test'
 import { database, initialize, bootstrap } from '../server/db.ts'
@@ -6,7 +9,9 @@ import { createApp } from '../server/app.ts'
 export async function fixture(t: TestContext, serveWeb = false) {
   const schema = 'test_' + randomBytes(10).toString('hex')
   const db = database('-c search_path=' + schema)
-  const app = await createApp(db, serveWeb)
+  const outbox = await mkdtemp(join(tmpdir(), 'psique-test-'))
+  t.after(() => rm(outbox, { recursive: true, force: true }))
+  const app = await createApp(db, serveWeb, outbox)
   await db.query('CREATE SCHEMA ' + schema)
   t.after(async () => {
     await app.close()
@@ -21,5 +26,5 @@ export async function fixture(t: TestContext, serveWeb = false) {
   await initialize(db)
   const admin = { email: 'admin@example.test', password: randomBytes(20).toString('hex') }
   await bootstrap(db, admin.email, admin.password)
-  return { app, db, admin }
+  return { app, db, admin, outbox }
 }

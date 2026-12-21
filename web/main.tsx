@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ArrowRight,
@@ -152,7 +152,56 @@ function Login() {
             <ArrowRight />
           </button>
         </form>
+        <a href="/recuperar">Esqueci minha senha</a>
         <a href="/">Voltar ao início</a>
+      </div>
+    </main>
+  )
+}
+
+function Recovery({ reset = false }: { reset?: boolean }) {
+  const [done, setDone] = useState(false)
+  const [token] = useState(() => location.hash.slice(1))
+  useEffect(() => {
+    if (reset) history.replaceState(null, '', '/redefinir')
+  }, [reset])
+  const form = useForm(
+    reset ? 'password/reset' : 'password/request',
+    () => setDone(true),
+    'POST',
+    reset ? { token } : {},
+  )
+  const valid = /^[0-9a-f]{64}$/.test(token)
+  return (
+    <main className="center public">
+      <div className="card login">
+        <Brand />
+        <h1>{reset ? 'Redefinir senha' : 'Recuperar senha'}</h1>
+        {done ? (
+          <p role="status">
+            {reset
+              ? 'Senha alterada. Entre com a nova senha.'
+              : 'Se a conta estiver ativa, o link ficará na caixa de saída local. Nenhum e-mail real será enviado.'}
+          </p>
+        ) : reset && !valid ? (
+          <p role="alert">Este link está incompleto. Solicite um novo link.</p>
+        ) : (
+          <form noValidate onSubmit={form.submit}>
+            {reset
+              ? form.field('password', 'Nova senha', {
+                  type: 'password',
+                  autoComplete: 'new-password',
+                  placeholder: 'Mínimo de 12 caracteres',
+                })
+              : form.field('email', 'E-mail da conta', { type: 'email', autoComplete: 'email' })}
+            <Feedback error={form.error} />
+            <button disabled={form.pending} className="primary">
+              {form.pending ? 'Aguarde…' : reset ? 'Salvar nova senha' : 'Solicitar link'}
+            </button>
+          </form>
+        )}
+        {reset && !done && <a href="/recuperar">Solicitar outro link</a>}
+        <a href="/entrar">Voltar ao login</a>
       </div>
     </main>
   )
@@ -161,6 +210,11 @@ function Login() {
 const pages: Record<string, React.ReactNode> = {
   '/': <Landing />,
   '/entrar': <Login />,
+  '/recuperar': <Recovery />,
+  '/redefinir': <Recovery reset />,
   '/painel': <Panel />,
+  '/painel/contatos': <Panel />,
+  '/painel/pacientes': <Panel />,
+  '/painel/disponibilidade': <Panel />,
 }
 createRoot(document.getElementById('root')!).render(pages[location.pathname])

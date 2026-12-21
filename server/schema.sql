@@ -30,3 +30,29 @@ CREATE TABLE IF NOT EXISTS leads (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS leads_inbox ON leads (psychologist_id, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS single_admin ON accounts(role) WHERE role='admin';
+ALTER TABLE accounts
+  ADD COLUMN IF NOT EXISTS reset_hash text,
+  ADD COLUMN IF NOT EXISTS reset_expires_at timestamptz;
+CREATE UNIQUE INDEX IF NOT EXISTS reset_by_hash ON accounts(reset_hash) WHERE reset_hash IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS patients (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  psychologist_id uuid NOT NULL REFERENCES accounts(psychologist_id),
+  name text NOT NULL,
+  email text NOT NULL CHECK (lower(email) = email),
+  frequency text NOT NULL CHECK (frequency IN ('Semanal','Quinzenal','Avulsa')),
+  fee_cents integer CHECK (fee_cents >= 0),
+  CONSTRAINT unique_patient_email UNIQUE (psychologist_id, email)
+);
+
+CREATE TABLE IF NOT EXISTS availability (
+  psychologist_id uuid PRIMARY KEY REFERENCES accounts(psychologist_id),
+  days smallint[] NOT NULL CHECK (cardinality(days) BETWEEN 1 AND 7),
+  starts_at time NOT NULL,
+  ends_at time NOT NULL,
+  duration integer NOT NULL CHECK (duration > 0),
+  fee_cents integer NOT NULL CHECK (fee_cents >= 0),
+  CHECK (ends_at - starts_at >= duration * interval '1 minute')
+);

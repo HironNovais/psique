@@ -61,3 +61,15 @@ npm run test:browser
 ```
 
 O teste de navegador compila o cliente, abre um servidor HTTP local em porta livre e salva as capturas em `private/evidence/`. Não versionar capturas, credenciais nem dados locais.
+
+### Conferir o consultório
+
+Em **Visão Geral**, abra **Disponibilidade** e escolha os dias, um intervalo de atendimento comum a esses dias, a duração em minutos e o valor em reais. Em **Pacientes**, use **Novo paciente**. Confira o valor sugerido, salve e busque por nome ou e-mail. Na tabela, use as ações de editar e excluir. No celular, deslize a tabela para ver as últimas colunas. O cadastro interno não envia convites nem gera uma conta de portal.
+
+### Recuperar a senha em ambiente local
+
+Em **Área profissional**, escolha **Esqueci minha senha**. Informe o e-mail fictício de uma conta ativa de psicólogo ou Super Admin. A resposta pública é igual para endereços conhecidos e desconhecidos. A aplicação grava uma mensagem JSON apenas na caixa privada de desenvolvimento, sem envio externo. Abra o arquivo mais recente do destinatário em `private/outbox/`. No Compose, consulte a mesma pasta dentro do contêiner com `docker compose exec app ls -lt private/outbox` e `docker compose exec app cat private/outbox/NOME_DO_ARQUIVO.json`.
+
+Acrescente o campo `path` à origem local `http://127.0.0.1:3000` e abra o endereço no navegador. O fragmento após `#` é segredo e sai da barra de endereço ao abrir a tela. Use o link original se precisar recarregar a página. Após trocar a senha, entre novamente. Os arquivos de teste contêm links sensíveis e permanecem na pasta local até serem removidos ou o contêiner ser recriado. Mantenha-os fora do Git e das capturas.
+
+Cada solicitação substitui o link anterior. A validade padrão é de 30 minutos, ajustável em `.env` com `RESET_MINUTES` entre 1 e 1440. Reinicie a aplicação ao alterar o valor ou recrie o serviço no Compose. A solicitação e a confirmação têm limites separados de cinco tentativas por minuto por IP nesta instância.

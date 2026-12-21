@@ -16,8 +16,8 @@ export async function bootstrap(db: Pool, email?: string, password?: string) {
   const data = credentials.parse({ email, password })
   const result = await db.query(
     `INSERT INTO accounts (name, email, role, password_hash, active)
-     SELECT 'Super Admin', $1, 'admin', $2, true
-     WHERE NOT EXISTS (SELECT FROM accounts WHERE role='admin')`,
+     VALUES ('Super Admin', $1, 'admin', $2, true)
+     ON CONFLICT (role) WHERE role='admin' DO NOTHING`,
     [data.email, await hashPassword(data.password)],
   )
   if (!result.rowCount) throw new Error('Já existe um Super Admin.')

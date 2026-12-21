@@ -1,22 +1,42 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Inbox, LogOut, Menu, ShieldCheck, UserPlus, Users, X } from 'lucide-react'
-import { api, Brand, Feedback, Load, message, useData, useForm } from './common.tsx'
+import {
+  Inbox,
+  LogOut,
+  Menu,
+  ShieldCheck,
+  UserPlus,
+  Users,
+  X,
+  LayoutDashboard,
+  CalendarClock,
+  Wallet,
+  CreditCard,
+  Plug,
+  Search,
+} from 'lucide-react'
+import { api, Brand, Feedback, Load, message, useData, useForm, initials } from './common.tsx'
 import type { Profile, Contact, Account } from '../contracts.ts'
+
+import { Overview, PatientDialog, Patients, Settings } from './clinic.tsx'
+import type { Patient, Summary } from '../contracts.ts'
+
+const navigation = [
+  { title: 'Visão Geral', path: '/painel', icon: LayoutDashboard },
+  { title: 'Pacientes', path: '/painel/pacientes', icon: Users },
+  { title: 'Disponibilidade', path: '/painel/disponibilidade', icon: CalendarClock },
+  { title: 'Contatos', path: '/painel/contatos', icon: Inbox },
+]
+const section = navigation.find((n) => n.path === location.pathname) ?? navigation[0]
 
 const accountsPath = 'admin/psychologists'
 
-function initials(name: string) {
-  const parts = name.split(/\s+/)
-  return (parts[0][0] + (parts.length > 1 ? (parts.at(-1)?.[0] ?? '') : '')).toUpperCase()
-}
-
 function Sidebar({
   profile,
-  title,
+  count,
   close,
 }: {
   profile: Profile
-  title: string
+  count?: number
   close?: () => void
 }) {
   const admin = profile.role === 'admin'
@@ -44,10 +64,44 @@ function Sidebar({
       </div>
       <nav>
         <h3>Menu</h3>
-        <a className="button" aria-current="page" href="/painel">
-          {admin ? <Users /> : <Inbox />}
-          {title}
-        </a>
+        {admin ? (
+          <a className="button" aria-current="page" href="/painel">
+            <Users />
+            Psicólogos
+          </a>
+        ) : (
+          <>
+            {navigation.map(({ title, path, icon: Icon }) => (
+              <a
+                key={path}
+                className="button"
+                aria-current={path === section.path ? 'page' : undefined}
+                href={path}
+              >
+                <Icon />
+                {title}
+                {title === 'Pacientes' && count !== undefined && (
+                  <span className="counter">{count}</span>
+                )}
+              </a>
+            ))}
+            <div className="unavailable">
+              <h3>Indisponível</h3>
+              <span>
+                <Wallet />
+                Cobranças
+              </span>
+              <span>
+                <CreditCard />
+                Minha Assinatura
+              </span>
+              <span>
+                <Plug />
+                Integrações
+              </span>
+            </div>
+          </>
+        )}
       </nav>
       <div className="profile">
         <Feedback error={error} />
@@ -263,6 +317,13 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
 
 export function Panel() {
   const { data: profile, error } = useData<Profile>('me')
+  const professional = profile?.role === 'psychologist'
+  const summary = useData<Summary>(professional ? 'summary' : null)
+  const [query, setQuery] = useState('')
+  const showPatients = section.title === 'Pacientes' || query.trim() !== ''
+  const listing = useData<Patient[]>(professional && showPatients ? 'patients' : null)
+  const [editing, setEditing] = useState<Patient>()
+  const [notice, setNotice] = useState('')
   const drawer = useRef<HTMLDialogElement>(null)
   const add = useRef<HTMLButtonElement>(null)
   const [creating, setCreating] = useState(false)
@@ -288,11 +349,41 @@ export function Panel() {
       </main>
     )
   const admin = profile.role === 'admin'
-  const title = admin ? 'Psicólogos' : 'Contatos'
+  const title = admin ? 'Psicólogos' : section.title
+  const subtitle = {
+    'Visão Geral':
+      new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }) +
+      ' · Cadastro de pacientes controlado internamente',
+    Pacientes: 'Cadastro interno do consultório',
+    Contatos: 'Solicitações enviadas pelo formulário público.',
+    Disponibilidade: 'Horários e valores padrão para o atendimento.',
+  }[title]
+  function changed(person: Patient, action: 'create' | 'update' | 'delete') {
+    const delta = action === 'create' ? 1 : action === 'delete' ? -1 : 0
+    listing.setData(
+      (items) =>
+        items &&
+        [
+          ...(action === 'delete' ? [] : [person]),
+          ...items.filter((item) => item.id !== person.id),
+        ].sort((a, b) => a.name.localeCompare(b.name)),
+    )
+    summary.setData((old) => old && { ...old, patients: old.patients + delta })
+    setQuery('')
+    setNotice(
+      { create: 'Cadastro confirmado', update: 'Dados atualizados', delete: 'Cadastro excluído' }[
+        action
+      ] +
+        ' · ' +
+        person.name,
+    )
+    setCreating(false)
+    setEditing(undefined)
+  }
   return (
     <div className="layout">
       <aside>
-        <Sidebar profile={profile} title={title} />
+        <Sidebar profile={profile} count={summary.data?.patients} />
       </aside>
       <dialog
         className="drawer"
@@ -302,7 +393,11 @@ export function Panel() {
           if (e.target === drawer.current) drawer.current.close()
         }}
       >
-        <Sidebar profile={profile} title={title} close={() => drawer.current?.close()} />
+        <Sidebar
+          profile={profile}
+          count={summary.data?.patients}
+          close={() => drawer.current?.close()}
+        />
       </dialog>
       <div className="page">
         <header>
@@ -317,22 +412,48 @@ export function Panel() {
               </button>
               <div>
                 <h1>{title}</h1>
-                <p>
-                  {admin
-                    ? 'Gerencie o acesso dos profissionais ao Psique.'
-                    : 'Solicitações enviadas pelo formulário público.'}
-                </p>
+                <p>{admin ? 'Gerencie o acesso dos profissionais ao Psique.' : subtitle}</p>
               </div>
             </div>
-            {admin && (
+            {admin ? (
               <button ref={add} className="primary" onClick={() => setCreating(true)}>
                 <UserPlus />
                 Novo psicólogo
               </button>
+            ) : (
+              <div className="clinicalActions">
+                {(title === 'Visão Geral' || title === 'Pacientes') && (
+                  <div className="search">
+                    <Search size={16} />
+                    <input
+                      type="search"
+                      value={query}
+                      aria-label="Buscar paciente"
+                      placeholder="Buscar paciente…"
+                      onChange={(event) => setQuery(event.target.value)}
+                    />
+                  </div>
+                )}
+                <button
+                  ref={add}
+                  className="secondary"
+                  disabled={!summary.data || (showPatients && !listing.data)}
+                  onClick={() => setCreating(true)}
+                >
+                  <UserPlus />
+                  Novo paciente
+                </button>
+                {title !== 'Disponibilidade' && (
+                  <a className="button primary" href="/painel/disponibilidade">
+                    <CalendarClock />
+                    Disponibilidade
+                  </a>
+                )}
+              </div>
             )}
           </div>
         </header>
-        <main>
+        <main onChange={() => setNotice('')}>
           {admin ? (
             <Admin
               creating={creating}
@@ -342,7 +463,51 @@ export function Panel() {
               }}
             />
           ) : (
-            <Contacts />
+            <>
+              {notice && (
+                <p role="status" className="notice">
+                  {notice}
+                </p>
+              )}
+              {title === 'Contatos' ? (
+                <Contacts />
+              ) : !summary.data ? (
+                <Load error={summary.error} />
+              ) : showPatients ? (
+                listing.data ? (
+                  <Patients
+                    items={listing.data}
+                    query={query}
+                    create={() => setCreating(true)}
+                    edit={setEditing}
+                    remove={(person) => changed(person, 'delete')}
+                  />
+                ) : (
+                  <Load error={listing.error} />
+                )
+              ) : title === 'Disponibilidade' ? (
+                <Settings
+                  data={summary.data.availability}
+                  saved={(availability) => {
+                    summary.setData((s) => s && { ...s, availability })
+                    setNotice('Disponibilidade salva.')
+                  }}
+                />
+              ) : (
+                <Overview data={summary.data} />
+              )}
+              {(creating || editing) && (
+                <PatientDialog
+                  person={editing}
+                  defaultFee={summary.data?.availability?.fee_cents}
+                  close={() => {
+                    setEditing(undefined)
+                    setCreating(false)
+                  }}
+                  saved={(person) => changed(person, editing ? 'update' : 'create')}
+                />
+              )}
+            </>
           )}
         </main>
       </div>

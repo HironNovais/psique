@@ -15,6 +15,7 @@ COPY --from=build /app/dist ./dist
 COPY --from=build /app/server ./server
 COPY --from=build /app/package.json /app/contracts.ts ./
 ENV HOST=0.0.0.0
+RUN mkdir -p private/outbox && chown node:node private/outbox && chmod 700 private/outbox
 USER node
 EXPOSE 3000
 CMD ["node", "server/start.ts"]

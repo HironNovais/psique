@@ -8,10 +8,13 @@ import { z } from 'zod'
 import { credentials, psychologist, lead, status, type Profile } from '../contracts.ts'
 import { current, hashPassword, login, tokenHash } from './auth.ts'
 
+import { recoveryRoutes } from './recovery.ts'
+import { clinicRoutes } from './clinic.ts'
+
 const limits = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } })
 const fields = 'psychologist_id, name, email, crp, plan, active'
 
-export async function createApp(db: Pool, serveWeb = true) {
+export async function createApp(db: Pool, serveWeb = true, outbox = resolve('private/outbox')) {
   const app = Fastify({ bodyLimit: 8192 })
   await app.register(cookie)
   await app.register(rateLimit, { global: false })
@@ -38,7 +41,9 @@ export async function createApp(db: Pool, serveWeb = true) {
       }
       if (
         error.code === '23505' &&
-        ['accounts_email_key', 'accounts_crp_key'].includes(error.constraint ?? '')
+        ['accounts_email_key', 'accounts_crp_key', 'unique_patient_email'].includes(
+          error.constraint ?? '',
+        )
       ) {
         const field = error.constraint === 'accounts_crp_key' ? 'crp' : 'email'
         return reply
@@ -46,16 +51,14 @@ export async function createApp(db: Pool, serveWeb = true) {
           .send({ message: 'Revise os campos.', fields: { [field]: ['Já cadastrado.'] } })
       }
       const code = error.statusCode ?? 500
-      reply
-        .code(code)
-        .send({
-          message:
-            code === 429
-              ? 'Muitas tentativas. Aguarde um minuto.'
-              : code < 500
-                ? 'Solicitação inválida.'
-                : 'Não foi possível concluir. Tente novamente.',
-        })
+      reply.code(code).send({
+        message:
+          code === 429
+            ? 'Muitas tentativas. Aguarde um minuto.'
+            : code < 500
+              ? 'Solicitação inválida.'
+              : 'Não foi possível concluir. Tente novamente.',
+      })
     },
   )
 
@@ -78,15 +81,14 @@ export async function createApp(db: Pool, serveWeb = true) {
       [data.psychologist_id, data.name, data.email],
     )
     if (!result.rowCount)
-      return reply
-        .code(409)
-        .send({
-          message: 'Profissional indisponível.',
-          fields: { psychologist_id: ['Escolha outro profissional.'] },
-        })
+      return reply.code(409).send({
+        message: 'Profissional indisponível.',
+        fields: { psychologist_id: ['Escolha outro profissional.'] },
+      })
     return reply.code(201).send({ received: true })
   })
 
+  await recoveryRoutes(app, db, outbox)
   app.post('/api/login', limits(10), async (req, reply) => {
     const data = credentials.parse(req.body)
     const token = await login(db, data.email, data.password)
@@ -126,6 +128,11 @@ export async function createApp(db: Pool, serveWeb = true) {
     }
     return user
   }
+  await clinicRoutes(
+    app,
+    db,
+    async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
+  )
   app.get('/api/me', async (req, reply) => {
     const user = await authorize(req, reply)
     if (user) return user
@@ -177,7 +184,10 @@ export async function createApp(db: Pool, serveWeb = true) {
         const { id } = z.object({ id: z.uuid() }).parse(req.params)
         const { active } = status.parse(req.body)
         const result = await db.query(
-          `UPDATE accounts SET active=$2, session_version=session_version+CASE WHEN active<>$2 THEN 1 ELSE 0 END
+          `UPDATE accounts SET active=$2,
+         reset_hash=CASE WHEN active<>$2 THEN NULL ELSE reset_hash END,
+         reset_expires_at=CASE WHEN active<>$2 THEN NULL ELSE reset_expires_at END,
+         session_version=session_version+CASE WHEN active<>$2 THEN 1 ELSE 0 END
          WHERE psychologist_id=$1 AND role='psychologist' RETURNING ${fields}`,
           [id, active],
         )
@@ -195,7 +205,16 @@ export async function createApp(db: Pool, serveWeb = true) {
       const { name } = z.object({ name: z.string().regex(/^[\w.-]+$/) }).parse(req.params)
       return reply.sendFile('assets/' + name)
     })
-    for (const path of ['/', '/entrar', '/painel'])
+    for (const path of [
+      '/',
+      '/entrar',
+      '/recuperar',
+      '/redefinir',
+      '/painel',
+      '/painel/pacientes',
+      '/painel/contatos',
+      '/painel/disponibilidade',
+    ])
       app.get(path, async (_, reply) => reply.sendFile('index.html'))
   }
   return app
