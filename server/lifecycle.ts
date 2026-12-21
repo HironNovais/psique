@@ -182,7 +182,7 @@ export function lifecycleRoutes(
     if (!saved) return conflict(reply)
     const done = saved.existing
       ? saved.done
-      : await reconcile(db, provider, org, 'manual', today, saved.ref)
+      : await reconcile(db, provider, org, 'manual', today, saved.ref, clock)
     return reply.code(done ? 200 : 202).send({ confirmed: !!done })
   })
 
@@ -240,7 +240,7 @@ export function lifecycleRoutes(
     return {
       confirmed:
         data.decision === 'verified_terminal' ||
-        (await reconcile(db, provider, org, 'manual', today, result)),
+        (await reconcile(db, provider, org, 'manual', today, result, clock)),
     }
   })
 }

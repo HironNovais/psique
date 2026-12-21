@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "start": "node --env-file-if-exists=.env server/start.ts",
-    "test": "node --env-file-if-exists=.env --test tests/api.test.ts tests/care.test.ts tests/hours.test.ts tests/preferences.test.ts tests/signup.test.ts tests/team.test.ts tests/organizations.test.ts tests/leads.test.ts tests/google.test.ts tests/billing.test.ts tests/lifecycle.test.ts tests/pricing.test.ts tests/charges.test.ts tests/mail.test.ts",
+    "test": "node --env-file-if-exists=.env --test tests/api.test.ts tests/care.test.ts tests/hours.test.ts tests/preferences.test.ts tests/signup.test.ts tests/team.test.ts tests/organizations.test.ts tests/leads.test.ts tests/google.test.ts tests/billing.test.ts tests/lifecycle.test.ts tests/pricing.test.ts tests/notifications.test.ts tests/charges.test.ts tests/mail.test.ts",
     "test:browser": "npm run build && node --env-file-if-exists=.env --test tests/browser.test.ts"
   },
   "dependencies": {

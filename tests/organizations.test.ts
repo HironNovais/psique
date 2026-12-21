@@ -120,6 +120,13 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
     )
   }
   const before = await snapshot(tables)
+  // As novas colunas não podem atestar publicação ou conciliação retroativas.
+  for (const { record } of before[tables.indexOf('mail_outbox')]) {
+    record.notice_epoch = null
+    record.published_at = null
+  }
+  for (const { record } of before[tables.indexOf('platform_invoices')])
+    record.notice_verified = null
   await initialize(db)
   assert.deepEqual(await snapshot(tables), before)
   for (const table of [

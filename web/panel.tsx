@@ -1,5 +1,7 @@
+import { Notifications, type Inbox as NotificationFeed } from './notifications.tsx'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  Bell,
   Inbox,
   Settings2,
   LogOut,
@@ -52,6 +54,7 @@ const navigation = [
   { title: 'Disponibilidade', path: '/painel/disponibilidade', icon: CalendarClock },
   { title: 'Contatos', path: '/painel/contatos', icon: Inbox },
   { title: 'Minha Assinatura', path: '/painel/assinatura', icon: CreditCard },
+  { title: 'Notificações', path: '/painel/notificacoes', icon: Bell },
   { title: 'Equipe', path: '/painel/equipe', icon: Users },
   { title: 'Configurações', path: '/painel/configuracoes', icon: Settings2 },
   { title: 'Integrações', path: '/painel/integracoes', icon: Plug },
@@ -90,11 +93,13 @@ function Sidebar({
   profile,
   count,
   outstanding,
+  unread,
   sessions,
   close,
 }: {
   profile: Profile
   count?: number
+  unread?: number
   outstanding?: number
   sessions?: number
   close?: () => void
@@ -170,6 +175,11 @@ function Sidebar({
                   )}
                   {title === 'Cobranças' && !!outstanding && (
                     <span className="counter outstanding">{outstanding}</span>
+                  )}
+                  {title === 'Notificações' && !!unread && (
+                    <span className="counter" aria-label={unread + ' não lidas'}>
+                      {unread}
+                    </span>
                   )}
                   {title === 'Pacientes' && count !== undefined && (
                     <span className="counter">{count}</span>
@@ -541,6 +551,16 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
 
 export function Panel() {
   const { data: profile, error, setData: updateProfile } = useData<Profile>('me')
+  const [inboxRevision, refreshInbox] = useState(0)
+  const inbox = useData<NotificationFeed>(
+    profile?.membership_role === 'owner'
+      ? section.title === 'Notificações'
+        ? 'notifications'
+        : 'notifications?count=1'
+      : null,
+    inboxRevision,
+    true,
+  )
   const staff = profile?.role === 'staff'
   const coordinator = staff && profile.membership_role !== 'professional'
   const clinical =
@@ -655,6 +675,7 @@ export function Panel() {
             Pacientes: 'Cadastro interno do consultório',
             Cobranças: 'Controle de recebimentos, pendências e cobranças',
             Contatos: 'Solicitações enviadas pelo formulário público.',
+            Notificações: 'Avisos sobre avaliação, mensalidades e mudanças no plano.',
             'Minha Assinatura': 'Acompanhe seu plano e suas faturas do Psique.',
             'Assinaturas e faturas': 'Receita recorrente e pagamentos dos profissionais.',
             Equipe: 'Gerencie as funções e os acessos da sua equipe.',
@@ -693,6 +714,7 @@ export function Panel() {
           count={summary.data?.patients}
           sessions={sessions}
           outstanding={outstanding}
+          unread={inbox.data?.unread}
         />
       </aside>
       <dialog
@@ -708,6 +730,7 @@ export function Panel() {
           count={summary.data?.patients}
           sessions={sessions}
           outstanding={outstanding}
+          unread={inbox.data?.unread}
           close={() => drawer.current?.close()}
         />
       </dialog>
@@ -734,6 +757,7 @@ export function Panel() {
             (staff && title === 'Integrações') ||
             title === 'Configurações' ||
             title === 'Equipe' ||
+            title === 'Notificações' ||
             (admin && finance) ? null : admin ? (
               <button ref={add} className="primary" onClick={() => setCreating(true)}>
                 <UserPlus />
@@ -886,8 +910,11 @@ export function Panel() {
               {schedule.data && schedule.error && (
                 <Feedback error={'Não foi possível atualizar a agenda. ' + schedule.error} />
               )}
-              {finance ? (
+              {title === 'Notificações' ? (
+                <Notifications feed={inbox} />
+              ) : finance ? (
                 <Billing
+                  onNotice={() => refreshInbox((n) => n + 1)}
                   admin={false}
                   onAccount={(a) =>
                     updateProfile((p) =>

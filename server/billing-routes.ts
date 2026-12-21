@@ -172,7 +172,7 @@ export async function billingRoutes(
     empty.parse(req.query)
     empty.parse(req.body)
     const { id } = param.parse(req.params)
-    return { confirmed: await reconcile(db, provider, id, 'manual', today) }
+    return { confirmed: await reconcile(db, provider, id, 'manual', today, undefined, clock) }
   })
   app.get('/api/subscription', async (req, reply) => {
     const user = await authorize(req, reply, 'billing')

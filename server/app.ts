@@ -1,3 +1,4 @@
+import { notificationRoutes } from './notifications.ts'
 import { appearance, preferenceRoutes } from './preferences.ts'
 import { careAccess } from './care.ts'
 import { type SignupSettings, signupRoutes, signupReviewRoutes } from './signup.ts'
@@ -51,7 +52,7 @@ export async function createApp(
     platform?.mode !== 'production' &&
     (!process.env.ASAAS_PLATFORM_ENV || process.env.ASAAS_PLATFORM_ENV === 'sandbox')
   const delivery = setup ?? (await localSetup(resolve('private/outbox')))
-  const mail = createMail(db, delivery, clock, zone, simulation)
+  const mail = createMail(db, delivery, clock, zone, simulation, platform?.mode ?? null)
   const app = Fastify({ bodyLimit: 8192 })
   await app.register(cookie)
   await app.register(rateLimit, { global: false })
@@ -233,6 +234,14 @@ export async function createApp(
       ? undefined
       : localSecret,
   )
+  notificationRoutes(
+    app,
+    db,
+    platform?.mode ?? null,
+    clock,
+    zone,
+    async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
+  )
   await billingRoutes(app, db, platform, authorize, clock, zone)
   const care = careAccess(app, db, (req, reply) => authorize(req, reply, 'profile'), clock, zone)
   await googleRoutes(app, db, care, google, clock)
@@ -353,6 +362,7 @@ export async function createApp(
       '/equipe/aceitar',
       '/painel/cobrancas',
       '/painel/assinatura',
+      '/painel/notificacoes',
       '/painel/integracoes',
       '/painel/google/retorno',
       '/painel/pacientes',

@@ -1165,3 +1165,87 @@ CREATE TABLE IF NOT EXISTS patient_preferences (
  PRIMARY KEY(psychologist_id,patient_id),
  FOREIGN KEY(psychologist_id,patient_id) REFERENCES patients(psychologist_id,id) ON DELETE CASCADE
 );
+
+-- A central lê os reajustes diretamente na tabela de origem. Não há cópia,
+-- alteração de read_at nem publicação retroativa de e-mail na migração.
+CREATE TABLE IF NOT EXISTS account_notices (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ organization_id uuid NOT NULL REFERENCES organizations(id),
+ recipient uuid NOT NULL REFERENCES accounts(id),
+ reference text REFERENCES platform_subscriptions(reference),
+ event text NOT NULL CHECK(event IN ('trial','confirmed','ended','soon','due','late','settled')),
+ days_before integer,
+ payment_id text REFERENCES platform_invoices(payment_id),
+ due date,
+ cents integer CHECK(cents>0),
+ delivered_at timestamptz NOT NULL,
+ read_at timestamptz,
+ FOREIGN KEY(organization_id,days_before) REFERENCES trial_events(organization_id,days_before),
+ CHECK ((event='trial')=(days_before IS NOT NULL) AND (event='trial')=(reference IS NULL)),
+ CHECK ((event IN ('soon','due','late','settled'))=(payment_id IS NOT NULL)
+   AND (payment_id IS NULL)=(due IS NULL) AND (payment_id IS NULL)=(cents IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS once_per_notice ON account_notices
+ (organization_id,recipient,reference,event,days_before,due) NULLS NOT DISTINCT;
+CREATE INDEX IF NOT EXISTS notice_inbox ON account_notices(organization_id,recipient,delivered_at DESC);
+CREATE INDEX IF NOT EXISTS price_inbox ON platform_notices(recipient,delivered_at DESC);
+
+CREATE OR REPLACE VIEW owner_inbox AS
+ SELECT n.id,n.organization_id,n.recipient,n.reference,s.environment,n.event,
+ n.days_before,t.ends_at,n.payment_id,n.due,n.cents,n.delivered_at,n.read_at,
+ NULL::integer AS version,NULL::integer AS old_cents,NULL::date AS starts,false AS withdrawn
+ FROM account_notices n LEFT JOIN platform_subscriptions s ON s.reference=n.reference AND s.psychologist_id=n.organization_id
+ LEFT JOIN organization_trials t ON n.event='trial' AND t.organization_id=n.organization_id
+ WHERE n.reference IS NULL OR s.reference IS NOT NULL
+ UNION ALL
+ SELECT n.id,s.psychologist_id,n.recipient,n.reference,s.environment,n.event,
+ NULL,NULL,NULL,n.first_due,p.cents,n.delivered_at,n.read_at,
+ n.version,n.old_cents,d.starts,w.version IS NOT NULL
+ FROM platform_notices n JOIN platform_subscriptions s USING(reference)
+ JOIN platform_prices p USING(version) JOIN platform_schedules d USING(version)
+ LEFT JOIN platform_withdrawals w USING(version);
+
+ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS notice_epoch integer,
+ ADD COLUMN IF NOT EXISTS published_at timestamptz;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='mail_outbox'::regclass AND conname='mail_notice_epoch') THEN
+ ALTER TABLE mail_outbox DROP CONSTRAINT mail_valid_kind, DROP CONSTRAINT mail_patient_kind,
+ DROP CONSTRAINT mail_outbox_state_check,
+ ADD CONSTRAINT mail_valid_kind CHECK(kind IN ('signup','team_invite','account_reset','patient_invite','patient_reset','patient_charge','session_reminder','account_notice')),
+ ADD CONSTRAINT mail_patient_kind CHECK ((kind IN ('signup','team_invite','account_reset','account_notice'))=(patient_id IS NULL)),
+ ADD CONSTRAINT mail_notice_epoch CHECK ((kind='account_notice')=(notice_epoch IS NOT NULL)),
+ ADD CONSTRAINT mail_status CHECK (state IN ('pending','sent','discarded') OR (state='uncertain' AND kind='account_notice'));
+ END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION enqueue_owner_notice() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE org uuid;
+BEGIN
+ IF TG_TABLE_NAME='platform_notices' THEN
+  SELECT psychologist_id INTO STRICT org FROM platform_subscriptions WHERE reference=NEW.reference;
+ ELSE
+  org:=NEW.organization_id;
+  IF NEW.reference IS NOT NULL AND NOT EXISTS(
+    SELECT FROM platform_subscriptions s WHERE s.reference=NEW.reference AND s.psychologist_id=org
+    AND (NEW.payment_id IS NULL OR EXISTS(SELECT FROM platform_invoices i WHERE i.subscription_id=s.subscription_id
+       AND i.payment_id=NEW.payment_id AND i.psychologist_id=org AND i.due=NEW.due AND i.cents=NEW.cents))
+  ) THEN RAISE EXCEPTION 'Aviso sem vínculo com a assinatura'; END IF;
+ END IF;
+ INSERT INTO mail_outbox(id,kind,psychologist_id,notice_epoch,created_at)
+ SELECT NEW.id,'account_notice',org,a.session_version,NEW.delivered_at FROM accounts a WHERE a.id=NEW.recipient;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER publish_owner_notice AFTER INSERT ON account_notices
+ FOR EACH ROW EXECUTE FUNCTION enqueue_owner_notice();
+CREATE OR REPLACE TRIGGER publish_price_notice AFTER INSERT ON platform_notices
+ FOR EACH ROW EXECUTE FUNCTION enqueue_owner_notice();
+
+-- Conservar dívida ausente da última leitura sem usá-la para publicar avisos.
+ALTER TABLE platform_invoices ADD COLUMN IF NOT EXISTS notice_verified boolean;
+CREATE OR REPLACE VIEW notice_invoices AS
+ SELECT s.reference,s.environment,s.psychologist_id,i.payment_id,i.cents,i.due,i.status,i.seen_overdue
+ FROM platform_invoices i JOIN platform_subscriptions s USING(psychologist_id,subscription_id)
+ LEFT JOIN platform_stops x USING(reference)
+ WHERE s.phase='linked' AND NOT s.failed AND i.notice_verified
+ AND i.cents=coalesce(contract_cents(s.reference,i.due,i.payment_id),s.cents)
+ AND ((x.kind='subscription' AND i.due<=x.cutoff) OR (x.reference IS NULL AND s.status='ACTIVE'));

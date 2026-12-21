@@ -1,3 +1,4 @@
+import { billingNotices } from './notifications.ts'
 import { applyRate, reserveRate, rateJob, recordRate } from './repricing.ts'
 import { deliverNotices } from './pricing.ts'
 import { stopping, stopRenewal, stopCheckout, finishStop, audit } from './termination.ts'
@@ -106,10 +107,12 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
     const status = item.deleted ? 'DELETED' : item.status
     const result = await tx.query(
       `INSERT INTO platform_invoices AS old
- (payment_id,psychologist_id,subscription_id,cents,due,status,invoice_url,paid_on,seen_overdue)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$6='OVERDUE')
+ (payment_id,psychologist_id,subscription_id,cents,due,status,invoice_url,paid_on,seen_overdue,notice_verified)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$6='OVERDUE',true)
  ON CONFLICT(payment_id) DO UPDATE SET cents=CASE WHEN old.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH')
  THEN old.cents ELSE excluded.cents END,
+ notice_verified=(old.due=excluded.due AND (old.status<>'OVERDUE'
+   OR excluded.status IN ('OVERDUE','RECEIVED','CONFIRMED','RECEIVED_IN_CASH','DELETED'))),
  paid_on=coalesce(excluded.paid_on,old.paid_on),seen_overdue=old.seen_overdue OR excluded.seen_overdue,
  status=CASE WHEN old.status='OVERDUE' AND excluded.status NOT IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH','DELETED')
  THEN old.status ELSE excluded.status END,invoice_url=excluded.invoice_url
@@ -137,7 +140,7 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
   }
   // A ausência de um registro na resposta não comprova quitação.
   await tx.query(
-    `UPDATE platform_invoices SET invoice_url=NULL WHERE psychologist_id=$1 AND subscription_id=$3 AND NOT(payment_id=ANY($2::text[]))`,
+    `UPDATE platform_invoices SET invoice_url=NULL,notice_verified=false WHERE psychologist_id=$1 AND subscription_id=$3 AND NOT(payment_id=ANY($2::text[]))`,
     [owner, [...ids], row.subscription_id],
   )
   // Calcule após importar o lote inteiro. A ordem dos retornos não altera os ciclos.
@@ -175,6 +178,7 @@ export async function reconcile(
       timeZone: process.env.CLINIC_TIMEZONE ?? 'America/Sao_Paulo',
     }).format(new Date()),
   reference?: string,
+  clock = () => new Date(),
 ) {
   const tx = await db.connect()
   let target = reference
@@ -385,6 +389,12 @@ export async function reconcile(
         )
         if (known.rowCount && known.rows[0].payment_id !== first.id) throw invalid()
       }
+      const previouslyLate = (
+        await tx.query(
+          "SELECT payment_id FROM platform_invoices WHERE subscription_id=$1 AND status='OVERDUE'",
+          [id],
+        )
+      ).rows.map((i) => i.payment_id)
       await applyInvoices(tx, provider, row, items)
       if (row.method && !row.converted && initial.length === 1)
         await tx.query(
@@ -452,6 +462,17 @@ export async function reconcile(
           rateProblem || stopped?.clear === false,
         ],
       )
+      if (!rateProblem && stopped?.clear !== false)
+        await billingNotices(
+          tx,
+          target,
+          today(),
+          clock(),
+          items.map((i) => i.id),
+          previouslyLate,
+          !row.converted,
+          !!stopped && stop?.state !== 'stopped',
+        )
       await tx.query(
         `UPDATE platform_events SET processed_at=now() WHERE psychologist_id=$1 AND event_id=ANY($2::text[])`,
         [owner, pending.rows.map((r) => r.event_id)],
@@ -500,7 +521,7 @@ export async function syncBilling(db: Pool, provider: Platform, clock = () => ne
     [provider.mode],
   )
   for (const row of rows.rows)
-    await reconcile(db, provider, row.psychologist_id, 'timer', today, row.reference)
+    await reconcile(db, provider, row.psychologist_id, 'timer', today, row.reference, clock)
 }
 
 export function startBilling(db: Pool, provider: Platform) {

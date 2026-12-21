@@ -1620,3 +1620,43 @@ nav .button[aria-current] {
 .providerReference {
   overflow-wrap: anywhere;
 }
+
+.inboxItem {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 14px;
+}
+.inboxHeading,
+.inboxItem a {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.inboxItem time {
+  display: block;
+  margin: 4px 0 9px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.inboxItem a {
+  width: fit-content;
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dark);
+}
+.inboxItem button {
+  align-self: center;
+}
+@media (max-width: 767px) {
+  .inboxItem {
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: 16px;
+    gap: 10px;
+  }
+  .inboxItem button {
+    grid-column: 2;
+  }
+}

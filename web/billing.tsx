@@ -941,15 +941,20 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
 
 export function Billing({
   admin,
+  onNotice,
   onAccount,
 }: {
   admin: boolean
+  onNotice?: () => void
   onAccount?: (a: Membership) => void
 }) {
   const [version, reload] = useState(0)
   const { data, error } = useData<Finance>('subscription', version, true)
   useEffect(() => {
-    if (data?.accounts[0] && !admin) onAccount?.(data.accounts[0])
+    if (data?.accounts[0] && !admin) {
+      onAccount?.(data.accounts[0])
+      onNotice?.()
+    }
   }, [data])
   const [editingPolicy, editPolicy] = useState<BillingPolicy>()
   const [decision, decide] = useState<Decision>()

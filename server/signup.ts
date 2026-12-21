@@ -294,7 +294,7 @@ export function signupReviewRoutes(admin: FastifyInstance, db: Pool, clock: () =
   })
 }
 
-// Leitura para a futura central. Usar a chave (organization_id, days_before)
+// Leitura da etapa atual da avaliação. Usar a chave (organization_id, days_before)
 // para deduplicar a entrega. Uma etapa vencida substitui o aviso anterior.
 export async function currentTrialNotice(db: Pool, organization: string, now: Date) {
   const {
@@ -304,7 +304,7 @@ export async function currentTrialNotice(db: Pool, organization: string, now: Da
  SELECT e.organization_id,e.days_before,e.due_at,t.ends_at FROM trial_events e
  JOIN organization_trials t USING(organization_id) JOIN organizations o ON o.id=e.organization_id
  WHERE e.organization_id=$1 AND o.active AND e.due_at<=$2
- AND trial_status(o.id,$2)->>'state'<>'converted' ORDER BY e.due_at DESC LIMIT 1`,
+ AND NOT EXISTS(SELECT FROM platform_conversions v WHERE v.psychologist_id=o.id) ORDER BY e.due_at DESC LIMIT 1`,
     [organization, now],
   )
   return notice

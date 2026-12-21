@@ -1,3 +1,5 @@
+import { noticeLetter, trialNotices } from './notifications.ts'
+import type { Platform } from './asaas.ts'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { link, mkdir, open, unlink, lstat } from 'node:fs/promises'
 import { constants } from 'node:fs'
@@ -7,6 +9,7 @@ import { z } from 'zod'
 import { tokenHash } from './auth.ts'
 
 type Kind =
+  | 'account_notice'
   | 'signup'
   | 'team_invite'
   | 'account_reset'
@@ -17,6 +20,7 @@ type Kind =
 type Job = {
   id: string
   kind: Kind
+  notice_epoch: number
   team_invite_id: string
   psychologist_id: string
   patient_id: string
@@ -40,7 +44,8 @@ type Letter = {
   text: string
 }
 // O destino precisa tratar id como chave de idempotência inclusive após uma interrupção.
-export type Delivery = { publish: (id: string, letter: Letter) => Promise<void> }
+export class NotPublished extends Error {}
+export type Delivery = { idempotent?: true; publish: (id: string, letter: Letter) => Promise<void> }
 export type MailSetup = { key: Buffer; delivery: Delivery; minutes?: number }
 
 async function directory(path: string) {
@@ -86,6 +91,7 @@ async function publishFile(dir: string, name: string, data: Buffer) {
 }
 export function localDelivery(dir: string): Delivery {
   return {
+    idempotent: true,
     publish: (id, letter) => publishFile(dir, id + '.json', Buffer.from(JSON.stringify(letter))),
   }
 }
@@ -121,6 +127,7 @@ export function createMail(
   clock: () => Date,
   zone: string,
   simulation: boolean,
+  mode: Platform['mode'] | null = null,
 ) {
   const minutes = z.coerce
     .number()
@@ -162,6 +169,10 @@ export function createMail(
   }
   async function render(tx: PoolClient, j: Job): Promise<Letter | undefined> {
     const base = { type: j.kind, created_at: j.created_at }
+    if (j.kind === 'account_notice') {
+      const notice = await noticeLetter(tx, j, mode, clock, zone)
+      return notice ? { ...base, ...notice } : undefined
+    }
     const reset = {
       subject: 'Redefinição de senha',
       text: 'Abra o link privado para definir uma nova senha. Se você não solicitou a alteração, ignore esta mensagem.',
@@ -343,15 +354,27 @@ export function createMail(
         await tx.query('COMMIT')
         return false
       }
+      // Sem idempotência comprovada, reservar antes de publicar. Se o processo
+      // cair, uma nova execução não pode presumir que nada foi enviado.
+      const guarded = job.kind === 'account_notice' && !setup.delivery.idempotent
+      if (guarded) {
+        await tx.query("UPDATE mail_outbox SET state='uncertain',attempts=attempts+1 WHERE id=$1", [
+          job.id,
+        ])
+        await tx.query('COMMIT')
+        await tx.query('BEGIN')
+        await tx.query('SELECT FROM mail_outbox WHERE id=$1 FOR UPDATE', [job.id])
+      }
       const letter = await render(tx, job)
       if (letter) {
         try {
           await setup.delivery.publish(job.id, letter)
-        } catch {
-          await tx.query(
-            `UPDATE mail_outbox SET attempts=attempts+1,retry_at=clock_timestamp()+interval '15 seconds' WHERE id=$1`,
-            [job.id],
-          )
+        } catch (error) {
+          if (!guarded || error instanceof NotPublished)
+            await tx.query(
+              `UPDATE mail_outbox SET state='pending',attempts=attempts+$2,retry_at=clock_timestamp()+interval '15 seconds' WHERE id=$1`,
+              [job.id, guarded ? 0 : 1],
+            )
           await tx.query('COMMIT')
           return true
         }
@@ -361,10 +384,10 @@ export function createMail(
             [job.psychologist_id, job.patient_id, job.charge_id],
           )
       }
-      await tx.query('UPDATE mail_outbox SET state=$2,attempts=attempts+1 WHERE id=$1', [
-        job.id,
-        letter ? 'sent' : 'discarded',
-      ])
+      await tx.query(
+        'UPDATE mail_outbox SET state=$2,attempts=attempts+$3,published_at=$4 WHERE id=$1',
+        [job.id, letter ? 'sent' : 'discarded', guarded ? 0 : 1, letter ? clock() : null],
+      )
       await tx.query('COMMIT')
       return true
     } catch (e) {
@@ -382,12 +405,14 @@ export function createMail(
         console.error('Mensagem pendente na fila local.')
       }
   }
+  const notices = () => trialNotices(db, clock())
   function start() {
     let stopped = false
     let timer: NodeJS.Timeout
     async function tick() {
       try {
         await reminders()
+        await notices()
         for (let n = 0; !stopped && n < 50; n++) if (!(await run())) break
       } catch {
         console.error('Falha ao processar a fila local.')
@@ -400,5 +425,5 @@ export function createMail(
       clearTimeout(timer)
     }
   }
-  return { issue, run, flush, start, reminders, simulation, minutes }
+  return { issue, run, flush, start, reminders, notices, simulation, minutes }
 }

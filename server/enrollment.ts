@@ -154,7 +154,7 @@ export function enrollmentRoutes(
       )
       return reply.code(202).send({ confirmed: false })
     }
-    const confirmed = await reconcile(db, provider, org, 'manual', today)
+    const confirmed = await reconcile(db, provider, org, 'manual', today, undefined, clock)
     return reply.code(confirmed ? 201 : 202).send({ confirmed })
   })
   app.post('/api/subscription/sync', limits, async (req, reply) => {
@@ -168,8 +168,18 @@ export function enrollmentRoutes(
       [user.organization_id, provider.mode],
     )
     for (const p of past.rows)
-      await reconcile(db, provider, user.organization_id, 'manual', today, p.reference)
-    return { confirmed: await reconcile(db, provider, user.organization_id, 'manual', today) }
+      await reconcile(db, provider, user.organization_id, 'manual', today, p.reference, clock)
+    return {
+      confirmed: await reconcile(
+        db,
+        provider,
+        user.organization_id,
+        'manual',
+        today,
+        undefined,
+        clock,
+      ),
+    }
   })
   app.get('/api/subscription/checkout/:id', async (req, reply) => {
     const user = await authorize(req, reply, 'owner')

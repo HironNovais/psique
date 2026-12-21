@@ -396,6 +396,7 @@ const pages: Record<string, React.ReactNode> = {
   '/painel': <Panel />,
   '/painel/cobrancas': <Panel />,
   '/painel/assinatura': <Panel />,
+  '/painel/notificacoes': <Panel />,
   '/painel/integracoes': <Panel />,
   '/painel/google/retorno': <GoogleReturn />,
   '/equipe/aceitar': <AcceptTeam />,
