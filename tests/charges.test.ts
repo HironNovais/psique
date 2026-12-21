@@ -1,0 +1,222 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readdir, readFile, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fixture } from './fixture.ts'
+import { localCharges } from '../server/charge-provider.ts'
+import { chargeHook } from '../server/charges.ts'
+import { fakePlatform } from './platform-fake.ts'
+import { tokenHash } from '../server/auth.ts'
+
+test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recuperação', async (t) => {
+  let now = new Date('2032-03-01T12:00Z')
+  let lose = false,
+    posts = 0
+  const platform = fakePlatform()
+  const { app, db, admin, outbox, localSecret } = await fixture(
+    t,
+    false,
+    () => now,
+    null,
+    platform.provider,
+    (pool) => {
+      const real = localCharges(pool)
+      return {
+        ...real,
+        async create(row) {
+          posts++
+          await real.create(row)
+          if (lose) throw new Error('resposta perdida')
+        },
+      }
+    },
+  )
+  const call = (url: string, token: string, payload?: object) =>
+    app.inject({
+      url: '/api/' + url,
+      method: payload ? 'POST' : 'GET',
+      headers: { 'x-psique': '1' },
+      cookies: url.startsWith('portal/') ? { psique_patient: token } : { psique: token },
+      payload,
+    })
+  const root = (await call('login', '', admin)).cookies[0].value
+  async function clinic(n: number) {
+    const staff = 'staff' + n
+    const owner = (
+      await db.query(
+        `INSERT INTO accounts(role,email,name,crp,plan,active,password_hash,psychologist_id)
+ VALUES('psychologist',$1,'Teste',$2,'Teste',true,'x',gen_random_uuid()) RETURNING id,psychologist_id`,
+        ['tester' + n + '@example.test', '12/' + n],
+      )
+    ).rows[0]
+    await db.query("INSERT INTO sessions VALUES($1,$2,0,now()+interval '1 hour')", [
+      tokenHash(staff),
+      owner.id,
+    ])
+    const patients = []
+    for (const m of [1, 2]) {
+      const patient_id = (
+        await db.query(
+          `INSERT INTO patients(psychologist_id,name,email,frequency,fee_cents,portal_password) VALUES($1,'Pessoa',$2,'Semanal',12030,'x') RETURNING id`,
+          [owner.psychologist_id, 'person' + m + '@example.test'],
+        )
+      ).rows[0].id
+      const token = 'patient' + n + m
+      await db.query("INSERT INTO patient_sessions VALUES($1,$2,$3,0,0,now()+interval '1 hour')", [
+        tokenHash(token),
+        owner.psychologist_id,
+        patient_id,
+      ])
+      const appointment = async () => {
+        const appointment_id = (
+          await db.query(
+            `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,now(),now()+interval '1 hour','Online') RETURNING id`,
+            [owner.psychologist_id, patient_id],
+          )
+        ).rows[0].id
+        return {
+          appointment_id,
+          patient_id,
+          amount: '120,30',
+          method: 'Pix',
+          revision: 1,
+          due: '2032-03-01',
+        }
+      }
+      patients.push({ token, patient_id, appointment })
+    }
+    return { id: owner.psychologist_id, staff, patients }
+  }
+  const a = await clinic(1),
+    b = await clinic(2)
+  const [p, q] = a.patients
+  const preview = async (token = p.token) => (await call('portal/me', token)).json().charges
+  const list = async (token = a.staff) => (await call('charges', token)).json()
+  const input = await p.appointment()
+  const create = (order: object, who = a.staff) => call('charges', who, order)
+  assert.equal((await create(input, root)).statusCode, 403)
+  assert.equal((await create(input, b.staff)).statusCode, 409)
+  assert.equal((await create({ ...input, patient_id: q.patient_id })).statusCode, 409)
+  assert.equal((await create({ ...input, amount: '0' })).statusCode, 400)
+  assert.equal((await create({ ...input, cardNumber: 'never' })).statusCode, 400)
+  assert.equal((await create({ ...input, due: '2032-02-28' })).statusCode, 400)
+  assert.equal((await list()).choices[0].fee_cents, 12030)
+  const race = await Promise.all([create(input), create(input)])
+  assert.deepEqual(
+    race.map((r) => r.statusCode).sort(),
+    [201, 409],
+    race.map((r) => r.body).join(','),
+  )
+  assert.equal(posts, 1)
+  const outstanding = async (token: string) => (await call('summary', token)).json().outstanding
+  assert.equal(await outstanding(a.staff), 1)
+  assert.equal(await outstanding(b.staff), 0)
+  const [charge] = (await list()).items
+  const path = 'charges/' + charge.id
+  const patientPath = 'portal/' + path
+  assert.equal((await list(b.staff)).items.length, 0)
+  assert.equal((await call('charges?psychologist_id=' + a.id, b.staff)).statusCode, 400)
+  assert.equal((await call(path + '/resend', b.staff, {})).statusCode, 404)
+  assert.equal((await call(path + '/resend', a.staff, {})).statusCode, 200)
+  assert.equal((await list()).items[0].sent, 2)
+  const files = await readdir(outbox)
+  assert.equal(files.length, 2)
+  for (const file of files) {
+    const receipt = JSON.parse(await readFile(join(outbox, file), 'utf8'))
+    assert.equal(receipt.path, '/portal/financeiro#simulacao-' + charge.id)
+    assert.equal(receipt.email, 'person1@example.test')
+    assert.ok(receipt.simulation)
+    assert.equal((await stat(join(outbox, file))).mode & 0o777, 0o600)
+  }
+  for (const other of [q.token, b.patients[0].token]) {
+    assert.deepEqual(await preview(other), [])
+    assert.equal((await call(patientPath, other)).statusCode, 404)
+    assert.equal((await call(patientPath + '/simulate', other, {})).statusCode, 404)
+  }
+  const second = await call(patientPath, p.token)
+  assert.equal(second.statusCode, 200, second.body)
+  assert.doesNotMatch(second.body, /sim_b_|reference|patient_id|psychologist_id|https:/)
+  assert.equal((await call(patientPath + '/simulate', p.token, { amount: 1 })).statusCode, 400)
+  const { payment_id, reference } = (await db.query('SELECT * FROM simulated_payments')).rows[0]
+  const event = {
+    id: 'local-b-evt-1',
+    event: 'PAYMENT_RECEIVED',
+    payment_id,
+    reference,
+    cents: 12030,
+    psychologist_id: a.id,
+  }
+  const notify = (extra: object = {}, token = localSecret) =>
+    app.inject({
+      method: 'POST',
+      url: chargeHook,
+      headers: { 'x-local-charge-token': token },
+      payload: { ...event, ...extra },
+    })
+  assert.equal((await notify({}, platform.provider.webhook)).statusCode, 401)
+  for (const invalid of [
+    { cents: 3 },
+    { psychologist_id: b.id },
+    { reference: 'local-b-' + p.patient_id },
+    { payment_id: 'sim_b_' + p.patient_id },
+  ])
+    assert.equal((await notify(invalid)).statusCode, 409)
+  assert.equal((await notify({ subscription: 'sub_one' })).statusCode, 400)
+  assert.equal((await db.query('SELECT * FROM patient_charge_events')).rowCount, 0)
+  const pair = await Promise.all([notify(), notify()])
+  assert.deepEqual(
+    pair.map((r) => r.statusCode),
+    [200, 200],
+  )
+  assert.equal((await db.query('SELECT * FROM patient_charge_events')).rowCount, 1)
+  assert.equal((await preview())[0].state, 'open')
+  now = new Date('2032-03-02T12:00Z')
+  assert.equal((await preview())[0].state, 'late')
+  assert.equal((await list()).items[0].state, 'late')
+  await db.query("UPDATE simulated_payments SET state='paid'")
+  await notify()
+  assert.equal((await preview())[0].state, 'late')
+  await notify({ id: 'local-b-evt-2' })
+  await notify({ id: 'local-b-evt-3', event: 'PAYMENT_OVERDUE' })
+  assert.equal((await preview())[0].state, 'paid')
+  assert.equal((await call(path + '/resend', a.staff, {})).statusCode, 404)
+  assert.equal((await call(patientPath, p.token)).statusCode, 404)
+  lose = true
+  const boleto = { ...(await p.appointment()), method: 'Boleto', due: '2032-03-03' }
+  assert.equal((await create(boleto)).statusCode, 202)
+  assert.equal((await create(boleto)).statusCode, 409)
+  const recovery = 'charges/' + (await list()).items[1].id + '/reconcile'
+  assert.equal((await preview()).length, 1)
+  await db.query('UPDATE simulated_payments SET cents=1 WHERE appointment_id=$1', [
+    boleto.appointment_id,
+  ])
+  assert.equal((await call(recovery, a.staff, {})).statusCode, 202)
+  await db.query('UPDATE simulated_payments SET cents=12030 WHERE appointment_id=$1', [
+    boleto.appointment_id,
+  ])
+  assert.equal((await call(recovery, a.staff, {})).statusCode, 200)
+  assert.equal(posts, 2)
+  const recovered = (await preview())[0]
+  assert.equal(recovered.method, 'Boleto')
+  const settle = () => call('portal/charges/' + recovered.id + '/simulate', p.token, {})
+  assert.deepEqual(
+    (await Promise.all([settle(), settle()])).map((r) => r.statusCode).sort(),
+    [200, 404],
+  )
+  lose = false
+  const card = { ...(await p.appointment()), method: 'Cartão', due: '2032-03-04' }
+  assert.equal((await create(card)).statusCode, 201)
+  const hosted = 'portal/charges/' + (await preview())[0].id
+  assert.equal((await call(hosted, p.token)).json().simulation, true)
+  await db.query("UPDATE appointments SET status='cancelled' WHERE id=$1", [card.appointment_id])
+  assert.equal((await call(hosted + '/simulate', p.token, {})).statusCode, 404)
+  assert.equal((await preview())[0].state, 'cancelled')
+  assert.equal(await outstanding(a.staff), 0)
+  assert.equal((await call('subscription', root)).json().mrr, 0)
+  assert.equal((await db.query('SELECT * FROM platform_events')).rowCount, 0)
+  assert.equal((await db.query('SELECT * FROM platform_invoices')).rowCount, 0)
+  assert.equal((await call('me', a.staff)).json().billing_blocked, false)
+  await db.query('UPDATE accounts SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
+  assert.equal((await call('charges', a.staff)).statusCode, 403)
+  assert.equal((await call('portal/me', p.token)).statusCode, 401)
+})

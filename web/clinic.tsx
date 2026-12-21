@@ -3,7 +3,6 @@ import {
   CalendarCheck,
   Users,
   Clock,
-  Inbox,
   Wallet,
   UserPlus,
   Pencil,
@@ -16,21 +15,23 @@ import { api, message, Feedback, useForm, initials, Modal } from './common.tsx'
 
 import { SessionCard, type ScheduleAction } from './agenda.tsx'
 
-const money = (cents: number) =>
-  (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+import { money, unpaid, total, type ChargeFeed } from './charges.tsx'
 const inputFee = (cents?: number | null) =>
   cents == null ? '' : (cents / 100).toFixed(2).replace('.', ',')
 const weekdays = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo']
 
 export function Overview({
   data,
+  charges,
   calendar,
   open,
 }: {
   data: Summary
+  charges: ChargeFeed
   calendar: CalendarData
   open: (action: ScheduleAction) => void
 }) {
+  const due = charges.data?.items.filter(unpaid)
   const week = calendar.items.filter((item) => item.this_week && item.status !== 'cancelled')
   const today = week.filter((item) => item.date === calendar.today)
   const completed = week.filter((item) => item.status === 'completed').length
@@ -52,11 +53,11 @@ export function Overview({
       path: 'pacientes',
     },
     {
-      title: 'Contatos',
-      icon: Inbox,
-      value: data.contacts,
-      hint: 'Solicitações recebidas',
-      path: 'contatos',
+      title: 'Receita a receber',
+      icon: Wallet,
+      value: due && total(due),
+      hint: due ? due.length + ' em aberto · Simulação' : 'Simulação local',
+      path: 'cobrancas',
     },
     {
       title: 'Duração da sessão',
@@ -106,10 +107,23 @@ export function Overview({
             <h2>Pendências Financeiras</h2>
             <p>Cobranças de consultas</p>
           </div>
-          <div className="unavailableBody">
-            <Wallet />
-            <p>As cobranças ainda não estão disponíveis.</p>
-          </div>
+          <Feedback error={charges.error} />
+          {due?.length === 0 && <p className="empty">Nenhuma cobrança em aberto.</p>}
+          {due?.slice(0, 4).map((c) => (
+            <div className="row compact dueRow" key={c.id}>
+              <div>
+                <b>{c.name}</b>
+                <small>
+                  {c.state === 'late' ? 'Vencido' : 'Pendente'} ·{' '}
+                  {c.due.split('-').reverse().join('/')}
+                </small>
+              </div>
+              <b>{money(c.cents)}</b>
+            </div>
+          ))}
+          <a className="compact" href="/painel/cobrancas">
+            Ver cobranças simuladas <ArrowRight size={14} />
+          </a>
         </section>
       </div>
     </>

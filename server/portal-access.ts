@@ -157,3 +157,10 @@ export async function accessRoutes(app: FastifyInstance, db: Pool, outbox: strin
     return { authenticated: false }
   })
 }
+
+// O escopo das consultas vem exclusivamente da sessão, inclusive nas mutações.
+export const viewer = `SELECT p.id,p.psychologist_id,p.name,p.email,p.frequency,a.name AS professional,a.crp
+  FROM patient_sessions s JOIN patients p ON p.id=s.patient_id AND p.psychologist_id=s.psychologist_id
+  JOIN accounts a ON a.psychologist_id=p.psychologist_id
+  WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND s.patient_version=p.portal_version
+  AND s.clinic_version=a.portal_version AND a.active AND NOT a.billing_blocked AND p.portal_password IS NOT NULL`

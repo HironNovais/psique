@@ -32,6 +32,9 @@ export async function clinicRoutes(
     return (
       await db.query(
         `SELECT (SELECT count(*)::int FROM patients WHERE psychologist_id=$1) AS patients,
+             (SELECT count(*)::int FROM patient_charges c JOIN appointments ap
+               ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id
+               WHERE c.psychologist_id=$1 AND c.state IN ('open','late') AND ap.status<>'cancelled') AS outstanding,
              (SELECT count(*)::int FROM leads WHERE psychologist_id=$1) AS contacts,
              (SELECT row_to_json(a) FROM (SELECT ${schedule} FROM availability WHERE psychologist_id=$1) a) AS availability`,
         [id],

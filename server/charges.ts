@@ -1,0 +1,315 @@
+import { timingSafeEqual, randomUUID } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { z } from 'zod'
+import type { Pool, PoolClient } from 'pg'
+import type { FastifyInstance, FastifyReply } from 'fastify'
+import { chargeOrder, type Charge } from '../contracts.ts'
+import { tokenHash } from './auth.ts'
+import { portalToken, viewer, type Owner } from './portal-access.ts'
+import type { ChargeProvider, ChargeRequest } from './charge-provider.ts'
+
+export const chargeHook = '/api/webhooks/local/charges'
+const param = z.strictObject({ id: z.uuid() })
+const empty = z.strictObject({})
+const changes = { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }
+const eventBody = z.strictObject({
+  id: z.string().regex(/^local-b-evt-[a-zA-Z0-9_-]{1,100}$/),
+  event: z.enum(['PAYMENT_CREATED', 'PAYMENT_RECEIVED', 'PAYMENT_OVERDUE']),
+  psychologist_id: z.uuid(),
+  reference: z.string().regex(/^local-b-[a-f0-9-]{36}$/),
+  payment_id: z.string().regex(/^sim_b_[a-f0-9-]{36}$/),
+  cents: z.int().positive(),
+})
+type Event = z.infer<typeof eventBody>
+type Stored = ChargeRequest & {
+  id: string
+  payment_id: string | null
+  state: Charge['state']
+  sent: number
+  email: string
+  professional: string
+}
+const linked = `JOIN appointments ap ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id`
+const session = `to_char(ap.starts_at AT TIME ZONE $2,'YYYY-MM-DD HH24:MI')`
+const projection = `c.id,c.due::text,c.cents,c.method,ap.mode,${session} AS session,
+ CASE WHEN c.state='paid' THEN 'paid' WHEN ap.status='cancelled' THEN 'cancelled'
+ WHEN c.state='open' AND c.due<($3::timestamptz AT TIME ZONE $2)::date THEN 'late' ELSE c.state END AS state`
+export const statement = `ARRAY(SELECT row_to_json(item) FROM (
+ SELECT ${projection} FROM patient_charges c ${linked}
+ WHERE c.psychologist_id=v.psychologist_id AND c.patient_id=v.id AND c.state<>'confirming'
+ ORDER BY c.due DESC,c.id) item) AS charges`
+
+async function transaction<T>(db: Pool, work: (tx: PoolClient) => Promise<T>) {
+  const tx = await db.connect()
+  try {
+    await tx.query('BEGIN')
+    const result = await work(tx)
+    await tx.query('COMMIT')
+    return result
+  } catch (error) {
+    await tx.query('ROLLBACK')
+    throw error
+  } finally {
+    tx.release()
+  }
+}
+
+async function locked(tx: PoolClient, owner: string, key: string, byReference = false) {
+  return (
+    await tx.query<Stored>(
+      `SELECT c.*,c.due::text,p.email,a.name AS professional FROM patient_charges c
+ ${linked} JOIN patients p ON p.psychologist_id=c.psychologist_id AND p.id=c.patient_id
+ JOIN accounts a ON a.psychologist_id=c.psychologist_id
+ WHERE c.psychologist_id=$1 AND c.${byReference ? 'reference' : 'id'}=$2 AND ap.status<>'cancelled'
+ AND a.active AND NOT a.billing_blocked FOR UPDATE OF c FOR SHARE OF ap,a,p`,
+      [owner, key],
+    )
+  ).rows[0]
+}
+
+// O evento apenas provoca a leitura. As chaves, a referência e o valor devem coincidir
+// com a reserva local antes de registrar o evento ou liberar uma segunda via.
+async function reconcile(tx: PoolClient, provider: ChargeProvider, row: Stored, event?: Event) {
+  const result = await provider.read(tx, row.psychologist_id, row.reference)
+  if (
+    !result ||
+    result.psychologist_id !== row.psychologist_id ||
+    result.patient_id !== row.patient_id ||
+    result.appointment_id !== row.appointment_id ||
+    result.reference !== row.reference ||
+    result.cents !== row.cents ||
+    result.method !== row.method ||
+    result.due !== row.due ||
+    (row.payment_id && result.payment_id !== row.payment_id) ||
+    (event &&
+      (event.payment_id !== result.payment_id ||
+        event.cents !== row.cents ||
+        event.reference !== row.reference ||
+        event.psychologist_id !== row.psychologist_id))
+  )
+    return false
+  if (event) {
+    const inserted = await tx.query(
+      `INSERT INTO patient_charge_events(event_id,psychologist_id,patient_id,charge_id,kind)
+ VALUES($1,$2,$3,$4,$5) ON CONFLICT(event_id) DO NOTHING`,
+      [event.id, row.psychologist_id, row.patient_id, row.id, event.event],
+    )
+    if (!inserted.rowCount) {
+      return !!(
+        await tx.query(
+          `SELECT 1 FROM patient_charge_events WHERE event_id=$1 AND psychologist_id=$2 AND patient_id=$3 AND charge_id=$4 AND kind=$5`,
+          [event.id, row.psychologist_id, row.patient_id, row.id, event.event],
+        )
+      ).rowCount
+    }
+  }
+  const state = row.state === 'paid' ? 'paid' : result.state
+  await tx.query(
+    'UPDATE patient_charges SET state=$3,payment_id=$4 WHERE psychologist_id=$1 AND id=$2',
+    [row.psychologist_id, row.id, state, result.payment_id],
+  )
+  row.state = state
+  return true
+}
+
+async function deliver(tx: PoolClient, row: Stored, outbox: string) {
+  if (row.state !== 'open' && row.state !== 'late') return false
+  const receipt = {
+    type: 'patient_charge',
+    simulation: true,
+    email: row.email,
+    professional: row.professional,
+    created_at: new Date(),
+    path: '/portal/financeiro#simulacao-' + row.id,
+  }
+  await writeFile(join(outbox, randomUUID() + '.json'), JSON.stringify(receipt), {
+    mode: 0o600,
+    flag: 'wx',
+  })
+  await tx.query('UPDATE patient_charges SET sent=sent+1 WHERE psychologist_id=$1 AND id=$2', [
+    row.psychologist_id,
+    row.id,
+  ])
+  return true
+}
+
+export function chargeRoutes(
+  app: FastifyInstance,
+  db: Pool,
+  authorize: Owner,
+  provider: ChargeProvider,
+  outbox: string,
+  clock: () => Date,
+  zone: string,
+  secret?: string,
+) {
+  const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
+  const missing = (reply: FastifyReply) =>
+    reply.code(404).send({ message: 'Cobrança indisponível.' })
+  const pending = (reply: FastifyReply) => reply.code(202).send({ pending: true })
+  app.get('/api/charges', async (req, reply) => {
+    const owner = await authorize(req, reply)
+    if (!owner) return
+    empty.parse(req.query)
+    const data = await db.query(
+      `SELECT
+ ARRAY(SELECT row_to_json(item) FROM (
+ SELECT ${projection},p.name,c.sent FROM patient_charges c ${linked}
+ JOIN patients p ON p.id=c.patient_id AND p.psychologist_id=c.psychologist_id
+ WHERE c.psychologist_id=$1 ORDER BY c.due,c.id) item) AS items,
+ ARRAY(SELECT row_to_json(choice) FROM (
+ SELECT ap.id AS appointment_id,ap.patient_id,ap.revision,p.name,${session} AS session,coalesce(p.fee_cents,av.fee_cents) AS fee_cents
+ FROM appointments ap JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id
+ LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id
+ WHERE ap.psychologist_id=$1 AND ap.status<>'cancelled' AND NOT EXISTS
+ (SELECT FROM patient_charges c WHERE c.psychologist_id=$1 AND c.appointment_id=ap.id)
+ ORDER BY ap.starts_at DESC,ap.id) choice) AS choices`,
+      [owner, zone, clock()],
+    )
+    return { ...data.rows[0], today: today() }
+  })
+
+  app.post('/api/charges', changes, async (req, reply) => {
+    const owner = await authorize(req, reply)
+    if (!owner) return
+    empty.parse(req.query)
+    const input = chargeOrder.parse(req.body)
+    if (input.due < today())
+      return reply.code(400).send({
+        message: 'Revise os campos.',
+        fields: { due: ['Escolha hoje ou uma data futura.'] },
+      })
+    // A reserva é confirmada antes do envio. Só o vencedor da restrição única pode criar.
+    const {
+      rows: [row],
+    } = await db.query<ChargeRequest & { id: string }>(
+      `INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due)
+ SELECT ap.psychologist_id,ap.patient_id,ap.id,$4,$5,$6 FROM appointments ap JOIN accounts a USING(psychologist_id)
+ WHERE ap.psychologist_id=$1 AND ap.patient_id=$2 AND ap.id=$3 AND ap.revision=$7 AND ap.status<>'cancelled'
+ AND a.active AND NOT a.billing_blocked FOR SHARE OF ap,a
+ ON CONFLICT(psychologist_id,appointment_id) DO NOTHING RETURNING id,psychologist_id,patient_id,appointment_id,reference,cents,method,due::text`,
+      [
+        owner,
+        input.patient_id,
+        input.appointment_id,
+        input.amount,
+        input.method,
+        input.due,
+        input.revision,
+      ],
+    )
+    if (!row)
+      return reply
+        .code(409)
+        .send({ message: 'Consulta indisponível, alterada ou já cobrada. Atualize a lista.' })
+    try {
+      const { id, ...order } = row
+      await provider.create(order)
+      const ok = await transaction(db, async (tx) => {
+        const charge = await locked(tx, owner, id)
+        if (!charge || !(await reconcile(tx, provider, charge))) return false
+        if (!charge.sent) await deliver(tx, charge, outbox)
+        return true
+      })
+      if (ok) return reply.code(201).send({ pending: false })
+    } catch {
+      /* A reserva persiste. Só permitimos conciliar a referência. */
+    }
+    return pending(reply)
+  })
+  for (const action of ['resend', 'reconcile']) {
+    app.post('/api/charges/:id/' + action, changes, async (req, reply) => {
+      const owner = await authorize(req, reply)
+      if (!owner) return
+      empty.parse(req.query)
+      empty.parse(req.body)
+      const { id } = param.parse(req.params)
+      const result = await transaction(db, async (tx) => {
+        const row = await locked(tx, owner, id)
+        if (!row || row.state === 'paid' || (action === 'resend' && row.state === 'confirming'))
+          return 'missing'
+        if (!(await reconcile(tx, provider, row))) return 'pending'
+        if (action === 'resend' || !row.sent) await deliver(tx, row, outbox)
+        return row.state as string
+      })
+      if (result === 'missing') return missing(reply)
+      if (result === 'pending') return pending(reply)
+      return { pending: false, paid: result === 'paid' }
+    })
+  }
+
+  app.post(
+    chargeHook,
+    {
+      onRequest: async (req, reply) => {
+        const token = req.headers['x-local-charge-token']
+        if (
+          !secret ||
+          secret.length < 32 ||
+          typeof token !== 'string' ||
+          !timingSafeEqual(Buffer.from(tokenHash(secret)), Buffer.from(tokenHash(token)))
+        )
+          return reply.code(401).send({ message: 'Não autorizado.' })
+      },
+    },
+    async (req, reply) => {
+      empty.parse(req.query)
+      const event = eventBody.parse(req.body)
+      const ok = await transaction(db, async (tx) => {
+        const row = await locked(tx, event.psychologist_id, event.reference, true)
+        return row && (await reconcile(tx, provider, row, event))
+      })
+      if (!ok) return reply.code(409).send({ message: 'Evento incompatível.' })
+      return { received: true }
+    },
+  )
+
+  // A segunda via e o checkout são locais. O identificador do link não concede acesso.
+  for (const method of ['GET', 'POST'] as const) {
+    app.route({
+      method,
+      url: '/api/portal/charges/:id' + (method === 'POST' ? '/simulate' : ''),
+      ...changes,
+      handler: async (req, reply) => {
+        empty.parse(req.query)
+        if (method === 'POST') empty.parse(req.body)
+        const { id } = param.parse(req.params)
+        const result = await transaction(db, async (tx) => {
+          const {
+            rows: [item],
+          } = await tx.query(
+            `WITH viewer AS (${viewer} FOR SHARE OF a,p,s)
+ SELECT ${projection},c.psychologist_id FROM viewer v JOIN patient_charges c ON c.psychologist_id=v.psychologist_id AND c.patient_id=v.id
+ ${linked} WHERE c.id=$4 AND c.state IN ('open','late') AND ap.status<>'cancelled' FOR UPDATE OF c FOR SHARE OF ap`,
+            [portalToken(req), zone, clock(), id],
+          )
+          if (!item) return
+          const { psychologist_id, ...bill } = item
+          if (method === 'GET') return { ...bill, simulation: true }
+          const row = await locked(tx, psychologist_id, id)
+          if (!row || !row.payment_id) return
+          const confirmed = await tx.query(
+            `UPDATE simulated_payments SET state='paid' WHERE psychologist_id=$1 AND reference=$2 AND payment_id=$3 AND patient_id=$4`,
+            [psychologist_id, row.reference, row.payment_id, row.patient_id],
+          )
+          if (
+            !confirmed.rowCount ||
+            !(await reconcile(tx, provider, row, {
+              id: 'local-b-evt-' + randomUUID(),
+              event: 'PAYMENT_RECEIVED',
+              psychologist_id,
+              reference: row.reference,
+              payment_id: row.payment_id,
+              cents: row.cents,
+            })) ||
+            row.state !== 'paid'
+          )
+            throw new Error('Conciliação indisponível.')
+          return { simulated: true }
+        })
+        return result ?? missing(reply)
+      },
+    })
+  }
+}

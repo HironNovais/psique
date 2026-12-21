@@ -176,3 +176,45 @@ CREATE TABLE IF NOT EXISTS platform_events (
  REFERENCES platform_subscriptions(psychologist_id,subscription_id)
 );
 CREATE INDEX IF NOT EXISTS platform_events_pending ON platform_events(psychologist_id) WHERE processed_at IS NULL;
+
+-- Fluxo B: uma reserva por consulta, sem dependência do faturamento do Psique.
+CREATE UNIQUE INDEX IF NOT EXISTS appointment_recipient ON appointments(psychologist_id,patient_id,id);
+CREATE TABLE IF NOT EXISTS patient_charges (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  psychologist_id uuid NOT NULL,
+  patient_id uuid NOT NULL,
+  appointment_id uuid NOT NULL,
+  reference text NOT NULL UNIQUE DEFAULT ('local-b-' || gen_random_uuid()::text),
+  payment_id text UNIQUE,
+  method text NOT NULL CHECK(method IN ('Pix','Boleto','Cartão')),
+  cents integer NOT NULL CHECK(cents>0),
+  due date NOT NULL,
+  state text NOT NULL DEFAULT 'confirming' CHECK(state IN ('confirming','open','paid','late')),
+  sent integer NOT NULL DEFAULT 0,
+  UNIQUE(psychologist_id,appointment_id),
+  UNIQUE(psychologist_id,patient_id,id),
+  CHECK((state='confirming')=(payment_id IS NULL)),
+  FOREIGN KEY(psychologist_id,patient_id,appointment_id) REFERENCES appointments(psychologist_id,patient_id,id)
+);
+CREATE TABLE IF NOT EXISTS patient_charge_events (
+  event_id text PRIMARY KEY,
+  psychologist_id uuid NOT NULL,
+  patient_id uuid NOT NULL,
+  charge_id uuid NOT NULL,
+  kind text NOT NULL,
+  processed_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY(psychologist_id,patient_id,charge_id) REFERENCES patient_charges(psychologist_id,patient_id,id)
+);
+
+-- Estado canônico do simulador local. Nenhuma URL externa ou instrumento bancário.
+CREATE TABLE IF NOT EXISTS simulated_payments (
+  payment_id text PRIMARY KEY DEFAULT ('sim_b_'||gen_random_uuid()::text),
+  reference text NOT NULL UNIQUE,
+  psychologist_id uuid NOT NULL,
+  patient_id uuid NOT NULL,
+  appointment_id uuid NOT NULL,
+  method text NOT NULL,
+  cents integer NOT NULL CHECK(cents>0),
+  due date NOT NULL,
+  state text NOT NULL DEFAULT 'open' CHECK(state IN ('open','late','paid'))
+);

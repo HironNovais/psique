@@ -6,6 +6,7 @@ import type { TestContext } from 'node:test'
 import { database, initialize, bootstrap } from '../server/db.ts'
 import type { Platform } from '../server/asaas.ts'
 import type { GoogleConfig } from '../server/google.ts'
+import type { ChargeProvider } from '../server/charge-provider.ts'
 import { createApp } from '../server/app.ts'
 
 export async function fixture(
@@ -14,11 +15,13 @@ export async function fixture(
   clock?: () => Date,
   google: GoogleConfig | null = null,
   platform: Platform | null = null,
+  chargeSetup?: (db: ReturnType<typeof database>) => ChargeProvider,
 ) {
   const schema = 'test_' + randomBytes(10).toString('hex')
   const db = database('-c search_path=' + schema)
   const outbox = await mkdtemp(join(tmpdir(), 'psique-test-'))
   t.after(() => rm(outbox, { recursive: true, force: true }))
+  const localSecret = randomBytes(32).toString('hex')
   const app = await createApp(
     db,
     serveWeb,
@@ -27,6 +30,8 @@ export async function fixture(
     clock ? 'America/Sao_Paulo' : undefined,
     google,
     platform,
+    chargeSetup?.(db),
+    localSecret,
   )
   await db.query('CREATE SCHEMA ' + schema)
   t.after(async () => {
@@ -42,5 +47,5 @@ export async function fixture(
   await initialize(db)
   const admin = { email: 'admin@example.test', password: randomBytes(20).toString('hex') }
   await bootstrap(db, admin.email, admin.password)
-  return { app, db, admin, outbox }
+  return { app, db, admin, outbox, localSecret }
 }

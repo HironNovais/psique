@@ -164,7 +164,8 @@ export function Integrations() {
           <div>
             <h2>Asaas</h2>
             <p>
-              Cobranças de pacientes indisponíveis. Para o plano do Psique, acesse Minha Assinatura.
+              Cobranças de pacientes em simulação local. Integração Asaas indisponível para
+              pacientes.
             </p>
           </div>
         </div>

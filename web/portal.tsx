@@ -1,3 +1,4 @@
+import { Statement, unpaid, total } from './charges.tsx'
 import { useRef, useState } from 'react'
 import {
   BadgeCheck,
@@ -106,6 +107,7 @@ function Overview({
   done: number
   open: Open
 }) {
+  const due = data.charges.filter(unpaid)
   const canRequest = next && !next.started && next.request_status !== 'pending'
   const activity = [
     ...data.items.filter((s) => s.status === 'scheduled' && !s.ended),
@@ -182,8 +184,10 @@ function Overview({
               <Receipt />
             </span>
           </div>
-          <strong>Indisponível</strong>
-          <small>Financeiro ainda não integrado</small>
+          <strong>{total(due)}</strong>
+          <small>
+            {due.length} em aberto · <a href="/portal/financeiro">Ver extrato simulado</a>
+          </small>
         </div>
         <div className="card">
           <div className="row">
@@ -406,6 +410,7 @@ export function Portal() {
     )
   const pending = data.items.filter((s) => s.status === 'scheduled' && !s.ended)
   const done = data.items.filter((s) => s.status === 'completed').length
+  const outstanding = data.charges.filter(unpaid).length
   const sidebar = (mobile: boolean) => (
     <div className="sidebar">
       <div className="row">
@@ -427,6 +432,9 @@ export function Portal() {
           >
             <Icon />
             {title}
+            {url === '/portal/financeiro' && outstanding > 0 && (
+              <span className="counter billWarning">{outstanding}</span>
+            )}
             {url === '/portal/sessoes' && <span className="counter">{pending.length}</span>}
           </a>
         ))}
@@ -482,15 +490,13 @@ export function Portal() {
           {location.pathname === '/portal/perfil' ? (
             <Profile data={data} />
           ) : location.pathname === '/portal/financeiro' ? (
-            <>
-              <div className="portalTitle">
-                <h1>Financeiro</h1>
-                <p>Extrato de cobranças e pagamentos</p>
-              </div>
-              <p className="card empty">
-                Financeiro indisponível. A integração de cobranças ainda está pendente.
-              </p>
-            </>
+            <Statement
+              charges={data.charges}
+              paid={() => {
+                setNotice('Pagamento simulado registrado. Nenhum valor foi transferido.')
+                refresh((n) => n + 1)
+              }}
+            />
           ) : location.pathname === '/portal/sessoes' ? (
             <Sessions data={data} open={open} />
           ) : (

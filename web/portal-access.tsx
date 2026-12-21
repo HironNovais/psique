@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react'
 import { MailCheck, LockKeyhole } from 'lucide-react'
 import type { Professional, LinkDetails } from '../contracts.ts'
-import { api, Brand, Feedback, Load, message, useData, useForm } from './common.tsx'
+import { api, chargeFragment, Brand, Feedback, Load, message, useData, useForm } from './common.tsx'
 
 export function PortalLogin({ recover = false }: { recover?: boolean }) {
   const [done, setDone] = useState(false)
   const directory = useData<Professional[]>('professionals')
   const form = useForm(recover ? 'portal/password/request' : 'portal/login', () => {
     if (recover) setDone(true)
-    else location.replace('/portal')
+    else location.replace(chargeFragment() ? '/portal/financeiro' + chargeFragment() : '/portal')
   })
   const chosen = new URLSearchParams(location.search).get('consultorio')
   return (

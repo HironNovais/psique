@@ -96,7 +96,12 @@ export const availability = z
     message: 'O intervalo precisa comportar uma sessão.',
   })
 export type Availability = Omit<z.output<typeof availability>, 'fee'> & { fee_cents: number }
-export type Summary = { patients: number; contacts: number; availability: Availability | null }
+export type Summary = {
+  patients: number
+  outstanding: number
+  contacts: number
+  availability: Availability | null
+}
 
 const slot = z.strictObject({
   date: z.iso
@@ -158,6 +163,7 @@ export type PortalData = {
   frequency: string
   zone: string
   today: string
+  charges: Charge[]
   items: PortalSession[]
 }
 export type LinkDetails = Pick<PortalData, 'email' | 'professional'> & { psychologist_id: string }
@@ -220,3 +226,35 @@ export type Membership = {
   invoices: Bill[]
 }
 export type Finance = { enabled: boolean; today: string; accounts: Membership[]; mrr?: number }
+
+export const chargeOrder = z.strictObject({
+  appointment_id: z.uuid('Escolha uma consulta.'),
+  patient_id: z.uuid('Escolha um paciente.'),
+  revision: z.int().positive(),
+  method: z.enum(['Pix', 'Boleto', 'Cartão'], 'Escolha o meio de pagamento.'),
+  amount: fee.refine((c) => c > 0, 'Informe um valor maior que zero.'),
+  due: z.iso.date('Informe o vencimento.'),
+})
+export type ChargeMethod = z.infer<typeof chargeOrder>['method']
+export type Charge = {
+  id: string
+  method: ChargeMethod
+  cents: number
+  due: string
+  session: string
+  mode: string
+  state: 'open' | 'late' | 'paid' | 'cancelled' | 'confirming'
+}
+export type ClinicCharge = Charge & { name: string; sent: number }
+export type ChargeList = {
+  today: string
+  items: ClinicCharge[]
+  choices: {
+    appointment_id: string
+    patient_id: string
+    revision: number
+    name: string
+    session: string
+    fee_cents: number | null
+  }[]
+}

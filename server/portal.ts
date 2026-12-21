@@ -1,17 +1,12 @@
+import { statement } from './charges.ts'
 import type { FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
 import { callWindow, callAccess, callJoin, callUrl } from './calendar.ts'
 import { meetLink } from './google.ts'
 import { z } from 'zod'
 import { sessionRequest } from '../contracts.ts'
-import { accessRoutes, portalToken, type Owner } from './portal-access.ts'
+import { accessRoutes, portalToken, viewer, type Owner } from './portal-access.ts'
 
-// O escopo das consultas vem exclusivamente da sessão, inclusive nas mutações.
-const viewer = `SELECT p.id,p.psychologist_id,p.name,p.email,p.frequency,a.name AS professional,a.crp
-  FROM patient_sessions s JOIN patients p ON p.id=s.patient_id AND p.psychologist_id=s.psychologist_id
-  JOIN accounts a ON a.psychologist_id=p.psychologist_id
-  WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND s.patient_version=p.portal_version
-  AND s.clinic_version=a.portal_version AND a.active AND NOT a.billing_blocked AND p.portal_password IS NOT NULL`
 const expired = { message: 'Entre novamente no portal.' }
 export async function portalRoutes(
   app: FastifyInstance,
@@ -49,7 +44,7 @@ export async function portalRoutes(
       rows: [data],
     } = await db.query(
       `WITH viewer AS (${viewer})
-    SELECT v.name,v.email,v.frequency,v.professional,v.crp,
+    SELECT v.name,v.email,v.frequency,v.professional,v.crp,${statement},
       to_char($3::timestamptz AT TIME ZONE $2,'YYYY-MM-DD') AS today,
       ARRAY(SELECT row_to_json(item) FROM (
         SELECT ap.id,mode,status,revision,request_status,${callAccess} AS call_access,

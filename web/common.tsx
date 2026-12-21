@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type SubmitEvent, type ReactNode } from 'react'
 import { Leaf, X } from 'lucide-react'
 
+export function chargeFragment() {
+  return /^#simulacao-[a-f0-9-]{36}$/.test(location.hash) ? location.hash : ''
+}
 type Errors = Record<string, string[]>
 class RequestError extends Error {
   fields: Errors = {}
@@ -17,8 +20,16 @@ export async function api<T>(
   })
   if (response.status === 401 && location.pathname.startsWith('/painel'))
     location.replace('/entrar?expirada')
-  if (response.status === 401 && (path === 'portal/me' || path.startsWith('portal/appointments/')))
-    location.replace('/portal/entrar?expirada')
+  if (
+    response.status === 401 &&
+    (path === 'portal/me' ||
+      path.startsWith('portal/appointments/') ||
+      path.startsWith('portal/charges/'))
+  )
+    location.replace(
+      '/portal/entrar?expirada' +
+        (location.pathname === '/portal/financeiro' ? chargeFragment() : ''),
+    )
   const data = await response.json()
   if (!response.ok) {
     const error = new RequestError(data.message)

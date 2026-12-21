@@ -10,6 +10,8 @@ import { current, hashPassword, login, tokenHash } from './auth.ts'
 
 import { billingRoutes, webhookPath } from './billing-routes.ts'
 import { platformFromEnv, type Platform } from './asaas.ts'
+import { chargeRoutes, chargeHook } from './charges.ts'
+import { localCharges, type ChargeProvider } from './charge-provider.ts'
 import { googleRoutes } from './google-routes.ts'
 import { googleFromEnv, type GoogleConfig } from './google.ts'
 import { recoveryRoutes } from './recovery.ts'
@@ -27,6 +29,8 @@ export async function createApp(
   zone = process.env.CLINIC_TIMEZONE ?? 'America/Sao_Paulo',
   google: GoogleConfig | null = googleFromEnv(),
   platform: Platform | null = platformFromEnv(),
+  charges: ChargeProvider = localCharges(db),
+  localSecret = process.env.LOCAL_CHARGE_WEBHOOK_TOKEN,
 ) {
   const app = Fastify({ bodyLimit: 8192 })
   await app.register(cookie)
@@ -43,6 +47,7 @@ export async function createApp(
     // O navegador não envia um cabeçalho personalizado entre origens sem preflight. Sem CORS.
     if (
       request.routeOptions.url !== webhookPath &&
+      request.routeOptions.url !== chargeHook &&
       !['GET', 'HEAD'].includes(request.method) &&
       request.headers['x-psique'] !== '1'
     ) {
@@ -160,6 +165,20 @@ export async function createApp(
     }
     return user
   }
+  chargeRoutes(
+    app,
+    db,
+    async (req, reply) => (await authorize(req, reply, 'psychologist'))?.psychologist_id,
+    charges,
+    outbox,
+    clock,
+    zone,
+    localSecret === platform?.webhook ||
+      localSecret === process.env.ASAAS_PLATFORM_KEY ||
+      localSecret === process.env.ASAAS_PLATFORM_WEBHOOK_TOKEN
+      ? undefined
+      : localSecret,
+  )
   await billingRoutes(app, db, platform, authorize, clock, zone)
   await googleRoutes(
     app,
@@ -270,6 +289,7 @@ export async function createApp(
       '/portal/recuperar',
       '/portal/redefinir',
       '/painel',
+      '/painel/cobrancas',
       '/painel/assinatura',
       '/painel/integracoes',
       '/painel/google/retorno',

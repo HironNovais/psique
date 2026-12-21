@@ -19,16 +19,18 @@ import {
 import { api, Brand, Feedback, Load, message, useData, useForm, initials } from './common.tsx'
 import type { Profile, Contact, Account } from '../contracts.ts'
 
+import { Charges, unpaid } from './charges.tsx'
 import { Billing } from './billing.tsx'
 import { Integrations, MeetingDialog } from './google.tsx'
 import { Overview, PatientDialog, Patients, Settings } from './clinic.tsx'
 import { Agenda, BookingDialog, type ScheduleAction, type Filter } from './agenda.tsx'
-import type { Patient, Summary, CalendarData } from '../contracts.ts'
+import type { Patient, Summary, CalendarData, ChargeList } from '../contracts.ts'
 
 const navigation = [
   { title: 'Visão Geral', path: '/painel', icon: LayoutDashboard },
   { title: 'Pacientes', path: '/painel/pacientes', icon: Users },
   { title: 'Agenda Clínica', path: '/painel/agenda', icon: CalendarDays },
+  { title: 'Cobranças', path: '/painel/cobrancas', icon: Wallet },
   { title: 'Disponibilidade', path: '/painel/disponibilidade', icon: CalendarClock },
   { title: 'Contatos', path: '/painel/contatos', icon: Inbox },
   { title: 'Minha Assinatura', path: '/painel/assinatura', icon: CreditCard },
@@ -42,11 +44,13 @@ const accountsPath = 'admin/psychologists'
 function Sidebar({
   profile,
   count,
+  outstanding,
   sessions,
   close,
 }: {
   profile: Profile
   count?: number
+  outstanding?: number
   sessions?: number
   close?: () => void
 }) {
@@ -110,20 +114,14 @@ function Sidebar({
                       {sessions}
                     </span>
                   )}
+                  {title === 'Cobranças' && !!outstanding && (
+                    <span className="counter outstanding">{outstanding}</span>
+                  )}
                   {title === 'Pacientes' && count !== undefined && (
                     <span className="counter">{count}</span>
                   )}
                 </a>
               ))}
-            {!profile.billing_blocked && (
-              <div className="unavailable">
-                <h3>Indisponível</h3>
-                <span>
-                  <Wallet />
-                  Cobranças
-                </span>
-              </div>
-            )}
           </>
         )}
       </nav>
@@ -349,6 +347,14 @@ export function Panel() {
   const [action, open] = useState<ScheduleAction>()
   const [filter, setFilter] = useState<Filter>('Hoje')
   const [revision, refresh] = useState(0)
+  const [chargeRevision, refreshCharges] = useState(0)
+  const onCharges = section.title === 'Cobranças'
+  const charges = useData<ChargeList>(
+    professional && (onCharges || section.title === 'Visão Geral') ? 'charges' : null,
+    revision + chargeRevision,
+    true,
+  )
+  const outstanding = charges.data?.items.filter(unpaid).length ?? summary.data?.outstanding
   const schedule = useData<CalendarData>(
     professional ? (onAgenda ? 'appointments' : 'appointments/week') : null,
     revision,
@@ -357,7 +363,8 @@ export function Panel() {
   const sessions = schedule.data?.items.filter(
     (item) => item.this_week && item.status !== 'cancelled',
   ).length
-  const showPatients = section.title === 'Pacientes' || (!onAgenda && query.trim() !== '')
+  const showPatients =
+    section.title === 'Pacientes' || (!onCharges && !onAgenda && query.trim() !== '')
   const listing = useData<Patient[]>(professional && showPatients ? 'patients' : null, 0, true)
   const [editing, setEditing] = useState<Patient>()
   const [notice, setNotice] = useState('')
@@ -410,6 +417,7 @@ export function Panel() {
       }) + ' · Cadastro de pacientes controlado internamente',
     'Agenda Clínica': 'Sessões de hoje, próximas consultas e histórico realizado',
     Pacientes: 'Cadastro interno do consultório',
+    Cobranças: 'Controle de recebimentos, pendências e cobranças',
     Contatos: 'Solicitações enviadas pelo formulário público.',
     'Minha Assinatura': 'Acompanhe seu plano e suas faturas do Psique.',
     'Assinaturas e faturas': 'Receita recorrente e pagamentos dos profissionais.',
@@ -442,7 +450,12 @@ export function Panel() {
   return (
     <div className="layout">
       <aside>
-        <Sidebar profile={profile} count={summary.data?.patients} sessions={sessions} />
+        <Sidebar
+          profile={profile}
+          count={summary.data?.patients}
+          sessions={sessions}
+          outstanding={outstanding}
+        />
       </aside>
       <dialog
         className="drawer"
@@ -456,6 +469,7 @@ export function Panel() {
           profile={profile}
           count={summary.data?.patients}
           sessions={sessions}
+          outstanding={outstanding}
           close={() => drawer.current?.close()}
         />
       </dialog>
@@ -484,7 +498,7 @@ export function Panel() {
               </button>
             ) : (
               <div className="clinicalActions">
-                {(title === 'Visão Geral' || title === 'Pacientes' || onAgenda) && (
+                {(title === 'Visão Geral' || title === 'Pacientes' || onCharges || onAgenda) && (
                   <div className="search">
                     <Search size={16} />
                     <input
@@ -540,6 +554,12 @@ export function Panel() {
               )}
               {finance ? (
                 <Billing admin={false} />
+              ) : title === 'Cobranças' ? (
+                <Charges
+                  feed={charges}
+                  query={query}
+                  refresh={() => refreshCharges((n) => n + 1)}
+                />
               ) : title === 'Integrações' ? (
                 <Integrations />
               ) : title === 'Contatos' ? (
@@ -588,7 +608,12 @@ export function Panel() {
                   query={query}
                 />
               ) : (
-                <Overview data={summary.data} calendar={schedule.data} open={open} />
+                <Overview
+                  charges={charges}
+                  data={summary.data}
+                  calendar={schedule.data}
+                  open={open}
+                />
               )}
               {action?.type === 'call' ? (
                 <MeetingDialog

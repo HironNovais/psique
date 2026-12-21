@@ -1155,3 +1155,150 @@ nav .button[aria-current] {
     width: 28%;
   }
 }
+
+.charges small,
+.statement small,
+.dueRow small {
+  display: block;
+  margin-top: 2px;
+}
+.charges td,
+.statement td {
+  color: var(--muted);
+}
+.charges b,
+.statement b {
+  color: #1e1b2e;
+}
+.charges td:last-child button,
+.statement td:last-child button {
+  padding: 8px 12px;
+  min-height: 32px;
+}
+.charges .badge,
+.statement .badge {
+  border: 1px solid #a7f3d0;
+  font-size: 11px;
+}
+.charges .off {
+  border-color: #fde68a;
+}
+.charges .cancelled,
+.statement .cancelled {
+  border-color: #fecdd3;
+}
+.charges .scheduled,
+.statement .scheduled {
+  border-color: var(--line);
+}
+.dueRow {
+  gap: 10px;
+}
+.dueRow > b {
+  color: #ae1539;
+}
+@media (min-width: 840px) {
+  .charges th:first-child {
+    width: 20%;
+  }
+  .charges th:nth-child(2) {
+    width: 19%;
+  }
+  .charges th:nth-child(5) {
+    width: 14%;
+  }
+  .charges th:last-child {
+    width: 18%;
+  }
+  .statement th:first-child {
+    width: 31%;
+  }
+  .statement th:last-child {
+    width: 23%;
+  }
+  .charges th,
+  .charges td,
+  .statement th,
+  .statement td {
+    padding-inline: 14px;
+  }
+  .charges :is(th, td):first-child,
+  .statement :is(th, td):first-child {
+    padding-left: 24px;
+  }
+  .charges :is(th, td):last-child,
+  .statement :is(th, td):last-child {
+    padding-right: 24px;
+  }
+}
+
+.counter.outstanding {
+  color: #a34b05;
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+.chargeHead h2 {
+  font-size: 20px;
+}
+.chargeTotals strong {
+  margin-top: 8px;
+}
+.chargeHead .agendaTabs button {
+  min-height: 32px;
+}
+@media (max-width: 800px) and (min-width: 360px) {
+  :is(.charges, .statement) thead {
+    display: block;
+    background: #f7f5ff;
+    position: static;
+    clip-path: none;
+    height: auto;
+    width: auto;
+  }
+  :is(.charges, .statement) tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 92px;
+    gap: 14px 9px;
+    align-items: center;
+  }
+  .statement tr {
+    grid-template-columns: minmax(0, 1fr) 98px 84px;
+  }
+  :is(.charges, .statement) th {
+    padding: 0;
+    width: auto;
+    text-align: left;
+    font-size: 10px;
+  }
+  :is(.charges, .statement) th:nth-child(n + 4) {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  :is(.charges, .statement) tbody {
+    border-top: 1px solid var(--line);
+  }
+  :is(.charges, .statement) td {
+    font-size: 13px;
+  }
+  :is(.charges, .statement) td[data-label]:before {
+    content: none;
+  }
+  :is(.charges, .statement) tr:hover td {
+    background: transparent;
+  }
+  .charges td:last-child button {
+    width: auto;
+    max-width: 100%;
+    padding-inline: 6px;
+  }
+  .statement td:last-child {
+    grid-column: span 2;
+    text-align: right;
+  }
+  .statement td:last-child button {
+    width: auto;
+  }
+}
