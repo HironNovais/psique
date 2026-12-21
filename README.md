@@ -14,7 +14,7 @@ O PDF é a base histórica; as [decisões aprovadas do proprietário](docs/conte
 - [Experiência](docs/EXPERIENCIA.md) orienta a aplicação das referências visuais lilás.
 - [Retomada](docs/context/RETOMADA.md), [instruções de trabalho](AGENTS.md) e [missão do DOT](docs/context/DOT.md) orientam as próximas entregas.
 
-**Retomada autorizada:** implementar todas as decisões de 21/12/2026 na `main`. A conta Asaas independente do profissional/organização é o modelo aprovado para recebimento de consultas, separado da conta da plataforma. As instruções abaixo descrevem a base auditada `4b41239` enquanto os novos fluxos são implementados; não presumir que as novas regras já funcionam. Credenciais reais e homologação ficam para depois.
+**Retomada autorizada:** implementar todas as decisões de 21/12/2026 na `main`. A conta Asaas independente do profissional/organização é o modelo aprovado para recebimento de consultas, separado da conta da plataforma. O cadastro público inicia uma avaliação local. A contratação pelo titular permanece indisponível. Credenciais reais e homologação ficam para depois.
 
 ## Executar localmente
 
@@ -94,6 +94,29 @@ npm run test:browser
 ```
 
 O teste de navegador compila o cliente, abre um servidor HTTP local em porta livre e salva as capturas em `private/evidence/`. Não versionar capturas, credenciais nem dados locais.
+
+### Criar um consultório pelo site
+
+1. Abra [Psique](http://127.0.0.1:3000/) e escolha **Criar meu consultório**. Informe um e-mail fictício exclusivo, como `titular@example.test`. A opção **Solicitar contato** é para pacientes e não cria conta.
+2. Procure o arquivo `signup` para esse endereço na [caixa privada](#caixa-privada-de-mensagens). Abra o campo `path` após a origem local. O link expira em 24 horas por padrão. Um novo envio substitui o anterior. Aguarde 60 segundos entre envios, com até cinco por e-mail em 24 horas. O pedido dá a mesma resposta para e-mails novos e já cadastrados.
+3. Confira o e-mail. Preencha o nome, o nome público do consultório e a atividade. Use CRP fictício somente em psicologia. Informe um CPF ou CNPJ de teste com dígitos verificadores válidos, como os das [fixtures](tests/signup.test.ts). Crie uma senha de teste, confirme o uso do documento e ative. Não há cartão ou cobrança. Entre pela **Área profissional**. O paciente continua entrando pelo convite do consultório.
+4. Confira o término da avaliação e **Ver plano e contratação**. O prazo começa na ativação. No instante final, novas captações, consultas e pacientes ficam bloqueados. O portal, a agenda existente, a recuperação e as operações de atendimento continuam disponíveis. Não há carência adicional. Suspensão administrativa e débitos têm regras próprias. Os consultórios anteriores à migração mantêm a situação anterior.
+5. Para conferir a revisão, repita com outro e-mail, outro CRP e o mesmo documento. Entre em outro perfil como Super Admin e abra **Cadastros em revisão**. Uma coincidência de documento pode ser encerrada ou, após verificação independente, autorizada **sem avaliação**. Oriente a pessoa a solicitar outro link, repetir os mesmos dados e aceitar explicitamente essa condição. A conta fica com novas entradas restritas até a contratação. E-mails, CRPs e convites pendentes não podem ser transferidos por essa decisão. A análise não envia mensagem externa.
+
+**Configuração local.** Defina em `.env` e reinicie o servidor ou recrie o serviço no Compose. As condições gravadas na ativação não mudam ao modificar o ambiente.
+
+| Variável | Comportamento |
+| --- | --- |
+| `TRIAL_DAYS` | Prazo de 1 a 365 dias de 24 horas, padrão 30. |
+| `TRIAL_NOTICE_DAYS` | Antecedências inteiras separadas por vírgula, padrão `7,3`. O banco agenda uma ocorrência por prazo válido e uma no término. A central e o envio desses avisos ainda não estão ativos. |
+| `SIGNUP_HOURS` | Validade de 1 a 168 horas do link de cadastro, padrão 24. |
+| `SIGNUP_HMAC_KEY` | Chave estável de 32 bytes codificada em 64 dígitos hexadecimais. Gere uma vez em ambiente privado, por exemplo com `openssl rand -hex 32`, antes do primeiro pedido. Nunca compartilhe ou versione a chave. |
+
+Na ausência de chave explícita, a instalação local deriva uma chave separada de `.mail-key` no volume da caixa. Use sempre a mesma configuração e faça backup protegido. A primeira solicitação fixa um identificador da chave no banco. Chave perdida ou divergente bloqueia cadastro e ativação para evitar avaliações duplicadas. Não há rotação automática. O CPF/CNPJ numérico é validado localmente e reduzido a uma assinatura HMAC. A verificação não consulta conselho, Receita ou identidade civil. Proteja também a caixa local, que permite concluir o cadastro.
+
+A contratação pelo site não tem preço configurado nem pagamento habilitado. A criação administrativa anterior fica restrita aos consultórios legados. No futuro checkout, solicite novamente o CPF/CNPJ e os dados de identificação do pagador exigidos pelo Asaas, como o nome. O HMAC não permite recuperar o documento. Dados de cartão devem permanecer no provedor.
+
+Para testar o prazo sem esperar 30 dias, execute `node --env-file-if-exists=.env --test tests/signup.test.ts` em banco de testes. A suíte controla o relógio e usa configurações próprias.
 
 ### Conferir organizações e equipe
 

@@ -1,3 +1,4 @@
+import { type SignupSettings, signupRoutes, signupReviewRoutes } from './signup.ts'
 import { teamRoutes } from './team.ts'
 import { allowed, type Permission, registerPractice, directoryFields } from './organizations.ts'
 import { receiveLead, pendingReviews, keepSeparate } from './leads.ts'
@@ -35,19 +36,20 @@ export async function createApp(
   charges: ChargeProvider = localCharges(db),
   localSecret = process.env.LOCAL_CHARGE_WEBHOOK_TOKEN,
   simulator = process.env.LOCAL_CHARGE_SIMULATION,
+  signup: SignupSettings = {
+    TRIAL_DAYS: process.env.TRIAL_DAYS,
+    TRIAL_NOTICE_DAYS: process.env.TRIAL_NOTICE_DAYS,
+    SIGNUP_HOURS: process.env.SIGNUP_HOURS,
+    SIGNUP_HMAC_KEY: process.env.SIGNUP_HMAC_KEY,
+  },
 ) {
   const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
   const simulation =
     simulator === 'true' &&
     platform?.mode !== 'production' &&
     (!process.env.ASAAS_PLATFORM_ENV || process.env.ASAAS_PLATFORM_ENV === 'sandbox')
-  const mail = createMail(
-    db,
-    setup ?? (await localSetup(resolve('private/outbox'))),
-    clock,
-    zone,
-    simulation,
-  )
+  const delivery = setup ?? (await localSetup(resolve('private/outbox')))
+  const mail = createMail(db, delivery, clock, zone, simulation)
   const app = Fastify({ bodyLimit: 8192 })
   await app.register(cookie)
   await app.register(rateLimit, { global: false })
@@ -130,8 +132,8 @@ export async function createApp(
     async () =>
       (
         await db.query(
-          'SELECT psychologist_id, name, crp FROM office_directory WHERE active AND NOT billing_restricted(billing_blocked,billing_grace_until,$1) ORDER BY name, crp',
-          [today()],
+          'SELECT psychologist_id, name, crp FROM office_directory WHERE active AND NOT billing_restricted(billing_blocked,billing_grace_until,$1,trial_expired(psychologist_id,$2)) ORDER BY name, crp',
+          [today(), clock()],
         )
       ).rows,
   )
@@ -148,7 +150,7 @@ export async function createApp(
   app.post('/api/leads', limits(15), async (req, reply) => {
     z.strictObject({}).parse(req.query)
     const data = lead.parse(req.body)
-    const result = await withCreationAccess(db, data.psychologist_id, today, (tx) =>
+    const result = await withCreationAccess(db, data.psychologist_id, today, clock, (tx) =>
       receiveLead(tx, data, clock),
     )
     if (!result)
@@ -188,7 +190,7 @@ export async function createApp(
   })
 
   async function authorize(req: FastifyRequest, reply: FastifyReply, permission: Permission) {
-    const user = await current(db, req, today())
+    const user = await current(db, req, today(), clock())
     if (!user) {
       reply.code(401).send({ message: 'Entre novamente.' })
       return
@@ -199,6 +201,7 @@ export async function createApp(
     }
     return { ...user, simulation: user.role !== 'staff' && simulation }
   }
+  signupRoutes(app, db, mail, clock, delivery.key, signup)
   teamRoutes(
     app,
     db,
@@ -292,12 +295,14 @@ export async function createApp(
       admin.addHook('onRequest', async (req, reply) => {
         await authorize(req, reply, 'admin')
       })
+      signupReviewRoutes(admin, db, clock)
       admin.get(
         '/psychologists',
         async () =>
           (
             await db.query(`SELECT ${directoryFields} FROM office_directory ORDER BY name, crp`, [
               today(),
+              clock(),
             ])
           ).rows,
       )
@@ -316,9 +321,9 @@ export async function createApp(
         const result = await db.query(
           `WITH changed AS (UPDATE organizations SET active=$3 WHERE id=$2 RETURNING id,active)
            SELECT d.psychologist_id,d.name,d.email,d.crp,d.plan,c.active,
-             billing_restricted(d.billing_blocked,d.billing_grace_until,$1) AS billing_blocked
+             billing_restricted(d.billing_blocked,d.billing_grace_until,$1,trial_expired(d.psychologist_id,$4)) AS billing_blocked,trial_status(d.psychologist_id,$4) AS trial
            FROM changed c JOIN office_directory d ON d.psychologist_id=c.id`,
-          [today(), id, active],
+          [today(), id, active, clock()],
         )
         if (!result.rowCount)
           return reply.code(404).send({ message: 'Profissional não encontrado.' })
@@ -336,6 +341,8 @@ export async function createApp(
     })
     for (const path of [
       '/',
+      '/cadastro',
+      '/cadastro/confirmar',
       '/entrar',
       '/recuperar',
       '/redefinir',

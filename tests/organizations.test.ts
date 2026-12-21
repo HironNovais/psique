@@ -112,7 +112,7 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
     return Promise.all(
       names.map(async (name) => {
         const { rows } = await db.query(
-          `SELECT to_jsonb(t)-'reviewed_by'-'team_invite_id'-'professional_id' AS record FROM ${name} t ORDER BY record`,
+          `SELECT to_jsonb(t)-'reviewed_by'-'team_invite_id'-'professional_id'-'signup_id' AS record FROM ${name} t ORDER BY record`,
         )
         assert.ok(rows.length, name)
         return rows

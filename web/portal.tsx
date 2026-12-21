@@ -121,7 +121,8 @@ function Overview({
           <span className="eyebrow">{dateText(data.today)}</span>
           <h1>Olá, {data.name}</h1>
           <p>
-            Acompanhamento com <strong>{data.professional}</strong> · CRP {data.crp}
+            Acompanhamento com <strong>{data.professional}</strong>
+            {data.crp && ' · CRP ' + data.crp}
           </p>
         </div>
         {canRequest && (
@@ -329,7 +330,7 @@ function Profile({ data }: { data: PortalData }) {
             ['Nome completo', data.name],
             ['E-mail de acesso', data.email],
             ['Frequência', data.frequency],
-            ['CRP do profissional', data.crp],
+            ...(data.crp ? [['CRP do profissional', data.crp]] : []),
           ].map(([label, value]) => (
             <div key={label}>
               <label>

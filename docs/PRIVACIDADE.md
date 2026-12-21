@@ -4,14 +4,14 @@ A [frente 6](MVP.md) adota a organização como limite de acesso. O campo histó
 
 | Perfil | Operações permitidas |
 | --- | --- |
-| Público | Escolher destino ativo para o contato, sujeito à carência. Escolher consultório para login ou recuperação do portal. Um envio de contato nunca autoriza acesso. |
+| Público | Solicitar confirmação de e-mail para um novo consultório. Somente o link privado permite ativar uma identidade nova de titular. Escolher destino ativo para o contato, sujeito à avaliação e à carência. Escolher consultório para login ou recuperação do portal. Um envio de contato nunca autoriza acesso. |
 | Proprietário e profissional titular | Convidar, alterar funções e revogar integrantes da própria organização. Ler e revisar contatos. Administrar pacientes e convites, disponibilidade, agenda, Meet e cobranças de consultas da organização. Consultar a própria assinatura e acessar faturas pagáveis. A restrição financeira bloqueia apenas novas captações, novos pacientes e novos agendamentos. |
 | Profissional adicional | Consultar a lista de contatos da própria organização, sem acesso a revisões ou dados clínicos. |
 | Gestão e secretaria | Consultar contatos, comparar conflitos e registrar a decisão de manter separados na organização. Sem pacientes, agenda, Meet, cobranças, assinatura, credenciais ou administração de contas. |
 | Paciente | Acessar o próprio perfil, sessões, solicitações e extrato. A entrada no Meet exige sessão ativa, vínculo, modalidade, situação da consulta e janela válida. |
 | Super Admin | Cadastrar e suspender organizações, acompanhar planos, assinaturas, faturas e receita da plataforma. Sem vínculo de equipe, contatos, pacientes ou sessões clínicas. |
 
-As [permissões](../server/organizations.ts) são verificadas no servidor. O login da equipe e a recuperação de senha dependem do vínculo ativo. A alteração de papel ou situação do vínculo revoga as sessões e os links de recuperação daquela identidade. A suspensão da organização afeta todos os seus vínculos e o portal. O atraso do titular preserva o acesso do paciente.
+As [permissões](../server/organizations.ts) são verificadas no servidor. O login da equipe e a recuperação de senha dependem do vínculo ativo. A alteração de papel ou situação do vínculo revoga as sessões e os links de recuperação daquela identidade. A suspensão da organização afeta todos os seus vínculos e o portal. O atraso do titular e a avaliação expirada preservam o acesso do paciente. O [cadastro](../server/signup.ts) usa HMAC do documento, mantém a autorização de uso e separa conflitos para revisão pelo Super Admin. O painel de revisão mostra o pedido verificado e o tipo de conflito, sem expor documento, HMAC ou titular do registro anterior. O uso de dados reais exige validar identidade, retenção, privacidade, transporte e gestão de chaves.
 
 A [gestão da equipe](../server/team.ts) não permite nomear outro titular ou administrador, transferir identidade, definir senhas nem excluir o histórico. O convite tem uso único e prazo configurável. O destinatário confirma o consultório e a função antes de obter acesso. O aceite registra a verificação local do e-mail. Uma troca de função desativa o acesso até novo aceite. A auditoria registra organização, autor, destino ou convite, função, ação e instante. Ela não armazena senha nem token.
 

@@ -27,7 +27,7 @@ export function PortalLogin({ recover = false }: { recover?: boolean }) {
         <Brand subtitle="Área do Paciente" />
         <div>
           <h1>{recover ? 'Recuperar senha' : 'Portal do Paciente'}</h1>
-          <p>Selecione o profissional que fez seu cadastro.</p>
+          <p>Selecione o consultório que fez seu cadastro.</p>
         </div>
         {location.search === '?expirada' && (
           <p role="status" className="notice">
@@ -46,14 +46,15 @@ export function PortalLogin({ recover = false }: { recover?: boolean }) {
           <p>Nenhum consultório disponível.</p>
         ) : (
           <form noValidate onSubmit={form.submit}>
-            {form.field('psychologist_id', 'Psicólogo', {
+            {form.field('psychologist_id', 'Consultório', {
               defaultValue: chosen ?? '',
               choices: (
                 <>
-                  <option value="">Escolha um profissional</option>
+                  <option value="">Escolha um consultório</option>
                   {directory.data.map((person) => (
                     <option key={person.psychologist_id} value={person.psychologist_id}>
-                      {person.name} · CRP {person.crp}
+                      {person.name}
+                      {person.crp && ' · CRP ' + person.crp}
                     </option>
                   ))}
                 </>
@@ -155,8 +156,8 @@ export function PortalLink({ reset = false }: { reset?: boolean }) {
           </form>
         )}
         <p>
-          O cadastro no Psique é feito exclusivamente pelo seu psicólogo. Para receber um novo
-          convite, fale com o consultório.
+          O cadastro do paciente é feito pelo consultório. Para receber um novo convite, fale com o
+          consultório.
         </p>
       </div>
     </main>

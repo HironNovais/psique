@@ -205,7 +205,7 @@ export async function appointmentRoutes(
       )
       if (!lock.rowCount) throw new BookingError('Conta indisponível.', undefined, 403)
       await requireOwner(client, owner, req)
-      if (req.method === 'POST' && !(await mayCreate(client, owner, day.format(clock()))))
+      if (req.method === 'POST' && !(await mayCreate(client, owner, day.format(clock()), clock())))
         throw new BookingError('Regularize a assinatura para criar consultas.', undefined, 403)
       const result =
         req.method === 'PATCH'

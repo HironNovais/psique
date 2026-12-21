@@ -25,6 +25,7 @@ export async function fixture(
     delivery?: (local: Delivery) => Delivery
     minutes?: number
     beforeOrganizations?: boolean
+    signup?: import('../server/signup.ts').SignupSettings
   } = {},
 ) {
   const schema = 'test_' + randomBytes(10).toString('hex')
@@ -47,6 +48,7 @@ export async function fixture(
     chargeSetup?.(db),
     localSecret,
     settings.simulation ?? 'false',
+    settings.signup ?? {},
   )
   await db.query('CREATE SCHEMA ' + schema)
   t.after(async () => {

@@ -137,11 +137,13 @@ function Order({
 function State({ account: a }: { account: Membership }) {
   const text = a.status
     ? status[a.status]
-    : a.phase === 'rejected'
-      ? 'Recusada'
-      : a.phase
-        ? 'Em confirmação'
-        : 'Sem assinatura'
+    : a.trial?.state === 'active'
+      ? 'Em avaliação'
+      : a.phase === 'rejected'
+        ? 'Recusada'
+        : a.phase
+          ? 'Em confirmação'
+          : 'Sem assinatura'
   return (
     <div className="subscriptionState">
       <span className={'badge' + (a.status === 'ACTIVE' ? '' : ' off')}>{text}</span>
@@ -203,7 +205,7 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
           <table aria-label="Faturas da plataforma">
             <thead>
               <tr>
-                <th>{admin ? 'Psicólogo' : 'Referência'}</th>
+                <th>{admin ? 'Consultório' : 'Referência'}</th>
                 <th>Vencimento</th>
                 <th>Valor</th>
                 <th>Situação</th>
@@ -215,7 +217,7 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
                 <tr key={i.id}>
                   <td>
                     <strong>{admin ? i.person : 'Mensalidade Psique'}</strong>
-                    {admin && <small>CRP {i.crp}</small>}
+                    {admin && i.crp && <small>CRP {i.crp}</small>}
                   </td>
                   <td data-label="Vencimento">{date(i.due)}</td>
                   <td data-label="Valor">{money(i.cents)}</td>
@@ -381,7 +383,8 @@ export function Billing({ admin }: { admin: boolean }) {
                       <td>
                         <strong>{a.name}</strong>
                         <small>
-                          CRP {a.crp} · {a.plan}
+                          {a.crp && 'CRP ' + a.crp + ' · '}
+                          {a.plan}
                         </small>
                       </td>
                       <td data-label="Mensalidade">
@@ -400,7 +403,9 @@ export function Billing({ admin }: { admin: boolean }) {
                         )}
                       </td>
                       <td>
-                        {!a.phase || a.phase === 'rejected' ? (
+                        {a.trial && !a.phase ? (
+                          <small>Contratação indisponível</small>
+                        ) : !a.phase || a.phase === 'rejected' ? (
                           <button
                             className="secondary"
                             disabled={!a.active || !data.enabled || working}
@@ -455,6 +460,14 @@ export function Billing({ admin }: { admin: boolean }) {
                         <strong>{date(a.next_due)}</strong>
                       </div>
                     )}
+                  </div>
+                ) : a.trial ? (
+                  <div>
+                    <h3>Contratação indisponível</h3>
+                    <p>
+                      O valor mensal e o pagamento ainda não estão disponíveis. Nenhuma cobrança
+                      será feita automaticamente.
+                    </p>
                   </div>
                 ) : (
                   <p>O administrador ainda não criou sua assinatura.</p>

@@ -42,20 +42,21 @@ export async function login(db: Pool, email: string, password: string) {
   if (result.rowCount) return token
 }
 
-export async function current(db: Pool, request: FastifyRequest, today: string) {
+export async function current(db: Pool, request: FastifyRequest, today: string, now: Date) {
   if (!request.cookies.psique) return
   const { rows } = await db.query<Omit<Profile, 'simulation'>>(
     `SELECT CASE WHEN a.role='admin' THEN 'admin' WHEN a.membership_role='owner' THEN 'psychologist'
       ELSE 'staff' END AS role, a.name,a.membership_role,a.organization_name,a.organization_id,
       a.organization_id AS psychologist_id,a.crp,a.activity,
+      CASE WHEN a.membership_role='owner' THEN trial_status(a.organization_id,$3) END AS trial,
       CASE WHEN a.membership_role='owner' THEN a.plan END AS plan,
-      CASE WHEN a.membership_role='owner' THEN billing_restricted(a.billing_blocked,a.billing_grace_until,$2)
+      CASE WHEN a.membership_role='owner' THEN billing_restricted(a.billing_blocked,a.billing_grace_until,$2,trial_expired(a.organization_id,$3))
            ELSE false END AS billing_blocked,
       CASE WHEN a.membership_role='owner' THEN a.billing_grace_until::text END AS grace_until
       FROM account_access a JOIN sessions s ON s.account_id=a.id AND s.version=a.session_version
        AND s.organization_id IS NOT DISTINCT FROM a.organization_id
       WHERE s.token_hash=$1 AND s.expires_at>now()`,
-    [tokenHash(request.cookies.psique), today],
+    [tokenHash(request.cookies.psique), today, now],
   )
   return rows[0]
 }

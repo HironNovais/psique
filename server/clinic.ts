@@ -77,7 +77,7 @@ export async function clinicRoutes(
     const input = patient.parse(req.body)
     const result = await ownerWrite(db, id, req, async (tx) => {
       const today = new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
-      if (!(await mayCreate(tx, id, today))) return null
+      if (!(await mayCreate(tx, id, today, clock()))) return null
       return tx.query(
         `INSERT INTO patients (psychologist_id,name,email,frequency,fee_cents)
      VALUES ($1,$2,$3,$4,$5) RETURNING ${fields}`,

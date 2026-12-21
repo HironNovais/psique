@@ -54,6 +54,7 @@ export const lead = z
   })
 
 export type Profile = {
+  trial?: Trial | null
   grace_until: string | null
   simulation: boolean
   role: 'admin' | 'psychologist' | 'staff'
@@ -67,8 +68,9 @@ export type Profile = {
   crp: string | null
   plan: string | null
 }
-export type Professional = { psychologist_id: string; name: string; crp: string }
+export type Professional = { psychologist_id: string; name: string; crp: string | null }
 export type Account = Professional & {
+  trial?: Trial | null
   email: string
   plan: string
   active: boolean
@@ -197,7 +199,7 @@ export type PortalData = {
   name: string
   email: string
   professional: string
-  crp: string
+  crp: string | null
   frequency: string
   zone: string
   today: string
@@ -215,7 +217,7 @@ export type CallAccess = 'open' | 'early' | 'closed' | 'unavailable'
 export type CalendarState =
   'none' | 'manual' | 'queued' | 'pending' | 'failed' | 'expired' | 'ready'
 
-// CPF ou CNPJ numérico. O número só acompanha o pedido de criação do cliente.
+// CPF ou CNPJ numérico. No cadastro público, somente o HMAC é persistido.
 function validTaxId(value: string) {
   const digits = value.split('').map(Number)
   if (![11, 14].includes(digits.length) || new Set(digits).size === 1) return false
@@ -257,13 +259,14 @@ export type BillingPolicy = {
   reduced_days: number | null
 }
 export type Membership = {
+  trial?: Trial | null
   grace_until: string | null
   late_count: number
   recurring: boolean
   anchor: string | null
   psychologist_id: string
   name: string
-  crp: string
+  crp: string | null
   plan: string
   active: boolean
   billing_blocked: boolean
@@ -386,3 +389,37 @@ export type TeamLog = {
   occurred_at: string
 }
 export type TeamList = { members: TeamEntry[]; invites: TeamEntry[]; history: TeamLog[] }
+
+export type Trial = { ends_at: string; days: number; state: 'active' | 'expired' | 'converted' }
+export type SignupInfo = { days: number; hours: number; cooldown: number }
+export type SignupCheck = SignupInfo & { email: string; exception: boolean }
+export type SignupReview = {
+  id: string
+  email: string
+  name: string
+  organization: string
+  verified_at: string
+  reason: 'identity' | 'invite' | 'registry' | 'document'
+}
+const signupName = name.refine((n) => !n.includes('\0'), 'Informe um nome válido.')
+export const signupActivation = resetPassword
+  .extend({
+    confirmation: z.string(),
+    name: signupName,
+    organization: signupName,
+    document: subscriptionOrder.shape.document,
+    activity: assignment.activity.unwrap(),
+    crp: assignment.crp,
+    without_trial: z.literal('yes').optional(),
+    consent: z.literal('yes', 'Confirme o uso do documento.'),
+    days: z.int().positive(),
+  })
+  .superRefine((v, ctx) => {
+    validAssignment({ ...v, role: 'professional' }, ctx)
+    if (v.confirmation !== v.password)
+      ctx.addIssue({
+        code: 'custom',
+        path: ['confirmation'],
+        message: 'As senhas precisam ser iguais.',
+      })
+  })

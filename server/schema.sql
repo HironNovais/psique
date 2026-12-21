@@ -669,3 +669,88 @@ CREATE OR REPLACE VIEW eligible_team_invites AS
     WHERE t.organization_id=i.organization_id AND t.account_id=i.target_id
     AND t.role<>'owner' AND NOT t.active AND t.revision=i.target_revision AND b.active AND b.email=i.email
  ));
+
+-- Cadastro do titular. Solicitar um link não cria usuário nem reserva um e-mail.
+CREATE TABLE IF NOT EXISTS signup_key (
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+ fingerprint text NOT NULL
+);
+CREATE TABLE IF NOT EXISTS signup_requests (
+ id uuid PRIMARY KEY,
+ email text NOT NULL CHECK(email=lower(btrim(email))),
+ token_hash text UNIQUE,
+ requested_at timestamptz NOT NULL,
+ expires_at timestamptz NOT NULL,
+ verified_at timestamptz,
+ CHECK(verified_at IS NULL OR token_hash IS NULL)
+);
+CREATE INDEX IF NOT EXISTS signup_limit ON signup_requests(email,requested_at);
+CREATE UNIQUE INDEX IF NOT EXISTS signup_current ON signup_requests(email) WHERE token_hash IS NOT NULL;
+
+ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS signup_id uuid;
+DO $$ DECLARE rule record;
+BEGIN
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='mail_outbox'::regclass AND conname='signup_mail') THEN
+  FOR rule IN SELECT conname FROM pg_constraint WHERE conrelid='mail_outbox'::regclass AND contype='c'
+   AND pg_get_constraintdef(oid) LIKE '%account_reset%' AND pg_get_constraintdef(oid) LIKE '%psychologist_id IS NULL%'
+  LOOP EXECUTE format('ALTER TABLE mail_outbox DROP CONSTRAINT %I',rule.conname); END LOOP;
+  ALTER TABLE mail_outbox DROP CONSTRAINT mail_valid_kind, DROP CONSTRAINT mail_patient_kind,
+    ADD CONSTRAINT signup_mail FOREIGN KEY(signup_id) REFERENCES signup_requests(id),
+    ADD CONSTRAINT mail_valid_kind CHECK(kind IN ('signup','team_invite','account_reset','patient_invite','patient_reset','patient_charge','session_reminder')),
+    ADD CONSTRAINT mail_signup_kind CHECK ((kind='signup')=(signup_id IS NOT NULL) AND (signup_id IS NULL OR signup_id=id)),
+    ADD CONSTRAINT mail_organization_kind CHECK ((kind IN ('signup','account_reset'))=(psychologist_id IS NULL)),
+    ADD CONSTRAINT mail_patient_kind CHECK ((kind IN ('signup','team_invite','account_reset'))=(patient_id IS NULL));
+ END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS signup_reviews (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ request_id uuid UNIQUE NOT NULL REFERENCES signup_requests(id),
+ name text NOT NULL, organization text NOT NULL,
+ activity text NOT NULL, crp text,
+ document_tag text NOT NULL,
+ reason text NOT NULL CHECK(reason IN ('identity','invite','registry','document')),
+ decision text CHECK(decision IN ('closed','without_trial')),
+ decided_by uuid REFERENCES accounts(id),
+ decided_at timestamptz,
+ CHECK((decision IS NULL)=(decided_by IS NULL) AND (decision IS NULL)=(decided_at IS NULL)),
+ CHECK(decision IS DISTINCT FROM 'without_trial' OR reason='document')
+);
+-- Ausência de linha indica consultório legado. Zero dias requer revisão explícita.
+CREATE TABLE IF NOT EXISTS organization_trials (
+ organization_id uuid PRIMARY KEY REFERENCES organizations(id),
+ account_id uuid NOT NULL,
+ request_id uuid NOT NULL UNIQUE REFERENCES signup_requests(id),
+ review_id uuid UNIQUE REFERENCES signup_reviews(id),
+ document_tag text NOT NULL,
+ started_at timestamptz NOT NULL, ends_at timestamptz NOT NULL,
+ days integer NOT NULL CHECK(days BETWEEN 0 AND 365),
+ notice_days integer[] NOT NULL,
+ consent_version text NOT NULL,
+ FOREIGN KEY (organization_id,account_id) REFERENCES memberships(organization_id,account_id),
+ CHECK((review_id IS NOT NULL)=(days=0)),
+ CHECK(ends_at=started_at+days*interval '24 hours')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_free_trial ON organization_trials(document_tag) WHERE days>0;
+CREATE TABLE IF NOT EXISTS trial_events (
+ organization_id uuid NOT NULL REFERENCES organization_trials(organization_id),
+ days_before integer NOT NULL CHECK(days_before>=0),
+ due_at timestamptz NOT NULL,
+ PRIMARY KEY(organization_id,days_before)
+);
+CREATE INDEX IF NOT EXISTS trial_due ON trial_events(due_at);
+
+-- Só há conversão após conciliação com pagamento. A dívida permanece independente.
+CREATE OR REPLACE FUNCTION trial_status(org uuid, instant timestamptz)
+RETURNS jsonb LANGUAGE sql STABLE AS $$
+ SELECT jsonb_build_object('ends_at',t.ends_at,'days',t.days,'state',
+ CASE WHEN EXISTS(SELECT FROM platform_subscriptions s JOIN platform_invoices i USING(psychologist_id,subscription_id)
+   WHERE s.psychologist_id=org AND s.phase='linked' AND s.status='ACTIVE'
+     AND i.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH') AND i.cents=s.cents)
+ THEN 'converted' WHEN instant>=t.ends_at THEN 'expired' ELSE 'active' END)
+ FROM organization_trials t WHERE t.organization_id=org
+$$;
+CREATE OR REPLACE FUNCTION trial_expired(org uuid, instant timestamptz)
+RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT coalesce(trial_status(org,instant)->>'state'='expired',false)
+$$;

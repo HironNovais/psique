@@ -1,0 +1,364 @@
+.site .wrap {
+  max-width: 1140px;
+}
+.site main {
+  padding: 0 var(--pad);
+}
+.site .sectionLinks {
+  gap: 28px;
+  font-size: 13px;
+}
+.site .sectionLinks a {
+  color: var(--muted);
+}
+.intro {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: 48px;
+  align-items: center;
+  padding-block: 68px;
+}
+.siteLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--dark);
+  font-weight: 700;
+  font-size: 13px;
+}
+.intro h1 {
+  font-size: clamp(36px, 3.8vw, 56px);
+  line-height: 1.14;
+  letter-spacing: -0.05em;
+  margin: 16px 0 20px;
+}
+.intro h1 span {
+  color: var(--action);
+}
+.intro p,
+.site .hero > div > p {
+  font-size: 17px;
+  line-height: 1.65;
+  max-width: 490px;
+}
+.introActions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 28px;
+}
+.introActions .button,
+.sitePlan .button {
+  min-height: 50px;
+  padding-inline: 20px;
+  font-size: 15px;
+}
+.illustration {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.illustration:before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 48% 52% 58% 42% / 55% 62% 38% 45%;
+  background: linear-gradient(130deg, #e9e2ff, #c9bbff);
+  transform: rotate(-5deg);
+}
+.paper {
+  width: 95%;
+  max-width: 356px;
+  transform: rotate(-4deg);
+  background: white;
+  box-shadow: 0 26px 48px -20px #4125944a;
+  border-radius: 22px;
+  display: grid;
+  gap: 15px;
+  padding: 24px;
+}
+.paper strong {
+  margin-right: auto;
+  font-size: 18px;
+}
+.week {
+  display: flex;
+  justify-content: space-around;
+  color: var(--muted);
+  border-block: 1px solid var(--line);
+  padding: 10px 0;
+  font-weight: 600;
+}
+.week span {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+}
+.week span:nth-child(3) {
+  background: var(--action);
+  color: white;
+  border-radius: 10px;
+}
+.slot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 12px;
+  padding: 14px 12px;
+  background: var(--soft);
+  color: var(--dark);
+  font-weight: 600;
+}
+.slot:last-child {
+  background: #ecfdf5;
+  color: #047857;
+}
+.slot svg:last-child {
+  margin-left: auto;
+  width: 16px;
+}
+.illustrationLeaf {
+  position: absolute;
+  top: 3%;
+  right: 4%;
+  width: 72px;
+  height: 72px;
+  border-radius: 24px;
+  display: grid;
+  place-items: center;
+  background: var(--primary);
+  color: white;
+  transform: rotate(12deg);
+  box-shadow: var(--glow);
+}
+.illustrationLeaf svg {
+  width: 40px;
+  height: 40px;
+}
+.features {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+.features article {
+  padding: 24px;
+}
+.features h2 {
+  font-size: 18px;
+  margin: 16px 0 8px;
+}
+.features p,
+.sitePlan p {
+  line-height: 1.6;
+  font-size: 14px;
+}
+.sitePlan {
+  margin-top: 28px;
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  justify-content: space-between;
+  border-radius: 20px;
+  background: linear-gradient(115deg, #5330c6, #6d4afa);
+  padding: 32px;
+  color: white;
+}
+.sitePlan h2,
+.site .hero h2 {
+  font-size: 24px;
+  margin-bottom: 12px;
+}
+.sitePlan p {
+  color: white;
+  max-width: 600px;
+}
+.sitePlan .button {
+  color: var(--dark);
+  flex-shrink: 0;
+}
+.site .landing {
+  padding: 64px 0;
+  gap: 44px;
+  grid-template-columns: 1fr 1fr;
+}
+.site .hero h2 {
+  margin-top: 12px;
+}
+.site .hero {
+  align-content: start;
+}
+.site .contact h2 {
+  margin-bottom: 20px;
+}
+.signupCard {
+  max-width: 552px;
+  width: 100%;
+  padding: 28px;
+  display: grid;
+  gap: 20px;
+}
+.signupCard h1 {
+  font-size: 22px;
+}
+.signupCard p {
+  font-size: 14px;
+  margin-top: 6px;
+}
+.signupCard small {
+  font-size: 13px;
+}
+.signupCard .teamConsent {
+  margin: 0;
+  line-height: 1.6;
+}
+.signupCard .teamConsent input {
+  min-height: 20px;
+}
+.signupCard a:not(.button) {
+  justify-self: center;
+}
+.signupCard .pair {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.reviewCase {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 24px;
+  border-top: 1px solid var(--line);
+}
+.reviewCase .actions {
+  flex-shrink: 0;
+  max-width: 50%;
+}
+@media (max-width: 950px) {
+  .site .sectionLinks a:not([href='#contato']) {
+    display: none;
+  }
+  .site .sectionLinks a {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    color: var(--dark);
+  }
+
+  .intro {
+    gap: 10px;
+  }
+  .illustration {
+    padding: 12px;
+  }
+  .paper {
+    width: 100%;
+    font-size: 12px;
+    padding: 18px;
+  }
+}
+@media (max-width: 800px) {
+  .site main {
+    max-width: 600px;
+  }
+  .intro,
+  .features,
+  .site .landing {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .intro {
+    padding-block: 36px;
+    gap: 32px;
+  }
+  .intro p,
+  .site .hero > div > p {
+    font-size: 15px;
+  }
+  .illustration {
+    padding: 16px 20px;
+    margin-bottom: 8px;
+  }
+  .illustrationLeaf {
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+  }
+  .illustrationLeaf svg {
+    width: 30px;
+    height: 30px;
+  }
+  .introActions {
+    margin-top: 20px;
+    gap: 10px;
+  }
+  .sitePlan,
+  .reviewCase {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 16px;
+    padding: 20px;
+  }
+  .reviewCase .actions {
+    max-width: none;
+  }
+  .site .landing {
+    padding: 40px 0;
+    gap: 20px;
+  }
+  .site .hero {
+    display: grid;
+  }
+  .features {
+    gap: 12px;
+  }
+  .features article {
+    padding: 18px;
+  }
+  .features h2 {
+    margin-top: 8px;
+  }
+}
+@media (max-width: 560px) {
+  .site header {
+    padding-block: 10px;
+  }
+  .site header .row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .site .publicActions {
+    gap: 2px;
+    justify-content: space-between;
+    width: 100%;
+  }
+  .site .publicActions .button {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+  .signupCard {
+    padding: 20px;
+  }
+  .signupCard .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .intro h1 {
+    font-size: clamp(30px, 8.6vw, 40px);
+  }
+  .paper {
+    gap: 10px;
+  }
+  .slot {
+    font-size: 12px;
+    padding: 12px 8px;
+    gap: 6px;
+  }
+  .slot svg {
+    width: 16px;
+  }
+  .paper strong {
+    font-size: 15px;
+  }
+}

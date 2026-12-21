@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { tokenHash } from './auth.ts'
 
 type Kind =
+  | 'signup'
   | 'team_invite'
   | 'account_reset'
   | 'patient_invite'
@@ -158,6 +159,22 @@ export function createMail(
     const reset = {
       subject: 'Redefinição de senha',
       text: 'Abra o link privado para definir uma nova senha. Se você não solicitou a alteração, ignore esta mensagem.',
+    }
+    if (j.kind === 'signup') {
+      const {
+        rows: [entry],
+      } = await tx.query(
+        'SELECT email,expires_at FROM signup_requests WHERE id=$1 AND token_hash=$2 FOR SHARE',
+        [j.id, tokenHash(token(j.id))],
+      )
+      if (!entry || entry.expires_at <= clock()) return
+      return {
+        ...base,
+        ...entry,
+        path: '/cadastro/confirmar#' + token(j.id),
+        subject: 'Confirme seu e-mail no Psique',
+        text: 'Continue o cadastro de um consultório pelo link privado. Se não solicitou, ignore esta mensagem. O link não altera contas existentes.',
+      }
     }
     if (j.kind === 'team_invite') {
       const {

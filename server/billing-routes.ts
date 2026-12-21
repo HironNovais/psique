@@ -161,10 +161,10 @@ export async function billingRoutes(
     } = await db.query(
       'retry' in input
         ? `UPDATE platform_subscriptions s SET cents=$3,first_due=$4,phase='prepared',failed=false,retry_at=now()
- FROM clinics a WHERE a.psychologist_id=s.psychologist_id AND s.psychologist_id=$1 AND a.active
+ FROM clinics a WHERE a.psychologist_id=s.psychologist_id AND s.psychologist_id=$1 AND a.active AND NOT EXISTS(SELECT FROM organization_trials WHERE organization_id=$1)
  AND s.phase='rejected' AND s.environment=$2 RETURNING s.reference,s.phase,a.name`
         : `INSERT INTO platform_subscriptions(psychologist_id,environment,cents,first_due,phase,retry_at)
- SELECT psychologist_id,$2,$3,$4,'customer',now()+interval '1 minute' FROM clinics WHERE psychologist_id=$1 AND active
+ SELECT psychologist_id,$2,$3,$4,'customer',now()+interval '1 minute' FROM clinics WHERE psychologist_id=$1 AND active AND NOT EXISTS(SELECT FROM organization_trials WHERE organization_id=$1)
  ON CONFLICT(psychologist_id) DO NOTHING
  RETURNING reference,phase,(SELECT name FROM clinics WHERE psychologist_id=$1) AS name`,
       [id, provider.mode, input.amount, input.due],
@@ -210,7 +210,7 @@ export async function billingRoutes(
     const admin = user.role === 'admin'
     const { rows } = await db.query<Membership>(
       `SELECT a.psychologist_id,a.name,a.crp,a.plan,a.active,
- billing_restricted(a.billing_blocked,a.billing_grace_until,$4) AS billing_blocked,a.billing_grace_until::text AS grace_until,
+ billing_restricted(a.billing_blocked,a.billing_grace_until,$4,trial_expired(a.psychologist_id,$5)) AS billing_blocked,trial_status(a.psychologist_id,$5) AS trial,a.billing_grace_until::text AS grace_until,
  s.first_due::text AS anchor, hist.late_count,hist.late_count>=policy.threshold AS recurring,
  s.phase,s.status,s.cents,coalesce(s.next_due,CASE WHEN s.status IS NULL THEN s.first_due END)::text AS next_due,
  coalesce(s.failed,false) AS failed,s.synced_at,
@@ -223,7 +223,7 @@ export async function billingRoutes(
  CROSS JOIN (SELECT threshold,cycles FROM billing_policies WHERE starts_on<=$4 ORDER BY version DESC LIMIT 1) policy
  CROSS JOIN LATERAL (SELECT late_cycles(a.psychologist_id,$4::date,policy.cycles) AS late_count) hist
  WHERE ($1::boolean OR a.psychologist_id=$2) ORDER BY a.name,a.crp`,
-      [admin, user.organization_id, provider?.mode ?? null, today()],
+      [admin, user.organization_id, provider?.mode ?? null, today(), clock()],
     )
     const mrr = admin
       ? rows.reduce((sum, row) => sum + (row.status === 'ACTIVE' ? (row.cents ?? 0) : 0), 0)

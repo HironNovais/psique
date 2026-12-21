@@ -31,6 +31,7 @@ import type { Profile, Contact, LeadReview, Account } from '../contracts.ts'
 
 import { Charges, unpaid } from './charges.tsx'
 import { Billing } from './billing.tsx'
+import { SignupReviews, TrialNotice, trialText } from './signup.tsx'
 import { Team } from './team.tsx'
 import { Integrations, MeetingDialog } from './google.tsx'
 import { Overview, PatientDialog, Patients, Settings } from './clinic.tsx'
@@ -101,7 +102,7 @@ function Sidebar({
           <>
             <a className="button" aria-current={billingPage ? undefined : 'page'} href="/painel">
               <Users />
-              Psicólogos
+              Consultórios
             </a>
             <a
               className="button"
@@ -461,9 +462,10 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
         </p>
       )}
       <Feedback error={failure} />
+      <SignupReviews />
       <Records
-        title="Lista de psicólogos"
-        columns={['Profissional', 'CRP', 'Plano', 'Situação', 'Ação']}
+        title="Lista de consultórios"
+        columns={['Consultório', 'CRP', 'Plano', 'Situação', 'Ação']}
       >
         {data.length > 0 &&
           data.map((a) => (
@@ -477,13 +479,18 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
                   </div>
                 </div>
               </td>
-              <td data-label="CRP">{a.crp}</td>
-              <td data-label="Plano">{a.plan}</td>
+              <td data-label="CRP">{a.crp ?? '—'}</td>
+              <td data-label="Plano">
+                {a.plan}
+                {a.trial && <small>{trialText(a.trial)}</small>}
+              </td>
               <td>
                 <span className={a.active ? 'badge' : 'badge off'}>
                   {a.active ? 'Ativo' : 'Suspenso'}
                 </span>
-                {a.billing_blocked && <small>Restrição de novos cadastros por atraso</small>}
+                {a.billing_blocked && a.trial?.state !== 'expired' && (
+                  <small>Restrição de novos cadastros por atraso</small>
+                )}
               </td>
               <td>
                 <button disabled={!!pending} className="secondary" onClick={() => toggle(a)}>
@@ -543,6 +550,7 @@ export function Panel() {
             location.reload()
           else if (
             next.billing_blocked !== profile.billing_blocked ||
+            next.trial?.state !== profile.trial?.state ||
             next.grace_until !== profile.grace_until
           )
             updateProfile(next)
@@ -571,7 +579,7 @@ export function Panel() {
         ? 'Assinaturas e faturas'
         : 'Minha Assinatura'
       : admin
-        ? 'Psicólogos'
+        ? 'Consultórios'
         : section.title
   const subtitle = staff
     ? profile.organization_name +
@@ -724,7 +732,11 @@ export function Panel() {
             />
           ) : (
             <>
-              {(profile.billing_blocked || profile.grace_until) && (
+              {profile.trial && profile.trial.state !== 'converted' && (
+                <TrialNotice trial={profile.trial} finance={finance} />
+              )}
+              {((profile.billing_blocked && profile.trial?.state !== 'expired') ||
+                profile.grace_until) && (
                 <div
                   className={profile.billing_blocked ? 'notice billWarning' : 'notice'}
                   role="status"

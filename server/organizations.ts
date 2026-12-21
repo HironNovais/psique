@@ -28,7 +28,7 @@ export function allowed(user: Omit<Profile, 'simulation'>, permission: Permissio
 }
 
 export const directoryFields = `psychologist_id,name,email,crp,plan,active,
-  billing_restricted(billing_blocked,billing_grace_until,$1) AS billing_blocked`
+  billing_restricted(billing_blocked,billing_grace_until,$1,trial_expired(psychologist_id,$2)) AS billing_blocked, trial_status(psychologist_id,$2) AS trial`
 
 // O cadastro administrativo atual é específico de psicologia. Uma única
 // instrução impede que erro de e-mail ou de CRP deixe uma organização órfã.

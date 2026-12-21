@@ -25,11 +25,11 @@ export async function bootstrap(db: Pool, email?: string, password?: string) {
 
 // O relógio é consultado após a espera pelo lock. Uma conciliação ou virada
 // de dia entre a abertura do formulário e a escrita não concede acesso antigo.
-export async function mayCreate(tx: PoolClient, owner: string, today: string) {
+export async function mayCreate(tx: PoolClient, owner: string, today: string, now: Date) {
   const access = await tx.query(
     `SELECT 1 FROM organizations WHERE id=$1 AND active
-     AND NOT billing_restricted(billing_blocked,billing_grace_until,$2)`,
-    [owner, today],
+     AND NOT billing_restricted(billing_blocked,billing_grace_until,$2,trial_expired(id,$3))`,
+    [owner, today, now],
   )
   return !!access.rowCount
 }
@@ -38,6 +38,7 @@ export async function withCreationAccess<T>(
   db: Pool,
   owner: string,
   today: () => string,
+  clock: () => Date,
   create: (tx: PoolClient) => Promise<T>,
 ) {
   const tx = await db.connect()
@@ -49,7 +50,7 @@ export async function withCreationAccess<T>(
       'SELECT id FROM organizations WHERE id=$1 AND active FOR NO KEY UPDATE',
       [owner],
     )
-    if (!lock.rowCount || !(await mayCreate(tx, owner, today()))) {
+    if (!lock.rowCount || !(await mayCreate(tx, owner, today(), clock()))) {
       await tx.query('ROLLBACK')
       return null
     }

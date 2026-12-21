@@ -2,6 +2,10 @@ import { useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ArrowRight,
+  Leaf,
+  CalendarDays,
+  Users,
+  Video,
   CircleCheck,
   HeartHandshake,
   LockKeyhole,
@@ -11,7 +15,8 @@ import {
   ShieldCheck,
   UserRound,
 } from 'lucide-react'
-import type { Professional } from '../contracts.ts'
+import { Signup, ActivateSignup } from './signup.tsx'
+import type { Professional, SignupInfo } from '../contracts.ts'
 import { Brand, Feedback, Load, useData, useForm } from './common.tsx'
 import { PortalLogin, PortalLink } from './portal-access.tsx'
 import { GoogleReturn } from './google.tsx'
@@ -24,6 +29,7 @@ import '@fontsource/plus-jakarta-sans/latin-600.css'
 import '@fontsource/plus-jakarta-sans/latin-700.css'
 import './style.css'
 import './portal.css'
+import './site.css'
 
 function ContactForm() {
   const { data, error } = useData<Professional[]>('professionals')
@@ -44,13 +50,14 @@ function ContactForm() {
     )
   return (
     <form noValidate onSubmit={form.submit}>
-      {form.field('psychologist_id', 'Psicólogo', {
+      {form.field('psychologist_id', 'Consultório', {
         choices: (
           <>
-            <option value="">Escolha um profissional</option>
+            <option value="">Escolha um consultório</option>
             {data.map((p) => (
               <option key={p.psychologist_id} value={p.psychologist_id}>
-                {p.name} · CRP {p.crp}
+                {p.name}
+                {p.crp && ' · CRP ' + p.crp}
               </option>
             ))}
           </>
@@ -74,8 +81,7 @@ function ContactForm() {
         placeholder: '+55 (11) 99999-0001',
       })}
       <div className="notice">
-        <ShieldCheck />O contato vai apenas para o profissional escolhido. Nenhuma conta será
-        criada.
+        <ShieldCheck />O contato vai apenas para o consultório escolhido. Nenhuma conta será criada.
       </div>
       <Feedback error={form.error} />
       <button className="primary" disabled={form.pending}>
@@ -87,11 +93,17 @@ function ContactForm() {
 }
 
 function Landing() {
+  const { data, error } = useData<SignupInfo>('signup')
   return (
-    <div className="public">
+    <div className="public site">
       <header>
         <div className="wrap row">
           <Brand />
+          <div className="actions sectionLinks">
+            <a href="#recursos">Funcionalidades</a>
+            <a href="#plano">Plano</a>
+            <a href="#contato">Solicitar contato</a>
+          </div>
           <div className="actions publicActions">
             <a href="/portal/entrar" className="button">
               Área do paciente
@@ -103,41 +115,147 @@ function Landing() {
           </div>
         </div>
       </header>
-      <main className="wrap landing">
-        <section className="hero">
-          <div className="highlight">
-            <HeartHandshake size={32} />
-            <h1>Seu primeiro contato com um psicólogo</h1>
+      <main className="wrap">
+        <section className="intro">
+          <div>
+            <span className="siteLabel">
+              <Leaf />
+              Psique para consultórios
+            </span>
+            <h1>
+              Sua agenda em dia.
+              <br />
+              <span>Mais tempo para ouvir.</span>
+            </h1>
             <p>
-              O Psique conecta você ao consultório do seu psicólogo. Deixe seus dados de contato
-              para conversar sobre o início do atendimento.
+              Organize os horários, acompanhe seus pacientes e receba pedidos de reagendamento em um
+              só lugar.
             </p>
+            <div className="introActions">
+              <a href="/cadastro" className="button primary">
+                Criar meu consultório
+                <ArrowRight />
+              </a>
+              {data && <small>{data.days} dias grátis · Sem cartão</small>}
+            </div>
           </div>
-          <div className="card steps">
-            <h2>Como funciona</h2>
-            <div>
-              <span className="icon">
-                <UserRound />
-              </span>
-              <div>
-                <h3>Escolha um profissional</h3>
-                <p>Confira o nome e o registro no CRP antes de enviar.</p>
+          <div className="illustration" aria-hidden="true">
+            <div className="paper">
+              <div className="row">
+                <span className="icon">
+                  <CalendarDays />
+                </span>
+                <strong>Agenda clínica</strong>
+              </div>
+              <div className="week">
+                {['S', 'T', 'Q', 'Q', 'S'].map((d, i) => (
+                  <span key={i}>{d}</span>
+                ))}
+              </div>
+              <div className="slot">
+                <Video />
+                <span>Consulta online</span>
+                <CircleCheck />
+              </div>
+              <div className="slot">
+                <Users />
+                <span>Atendimento presencial</span>
+                <CircleCheck />
               </div>
             </div>
-            <div>
-              <span className="icon">
-                <Mail />
-              </span>
-              <div>
-                <h3>Aguarde o retorno</h3>
-                <p>O psicólogo poderá usar o canal informado para combinar o atendimento.</p>
-              </div>
+            <div className="illustrationLeaf">
+              <Leaf />
             </div>
           </div>
         </section>
-        <section className="card contact">
-          <h2>Solicitar contato</h2>
-          <ContactForm />
+        <section className="features" id="recursos" aria-label="Funcionalidades">
+          <article className="card">
+            <span className="icon">
+              <CalendarDays />
+            </span>
+            <h2>Agenda clínica</h2>
+            <p>Defina os dias de atendimento, a duração das sessões e os horários disponíveis.</p>
+          </article>
+          <article className="card">
+            <span className="icon">
+              <ShieldCheck />
+            </span>
+            <h2>Portal do paciente</h2>
+            <p>
+              Envie um convite para que cada paciente acompanhe as próprias sessões e solicite
+              mudanças.
+            </p>
+          </article>
+          <article className="card">
+            <span className="icon">
+              <Users />
+            </span>
+            <h2>Equipe do consultório</h2>
+            <p>
+              Convide colegas para acompanhar os contatos e defina quem pode revisar cadastros em
+              conflito.
+            </p>
+          </article>
+        </section>
+        <section className="sitePlan" id="plano">
+          <div>
+            <h2>Um plano mensal por consultório</h2>
+            <p>Sem tarifa por paciente ou por integrante da equipe.</p>
+            {data ? (
+              <p>
+                Experimente por {data.days} dias sem cartão. A contratação ainda está indisponível.
+                O preço será informado antes de qualquer cobrança.
+              </p>
+            ) : (
+              <Load error={error} />
+            )}
+          </div>
+          <a href="/cadastro" className="button">
+            Começar avaliação
+            <ArrowRight />
+          </a>
+        </section>
+        <section className="landing" id="contato">
+          <div className="hero">
+            <div>
+              <span className="siteLabel">
+                <HeartHandshake />
+                Para pacientes
+              </span>
+              <h2>Fale com um consultório</h2>
+              <p>
+                Escolha o consultório e deixe seu contato. A equipe poderá falar com você sobre o
+                início do atendimento.
+              </p>
+            </div>
+            <div className="card steps">
+              <div>
+                <span className="icon">
+                  <UserRound />
+                </span>
+                <div>
+                  <h3>Confira o destinatário</h3>
+                  <p>Verifique o nome do consultório e o CRP, quando houver.</p>
+                </div>
+              </div>
+              <div>
+                <span className="icon">
+                  <Mail />
+                </span>
+                <div>
+                  <h3>Já recebeu um convite?</h3>
+                  <p>
+                    Use o link enviado pelo consultório para definir sua senha. Depois, acesse o{' '}
+                    <a href="/portal/entrar">portal do paciente</a>.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="card contact">
+            <h2>Solicitar contato</h2>
+            <ContactForm />
+          </div>
         </section>
       </main>
     </div>
@@ -169,6 +287,7 @@ function Login() {
             <ArrowRight />
           </button>
         </form>
+        <a href="/cadastro">Criar meu consultório</a>
         <a href="/recuperar">Esqueci minha senha</a>
         <a href="/">Voltar ao início</a>
       </div>
@@ -226,6 +345,8 @@ function Recovery({ reset = false }: { reset?: boolean }) {
 
 const pages: Record<string, React.ReactNode> = {
   '/': <Landing />,
+  '/cadastro': <Signup />,
+  '/cadastro/confirmar': <ActivateSignup />,
   '/entrar': <Login />,
   '/recuperar': <Recovery />,
   '/redefinir': <Recovery reset />,
