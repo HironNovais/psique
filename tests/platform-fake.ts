@@ -17,6 +17,14 @@ export function fakePlatform() {
   const provider: Platform = {
     mode: 'sandbox',
     webhook: randomBytes(32).toString('hex'),
+    async updateSubscription(id, cents) {
+      subscriptions.get(id)!.value = cents
+    },
+    async updatePayment(i, cents) {
+      const b = invoices.get(i.subscription)!.find((b) => b.id === i.id)!
+      if (b.deleted || b.status !== 'PENDING') throw new Error('Fatura alterada')
+      b.value = cents
+    },
     async deactivate(id) {
       subscriptions.get(id)!.status = 'INACTIVE'
       return id

@@ -26,12 +26,7 @@ const confirm = z.strictObject({
 const empty = z.strictObject({})
 const limits = { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }
 
-export async function price(db: Pool) {
-  return (
-    (await db.query('SELECT version,cents FROM platform_prices ORDER BY version DESC LIMIT 1'))
-      .rows[0] ?? null
-  )
-}
+import { price } from './pricing.ts'
 
 export function enrollmentRoutes(
   app: FastifyInstance,
@@ -56,7 +51,7 @@ export function enrollmentRoutes(
         `INSERT INTO platform_prices(version,cents,changed_by,reason,effective_at)
        SELECT $1::int+1,$2,a.id,$3,$4 FROM sessions s JOIN accounts a ON a.id=s.account_id
        WHERE s.token_hash=$5 AND a.active AND a.role='admin' AND s.version=a.session_version AND s.expires_at>clock_timestamp()
-       AND (SELECT coalesce(max(version),0) FROM platform_prices)=$1
+       AND $1=0 AND NOT EXISTS(SELECT FROM platform_prices)
        AND NOT EXISTS(SELECT FROM platform_prices WHERE version=$1 AND cents=$2)
        FOR SHARE OF s,a RETURNING version,cents`,
         [p.version, p.amount, p.reason, clock(), tokenHash(req.cookies.psique ?? '')],
@@ -88,9 +83,7 @@ export function enrollmentRoutes(
       await tx.query('LOCK TABLE platform_prices IN SHARE MODE')
       const now = clock()
       if (data.due !== today()) return false
-      const {
-        rows: [offer],
-      } = await tx.query(`SELECT version,cents FROM platform_prices ORDER BY version DESC LIMIT 1`)
+      const offer = await price(tx, now)
       if (!offer || offer.version !== data.version || offer.cents !== data.cents) return false
       if (
         (

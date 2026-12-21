@@ -333,7 +333,27 @@ export type BillingPolicy = {
   reduced_days: number | null
 }
 export type Price = { version: number; cents: number }
+export type Adjustment = Price & {
+  starts: string
+  old_cents: number
+  first_due: string
+  stage: 'offered' | 'waiting' | 'reserved' | 'processed' | 'failed' | 'review'
+  accepted_at: string | null
+  can_accept: boolean
+}
+export type PriceNotice = Pick<
+  Adjustment,
+  'version' | 'cents' | 'old_cents' | 'first_due' | 'starts'
+> & {
+  id: string
+  event: string
+  delivered_at: string
+  read_at: string | null
+  withdrawn: boolean
+  ended: boolean
+}
 export type Membership = {
+  adjustment: Adjustment | null
   ticket: string | null
   cancellable: 'subscription' | 'checkout' | null
   renewable: boolean
@@ -372,7 +392,19 @@ export type Membership = {
 export type Finance = {
   sandbox: boolean
   price: Price | null
-  history?: (Price & { effective_at: string; reason: string; author: string })[]
+  notices: PriceNotice[]
+  history?: (Price & {
+    starts: string | null
+    notice: number
+    cadence: number
+    created_at: string | null
+    withdrawn: string | null
+    cancelled_by: string | null
+    cancel_reason: string | null
+    effective_at: string
+    reason: string
+    author: string
+  })[]
   card: boolean
   policy?: BillingPolicy
   enabled: boolean

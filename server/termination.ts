@@ -157,8 +157,8 @@ export async function stopRenewal(
       known.set(i.id, { due: due(i), value: i.value, status: i.status, seen_overdue: false })
     if (due(i) <= stop.cutoff || removed(i) || paid(i)) continue
     const match = await tx.query(
-      'SELECT 1 WHERE $2::date=monthly_anchor($1,$2,0) AND $2::date>=$1::date AND NOT EXISTS(SELECT FROM platform_invoices WHERE payment_id=$3 AND subscription_id<>$4)',
-      [policy.anchor, due(i), i.id, id],
+      'SELECT contract_cents($5,$2,$3) AS expected WHERE $2::date=monthly_anchor($1,$2,0) AND $2::date>=$1::date AND NOT EXISTS(SELECT FROM platform_invoices WHERE payment_id=$3 AND subscription_id<>$4)',
+      [policy.anchor, due(i), i.id, id, ref],
     )
     if (!match.rowCount || policy.cents !== source.value) {
       clear = false
@@ -169,7 +169,7 @@ export async function stopRenewal(
       !b.paymentDate &&
       !b.clientPaymentDate &&
       !removed(b) &&
-      b.value === source.value &&
+      b.value === (match.rows[0].expected ?? source.value) &&
       b.dueDate === due(i) &&
       due(b) === due(i) &&
       due(b) > today()

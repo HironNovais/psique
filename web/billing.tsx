@@ -75,16 +75,231 @@ function PolicyDialog({
 }
 
 const methods = { PIX: 'Pix', BOLETO: 'Boleto', CREDIT_CARD: 'Cartão de crédito' }
-function PlanEditor({ data, done }: { data: Finance; done: () => void }) {
+const rateLabels = {
+  offered: 'Aguardando aceite',
+  waiting: 'Aceite registrado',
+  reserved: 'Em conciliação',
+  processed: 'Processado',
+  failed: 'Falha na atualização',
+  review: 'Em revisão',
+}
+function AdjustmentCard({ data, done }: { data: Finance; done: (msg: string) => void }) {
+  const a = data.accounts[0],
+    f = a.adjustment
+  const [offer, show] = useState<typeof f>(null)
+  const [consent, check] = useState(false)
+  const [pending, wait] = useState(false)
+  const [error, fail] = useState('')
+  const unread = data.notices.filter((n) => !n.read_at).length
+  const accept = useForm(
+    'subscription/accept-price',
+    () => {
+      show(null)
+      done('Aceite registrado. Confira o andamento em Minha Assinatura.')
+    },
+    'POST',
+    {
+      ticket: a.ticket,
+      version: offer?.version,
+      cents: offer?.cents,
+      old_cents: offer?.old_cents,
+      starts: offer?.starts,
+      first_due: offer?.first_due,
+      terms: 'adjust-v1',
+    },
+  )
+  async function mark(id: string) {
+    wait(true)
+    fail('')
+    try {
+      await api('subscription/read-notice', { id })
+      done('Aviso marcado como lido.')
+    } catch (e) {
+      fail(message(e))
+    } finally {
+      wait(false)
+    }
+  }
+  if (!f && !data.notices.length) return null
+  return (
+    <section className="card offer">
+      {f && (
+        <>
+          <div className="row billHead">
+            <h2>Reajuste da mensalidade</h2>
+            <span className={'badge' + (f.stage === 'processed' ? '' : ' off')}>
+              {rateLabels[f.stage]}
+            </span>
+          </div>
+          <div className="billPlan">
+            <div>
+              <small>Valor anterior</small>
+              <strong>{money(f.old_cents)}</strong>
+            </div>
+            <div>
+              <small>Novo valor</small>
+              <strong>{money(f.cents)}</strong>
+            </div>
+          </div>
+          <p>
+            Vigência em {date(f.starts)} · Primeiro vencimento elegível em {date(f.first_due)}.
+            Mensalidades já pagas e débitos anteriores conservam o valor.
+          </p>
+          {f.stage === 'offered' ? (
+            <p>
+              Seu preço continua igual até o aceite e a confirmação da mudança. Você pode cancelar a
+              renovação abaixo ou regularizar pendências em Faturas da plataforma.
+            </p>
+          ) : (
+            <p>
+              Aceite registrado em {new Date(f.accepted_at!).toLocaleString('pt-BR')}.{' '}
+              {f.stage === 'processed'
+                ? 'Alteração confirmada pelo provedor.'
+                : f.stage === 'waiting'
+                  ? 'A atualização ocorrerá a partir da vigência.'
+                  : 'Confira a situação antes de pagar. Se houver divergência, solicite revisão.'}
+            </p>
+          )}
+          {f.can_accept ? (
+            <button
+              className="secondary"
+              onClick={() => {
+                check(false)
+                show(f)
+              }}
+            >
+              Revisar reajuste
+            </button>
+          ) : (
+            f.stage === 'offered' && (
+              <p>Aceite disponível após confirmar a contratação e conciliar a assinatura.</p>
+            )
+          )}
+        </>
+      )}
+      {data.notices.length > 0 && (
+        <details>
+          <summary>
+            Avisos de reajuste · {unread} {unread === 1 ? 'não lido' : 'não lidos'}
+          </summary>
+          <Feedback error={error} />
+          {data.notices.map((n) => (
+            <article className="priceRow" key={n.id}>
+              <strong>
+                {n.withdrawn
+                  ? 'Reajuste cancelado'
+                  : n.ended
+                    ? 'Contrato anterior'
+                    : 'Reajuste do plano'}{' '}
+                · {n.read_at ? 'Lido' : 'Não lido'}
+              </strong>
+              <small>
+                Versão {n.version} · {new Date(n.delivered_at).toLocaleString('pt-BR')}
+              </small>
+              <p>
+                De {money(n.old_cents)} para {money(n.cents)} em {date(n.starts)}.{' '}
+                {n.withdrawn
+                  ? 'Esta alteração ficou sem efeito.'
+                  : 'Primeiro vencimento previsto no aviso em ' + date(n.first_due) + '.'}
+              </p>
+              {!n.read_at && (
+                <button className="secondary" disabled={pending} onClick={() => mark(n.id)}>
+                  Marcar como lido
+                </button>
+              )}
+            </article>
+          ))}
+        </details>
+      )}
+      {offer && (
+        <Modal
+          title="Confirmar reajuste"
+          subtitle={'Plano mensal · Versão ' + offer.version}
+          pending={accept.pending}
+          close={() => show(null)}
+        >
+          <form onSubmit={accept.submit}>
+            <p>
+              A mensalidade passa de {money(offer.old_cents)} para {money(offer.cents)}. Vigência em{' '}
+              {date(offer.starts)}, com primeiro vencimento elegível em {date(offer.first_due)}.
+            </p>
+            <p>
+              {a.method === 'CREDIT_CARD'
+                ? 'O cartão cadastrado no Asaas poderá ser debitado automaticamente.'
+                : 'Cada fatura exige seu pagamento.'}{' '}
+              Mensalidades liquidadas e períodos anteriores permanecem inalterados.
+            </p>
+            <label className="teamConsent">
+              <input
+                type="checkbox"
+                required
+                checked={consent}
+                onChange={(e) => check(e.target.checked)}
+              />
+              Aceito a nova mensalidade de {money(offer.cents)} e a renovação nesse valor.
+            </label>
+            <Feedback error={accept.error} />
+            <div className="actions">
+              <button type="button" disabled={accept.pending} onClick={() => show(null)}>
+                Voltar
+              </button>
+              <button className="primary" disabled={!consent || accept.pending}>
+                {accept.pending ? 'Registrando…' : 'Aceitar reajuste'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </section>
+  )
+}
+
+function WithdrawPrice({
+  version,
+  done,
+  close,
+}: {
+  version: number
+  done: () => void
+  close: () => void
+}) {
+  const form = useForm('admin/price/withdraw', done, 'POST', { version })
+  return (
+    <Modal
+      title="Cancelar reajuste"
+      subtitle={'Versão ' + version + ' · Os contratos permanecem com os preços anteriores.'}
+      pending={form.pending}
+      close={close}
+    >
+      <form onSubmit={form.submit}>
+        {form.field('reason', 'Motivo do cancelamento')}
+        <Feedback error={form.error} />
+        <div className="actions">
+          <button type="button" disabled={form.pending} onClick={close}>
+            Voltar
+          </button>
+          <button className="primary" disabled={form.pending}>
+            Confirmar retirada
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+function PlanEditor({ data, done }: { data: Finance; done: (msg: string) => void }) {
   const [editing, open] = useState(false)
   const [version, remember] = useState(0)
+  const [cancel, setCancel] = useState<number>()
+  const future = data.history?.find((p) => p.starts && p.starts > data.today && !p.withdrawn)
+  const initial = version === 0
   const form = useForm(
-    'admin/price',
+    initial ? 'admin/price' : 'admin/price/schedule',
     () => {
       open(false)
-      done()
+      done(initial ? 'Preço salvo para novas contratações.' : 'Reajuste programado.')
     },
-    'PUT',
+    initial ? 'PUT' : 'POST',
     { version },
   )
   return (
@@ -93,22 +308,47 @@ function PlanEditor({ data, done }: { data: Finance; done: () => void }) {
         <div>
           <h2>Plano mensal Psique</h2>
           <p>
-            Preço para novas contratações. As assinaturas existentes mantêm os valores contratados.
+            Preço vigente para novas contratações. Contratos em andamento exigem aceite do titular.
           </p>
         </div>
         <button
           className="secondary"
+          disabled={!!future}
           onClick={() => {
             remember(data.price?.version ?? 0)
             open(true)
           }}
         >
-          {data.price ? 'Alterar preço' : 'Definir preço'}
+          {data.price ? 'Programar reajuste' : 'Definir preço'}
         </button>
       </div>
       <strong className="planPrice">
         {data.price ? money(data.price.cents) + ' / mês' : 'Preço não configurado'}
       </strong>
+      {future && (
+        <div className="priceRow">
+          <strong>
+            {money(future.cents)} por mês a partir de {date(future.starts!)}
+          </strong>
+          <p>
+            Aviso com {future.notice} dias de antecedência. Intervalo de {future.cadence} dias entre
+            avisos.
+          </p>
+          <button className="secondary" onClick={() => setCancel(future.version)}>
+            Cancelar reajuste
+          </button>
+        </div>
+      )}
+      {cancel && (
+        <WithdrawPrice
+          version={cancel}
+          close={() => setCancel(undefined)}
+          done={() => {
+            setCancel(undefined)
+            done('Reajuste cancelado.')
+          }}
+        />
+      )}
       {data.history?.length ? (
         <details>
           <summary>Histórico de preços</summary>
@@ -121,14 +361,30 @@ function PlanEditor({ data, done }: { data: Finance; done: () => void }) {
                 {new Date(p.effective_at).toLocaleString('pt-BR')} · {p.author}
               </p>
               <p>{p.reason}</p>
+              {p.starts && (
+                <small>
+                  Programada em {new Date(p.created_at!).toLocaleString('pt-BR')} para{' '}
+                  {date(p.starts)} · Aviso {p.notice} dias antes, a cada {p.cadence} dias.
+                </small>
+              )}
+              {p.withdrawn && (
+                <p>
+                  Cancelada em {new Date(p.withdrawn).toLocaleString('pt-BR')} por {p.cancelled_by}{' '}
+                  · {p.cancel_reason}
+                </p>
+              )}
             </div>
           ))}
         </details>
       ) : null}
       {editing && (
         <Modal
-          title="Preço do plano mensal"
-          subtitle="Vigência imediata para novas contratações"
+          title={initial ? 'Preço do plano mensal' : 'Programar reajuste'}
+          subtitle={
+            initial
+              ? 'Vigência imediata para novas contratações'
+              : 'Escolha uma data futura que respeite a antecedência do aviso.'
+          }
           pending={form.pending}
           close={() => open(false)}
         >
@@ -137,9 +393,24 @@ function PlanEditor({ data, done }: { data: Finance; done: () => void }) {
               inputMode: 'decimal',
               placeholder: '0,00',
             })}
+            {!initial && (
+              <>
+                {form.field('starts', 'Início da vigência', { type: 'date', min: data.today })}
+                <div className="pair">
+                  {form.field('notice', 'Antecedência (dias)', {
+                    defaultValue: 30,
+                    inputMode: 'numeric',
+                  })}
+                  {form.field('cadence', 'Intervalo (dias)', {
+                    defaultValue: 7,
+                    inputMode: 'numeric',
+                  })}
+                </div>
+              </>
+            )}
             {form.field('reason', 'Motivo da alteração')}
             <p>
-              Ao salvar, o preço fica visível no site e em Minha Assinatura. O histórico registra
+              O site e Minha Assinatura mostram o preço a partir da vigência. O histórico registra
               seu nome e o motivo.
             </p>
             <Feedback error={form.error} />
@@ -148,7 +419,7 @@ function PlanEditor({ data, done }: { data: Finance; done: () => void }) {
                 Cancelar
               </button>
               <button className="primary" disabled={form.pending}>
-                {form.pending ? 'Salvando…' : 'Salvar preço'}
+                {form.pending ? 'Salvando…' : initial ? 'Salvar preço' : 'Confirmar programação'}
               </button>
             </div>
           </form>
@@ -782,8 +1053,8 @@ export function Billing({
           </div>
           <PlanEditor
             data={data}
-            done={() => {
-              notify('Preço salvo para novas contratações.')
+            done={(msg) => {
+              notify(msg)
               reload((v) => v + 1)
             }}
           />
@@ -863,6 +1134,12 @@ export function Billing({
                       </td>
                       <td>
                         <State account={a} />
+                        {a.adjustment && (
+                          <small>
+                            Reajuste v{a.adjustment.version} · {rateLabels[a.adjustment.stage]} ·{' '}
+                            {date(a.adjustment.first_due)}
+                          </small>
+                        )}
                         {a.phase && (
                           <small>
                             {a.recurring ? 'Reincidente · ' : ''}
@@ -910,6 +1187,13 @@ export function Billing({
       ) : (
         a && (
           <>
+            <AdjustmentCard
+              data={data}
+              done={(msg) => {
+                notify(msg)
+                reload((v) => v + 1)
+              }}
+            />
             <section className="card">
               <div className="sectionTitle row billHead">
                 <div className="person">

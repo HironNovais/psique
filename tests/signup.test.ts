@@ -503,7 +503,18 @@ test('Preço vigente e contratação Pix no limite exato, perda de resposta, pro
   // A primeira resposta divergente não deve constituir prova de conversão.
   await sync()
   assert.equal(await blocked(), false)
-  assert.equal((await setPrice(1, '134')).statusCode, 200)
+  assert.equal((await setPrice(1, '134')).statusCode, 409) // sem atalho imediato após o preço inicial
+  assert.equal(
+    (
+      await call('admin/price/schedule', root, {
+        version: 1,
+        amount: '134',
+        starts: '2032-04-01',
+        reason: 'Teste de preço',
+      })
+    ).statusCode,
+    200,
+  )
   fake.subscriptions.get('sub_test1')!.value = 13400
   await sync()
   await initialize(db)

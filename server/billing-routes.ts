@@ -7,7 +7,8 @@ import { type Profile, type Membership } from '../contracts.ts'
 import { customerId, paymentId, subscriptionId, safeInvoice, type Platform } from './asaas.ts'
 import { tokenHash } from './auth.ts'
 import { lifecycleRoutes, stopJoin, renewable, paidUntil, balance } from './lifecycle.ts'
-import { enrollmentRoutes, checkoutEvent, price } from './enrollment.ts'
+import { enrollmentRoutes, checkoutEvent } from './enrollment.ts'
+import { price, pricingRoutes, notices, deliverNotices } from './pricing.ts'
 import { reconcile } from './billing.ts'
 
 export const webhookPath = '/api/webhooks/asaas/platform'
@@ -163,6 +164,7 @@ export async function billingRoutes(
       .send({ message: 'A contratação deve ser confirmada pelo titular em Minha Assinatura.' })
   })
   enrollmentRoutes(app, db, provider, authorize, clock, today, zone)
+  pricingRoutes(app, db, provider, authorize, clock, today, zone)
   lifecycleRoutes(app, db, provider, authorize, clock, today)
   app.post('/api/admin/subscriptions/:id/sync', limits, async (req, reply) => {
     if (!(await authorize(req, reply, 'admin'))) return
@@ -177,9 +179,17 @@ export async function billingRoutes(
     if (!user) return
     empty.parse(req.query)
     const admin = user.role === 'admin'
+    if (!admin && provider)
+      await deliverNotices(db, today(), clock(), provider.mode, user.organization_id!)
     const { rows } = await db.query<Membership>(
       `SELECT a.psychologist_id,a.name,a.crp,a.plan,a.active,
  billing_restricted(a.billing_blocked,a.billing_grace_until,$4,trial_expired(a.psychologist_id,$5)) AS billing_blocked,trial_status(a.psychologist_id,$5) AS trial,a.billing_grace_until::text AS grace_until,
+ (SELECT json_build_object('version',f.version,'old_cents',f.old_cents,'cents',f.cents,'starts',f.starts::text,
+ 'first_due',f.first_due::text,'stage',f.stage,'accepted_at',f.accepted_at,
+ 'can_accept',f.stage='offered' AND NOT s.failed AND EXISTS(SELECT FROM platform_conversions v WHERE v.reference=s.reference)
+ AND s.cents=contract_cents(s.reference,f.first_due))
+ FROM price_offers($4) f WHERE f.reference=s.reference AND s.environment=$3 AND ($1 OR f.starts-f.notice<=$4)
+ ORDER BY f.version DESC LIMIT 1) AS adjustment,
  o.method, has_plan_access(a.psychologist_id,$5) AS converted,
  s.ticket,coalesce(${renewable},false) AS renewable,
  ${paidUntil}::text AS paid_until, ${balance}::float8 AS balance,
@@ -197,6 +207,7 @@ export async function billingRoutes(
  coalesce(s.failed,false) AS failed,s.synced_at,
  ARRAY(SELECT json_build_object('id',i.id,'cents',i.cents,'due',i.due::text,
  'previous',past.retired_at IS NOT NULL,'state',CASE WHEN i.status='DELETED' THEN 'removed'
+ WHEN po.reference IS NOT NULL AND i.status IN ('PENDING','OVERDUE','CONFIRMED','RECEIVED') AND i.cents<>contract_cents(past.reference,i.due,i.payment_id) THEN 'review'
  WHEN px.kind='subscription' AND i.due>px.cutoff AND i.status IN ${payable} THEN 'review' WHEN i.status IN ${settled} THEN 'paid' WHEN i.status='OVERDUE' THEN 'late'
  WHEN i.status='PENDING' THEN 'open' ELSE 'other' END,
  'payable',po.method IS DISTINCT FROM 'CREDIT_CARD' AND i.invoice_url IS NOT NULL AND i.status IN ${payable} AND coalesce(past.environment=$3,false)
@@ -232,8 +243,9 @@ export async function billingRoutes(
       : undefined
     const history = admin
       ? (
-          await db.query(`SELECT p.version,p.cents,p.reason,p.effective_at,a.name AS author
-      FROM platform_prices p JOIN accounts a ON a.id=p.changed_by ORDER BY p.version DESC`)
+          await db.query(`SELECT p.version,p.cents,p.reason,p.effective_at,a.name AS author,d.starts::text,d.notice,d.cadence,d.created_at,
+      w.recorded_at AS withdrawn,w.reason AS cancel_reason,actor.name AS cancelled_by
+      FROM platform_prices p JOIN accounts a ON a.id=p.changed_by LEFT JOIN platform_schedules d USING(version) LEFT JOIN platform_withdrawals w USING(version) LEFT JOIN accounts actor ON actor.id=w.actor ORDER BY p.version DESC`)
         ).rows
       : undefined
     return {
@@ -243,7 +255,9 @@ export async function billingRoutes(
       enabled: !!provider,
       sandbox: provider?.mode === 'sandbox',
       policy,
-      price: await price(db),
+      price: await price(db, clock()),
+      notices:
+        !admin && provider ? await notices(db, user.organization_id!, req, provider.mode) : [],
       history,
       card: !!provider?.checkout,
     }

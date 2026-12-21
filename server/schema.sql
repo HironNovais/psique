@@ -842,6 +842,132 @@ RETURNS date LANGUAGE sql IMMUTABLE AS $$
  SELECT least((date_trunc('month',month_of::timestamp)+make_interval(months=>months))::date+extract(day from anchor)::int-1,
    (date_trunc('month',month_of::timestamp)+make_interval(months=>months+1))::date-1)
 $$;
+-- Mudanças de preço são aditivas. Nem um cancelamento edita a versão publicada.
+CREATE TABLE IF NOT EXISTS platform_schedules (
+ version integer PRIMARY KEY REFERENCES platform_prices(version),
+ starts date NOT NULL,
+ notice integer NOT NULL CHECK(notice BETWEEN 1 AND 365),
+ cadence integer NOT NULL CHECK(cadence BETWEEN 1 AND 365),
+ created_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS platform_withdrawals (
+ version integer PRIMARY KEY REFERENCES platform_schedules(version),
+ actor uuid NOT NULL REFERENCES accounts(id),
+ reason text NOT NULL CHECK(length(reason) BETWEEN 3 AND 200),
+ recorded_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS platform_acceptances (
+ reference text NOT NULL REFERENCES platform_orders(reference),
+ version integer NOT NULL REFERENCES platform_schedules(version),
+ old_cents integer NOT NULL CHECK(old_cents>0),
+ cents integer NOT NULL,
+ first_due date NOT NULL,
+ actor uuid NOT NULL REFERENCES accounts(id),
+ accepted_at timestamptz NOT NULL,
+ terms text NOT NULL CHECK(terms='adjust-v1'),
+ FOREIGN KEY(version,cents) REFERENCES platform_prices(version,cents),
+ PRIMARY KEY(reference,version)
+);
+-- Uma reserva durável por aceite. Na retomada só se lê o provedor.
+CREATE TABLE IF NOT EXISTS platform_rate_runs (
+ reference text NOT NULL, version integer NOT NULL,
+ first_due date NOT NULL,
+ targets jsonb NOT NULL,
+ protected jsonb NOT NULL, next_due date NOT NULL,
+ recorded_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(reference,version),
+ FOREIGN KEY(reference,version) REFERENCES platform_acceptances
+);
+CREATE TABLE IF NOT EXISTS platform_rates (
+ reference text NOT NULL, version integer NOT NULL,
+ recorded_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(reference,version),
+ FOREIGN KEY(reference,version) REFERENCES platform_rate_runs
+);
+CREATE TABLE IF NOT EXISTS platform_rate_exceptions (
+ reference text NOT NULL, version integer NOT NULL, payment_id text NOT NULL,
+ due date NOT NULL,
+ PRIMARY KEY(reference,version,payment_id),
+ FOREIGN KEY(reference,version) REFERENCES platform_rates
+);
+CREATE TABLE IF NOT EXISTS platform_rate_log (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ reference text NOT NULL, version integer NOT NULL,
+ state text NOT NULL CHECK(state IN ('waiting','reserved','processed','review','failed')),
+ recorded_at timestamptz NOT NULL DEFAULT now(),
+ FOREIGN KEY(reference,version) REFERENCES platform_acceptances
+);
+CREATE INDEX IF NOT EXISTS rate_by_attempt ON platform_rate_log(reference,version,id DESC);
+CREATE TABLE IF NOT EXISTS platform_notices (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+ reference text NOT NULL REFERENCES platform_orders(reference),
+ version integer NOT NULL REFERENCES platform_schedules(version),
+ recipient uuid NOT NULL REFERENCES accounts(id),
+ event text NOT NULL,
+ old_cents integer NOT NULL,
+ first_due date NOT NULL,
+ delivered_at timestamptz NOT NULL,
+ read_at timestamptz,
+ UNIQUE(reference,version,recipient,event)
+);
+DO $$ DECLARE t text;
+BEGIN
+ FOREACH t IN ARRAY ARRAY['platform_schedules','platform_withdrawals','platform_acceptances','platform_rate_runs','platform_rates','platform_rate_exceptions','platform_rate_log'] LOOP
+ EXECUTE format('CREATE OR REPLACE TRIGGER preserve_history BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION preserve_platform_history()',t);
+ END LOOP;
+END $$;
+
+CREATE OR REPLACE FUNCTION contract_cents(ref text, day_of date, payment text DEFAULT NULL)
+RETURNS integer LANGUAGE sql STABLE AS $$
+ SELECT coalesce((
+  SELECT CASE WHEN EXISTS(SELECT FROM platform_rate_exceptions e WHERE e.reference=ref AND e.version=r.version
+   AND e.payment_id=payment AND e.due=day_of) THEN a.old_cents ELSE a.cents END
+  FROM platform_rates r JOIN platform_rate_runs b USING(reference,version)
+  JOIN platform_acceptances a USING(reference,version)
+  WHERE r.reference=ref AND b.first_due<=day_of ORDER BY r.version DESC LIMIT 1
+ ),(SELECT cents FROM platform_orders WHERE reference=ref))
+$$;
+
+-- Dia civil já iniciado e primeira mensalidade ficam fora da alteração.
+CREATE OR REPLACE FUNCTION next_anchor(anchor date, after_day date)
+RETURNS date LANGUAGE sql IMMUTABLE AS $$
+ SELECT monthly_anchor(anchor,after_day,CASE WHEN monthly_anchor(anchor,after_day,0)>after_day THEN 0 ELSE 1 END)
+$$;
+
+-- Se a competência já estiver liquidada, oferecer a primeira âncora livre.
+CREATE OR REPLACE FUNCTION eligible_anchor(sub text,anchor date,after_day date)
+RETURNS date LANGUAGE sql STABLE AS $$
+ WITH RECURSIVE dates(d) AS (
+ SELECT next_anchor(anchor,after_day)
+ UNION ALL SELECT next_anchor(anchor,d) FROM dates
+ WHERE EXISTS(SELECT FROM platform_invoices i WHERE i.subscription_id=sub AND i.due=d
+ AND i.status IN ('CONFIRMED','RECEIVED','RECEIVED_IN_CASH')))
+ SELECT max(d) FROM dates
+$$;
+CREATE OR REPLACE FUNCTION price_offers(as_of date)
+RETURNS TABLE(reference text,version integer,old_cents integer,cents integer,starts date,first_due date,
+ notice integer,cadence integer,stage text,accepted_at timestamptz)
+LANGUAGE sql STABLE AS $$
+ SELECT s.reference,p.version,coalesce(a.old_cents,s.cents),p.cents,d.starts,
+ coalesce(b.first_due,a.first_due,eligible_anchor(s.subscription_id,s.first_due,greatest(d.starts,as_of,s.first_due,coalesce((SELECT max(rr.first_due) FROM platform_rate_runs rr WHERE rr.reference=s.reference),s.first_due)))),
+ d.notice,d.cadence,coalesce(l.state,'offered'),a.accepted_at
+ FROM platform_subscriptions s
+ JOIN platform_orders o ON o.reference=s.reference AND o.psychologist_id=s.psychologist_id AND o.environment=s.environment
+ JOIN platform_schedules d ON d.version>o.version
+ JOIN platform_prices p ON p.version=d.version
+ LEFT JOIN platform_acceptances a ON a.reference=s.reference AND a.version=d.version
+ LEFT JOIN platform_rate_runs b ON b.reference=s.reference AND b.version=d.version
+ LEFT JOIN LATERAL(SELECT state FROM platform_rate_log h WHERE h.reference=s.reference AND h.version=d.version ORDER BY h.id DESC LIMIT 1) l ON true
+ WHERE s.retired_at IS NULL AND s.status='ACTIVE' AND s.phase='linked'
+ AND NOT EXISTS(SELECT FROM platform_stops x WHERE x.reference=s.reference)
+ AND NOT EXISTS(SELECT FROM platform_withdrawals w WHERE w.version=d.version)
+ AND (a.reference IS NOT NULL OR (p.cents<>s.cents
+  AND NOT EXISTS(SELECT FROM platform_schedules n WHERE n.version>d.version AND n.starts-n.notice<=as_of
+     AND NOT EXISTS(SELECT FROM platform_withdrawals w WHERE w.version=n.version))
+  AND NOT EXISTS(SELECT FROM platform_acceptances h WHERE h.reference=s.reference AND NOT EXISTS(SELECT FROM platform_withdrawals w WHERE w.version=h.version) AND (h.version>d.version OR
+    NOT EXISTS(SELECT FROM platform_rate_log g WHERE g.reference=h.reference AND g.version=h.version AND g.state='processed')))))
+$$;
+
 CREATE OR REPLACE VIEW platform_periods AS
  SELECT s.reference,s.psychologist_id,i.payment_id,i.due,monthly_anchor(s.first_due,i.due,1) AS until_day
  FROM platform_subscriptions s JOIN platform_invoices i USING(psychologist_id,subscription_id)
@@ -850,7 +976,7 @@ CREATE OR REPLACE VIEW platform_periods AS
  WHERE (i.status IN ('RECEIVED','CONFIRMED') OR (o.reference IS NULL AND i.status='RECEIVED_IN_CASH'))
  AND i.due>=s.first_due AND i.due=monthly_anchor(s.first_due,i.due,0)
  AND ((o.reference IS NULL AND i.cents=coalesce(v.cents,s.cents)) OR
-  (v.reference=s.reference AND i.cents=v.cents AND (i.payment_id=v.payment_id OR i.due>s.first_due)));
+  (v.reference=s.reference AND i.cents=contract_cents(s.reference,i.due,i.payment_id) AND (i.payment_id=v.payment_id OR i.due>s.first_due)));
 
 CREATE OR REPLACE FUNCTION has_plan_access(org uuid, instant timestamptz) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT EXISTS(SELECT FROM platform_subscriptions s JOIN platform_periods p ON p.reference=s.reference
@@ -860,10 +986,10 @@ CREATE OR REPLACE FUNCTION has_plan_access(org uuid, instant timestamptz) RETURN
  AND (x.kind='subscription' OR (s.status='ACTIVE' AND v.payment_id IS NOT NULL))
  AND p.due<=(instant AT TIME ZONE s.billing_zone)::date
  AND (p.until_day>(instant AT TIME ZONE s.billing_zone)::date OR
-   (x.kind IS DISTINCT FROM 'subscription' AND v.payment_id=p.payment_id AND EXISTS(
+   (x.kind IS DISTINCT FROM 'subscription' AND (v.payment_id=p.payment_id OR p.until_day=monthly_anchor(s.first_due,(instant AT TIME ZONE s.billing_zone)::date,0)) AND EXISTS(
      SELECT FROM platform_invoices f WHERE f.subscription_id=s.subscription_id
       AND f.due=monthly_anchor(s.first_due,(instant AT TIME ZONE s.billing_zone)::date,0)
-      AND f.cents=s.cents AND f.due<=(instant AT TIME ZONE s.billing_zone)::date
+      AND f.cents=coalesce(contract_cents(s.reference,f.due,f.payment_id),s.cents) AND f.due<=(instant AT TIME ZONE s.billing_zone)::date
       AND (f.status='OVERDUE' OR (f.status='PENDING' AND f.due=(instant AT TIME ZONE s.billing_zone)::date))
    ))))
 $$;

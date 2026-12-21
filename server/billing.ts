@@ -1,3 +1,5 @@
+import { applyRate, reserveRate, rateJob, recordRate } from './repricing.ts'
+import { deliverNotices } from './pricing.ts'
 import { stopping, stopRenewal, stopCheckout, finishStop, audit } from './termination.ts'
 import type { Pool, PoolClient } from 'pg'
 import {
@@ -112,6 +114,7 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
  status=CASE WHEN old.status='OVERDUE' AND excluded.status NOT IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH','DELETED')
  THEN old.status ELSE excluded.status END,invoice_url=excluded.invoice_url
  WHERE old.psychologist_id=excluded.psychologist_id AND old.subscription_id=excluded.subscription_id
+ AND (old.due=excluded.due OR ($9::date IS NULL AND excluded.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH')))
  AND (old.cents=excluded.cents OR excluded.status IN ('REFUNDED','DELETED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE') OR old.status NOT IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH'))
  AND NOT (old.status IN ('REFUNDED','DELETED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE') AND excluded.status IN ('CONFIRMED','RECEIVED','RECEIVED_IN_CASH'))
  AND NOT (old.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH') AND excluded.status IN ('PENDING','OVERDUE'))`,
@@ -126,6 +129,7 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
         ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH'].includes(status)
           ? (item.clientPaymentDate ?? item.paymentDate ?? null)
           : null,
+        item.originalDueDate ?? null,
       ],
     )
     // Um retorno contraditório não deve reabrir uma fatura paga para nova cobrança.
@@ -176,14 +180,15 @@ export async function reconcile(
   let target = reference
   let inactive = false
   let held = false
+  let writeVersion: number | undefined, jobVersion: number | undefined
   try {
-    for (let step = 0; step < 2; step++) {
+    for (let step = 0; step < 3; step++) {
       await tx.query('BEGIN ISOLATION LEVEL READ COMMITTED')
       if (
         !(
           await tx.query(
             'SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE' +
-              (trigger === 'timer' ? ' SKIP LOCKED' : ''),
+              (trigger === 'timer' && !writeVersion ? ' SKIP LOCKED' : ''),
             [owner],
           )
         ).rowCount
@@ -196,7 +201,7 @@ export async function reconcile(
       } = await tx.query<Row>(
         `SELECT ${fields} FROM platform_subscriptions
  WHERE psychologist_id=$1 AND environment=$2 AND
- CASE WHEN $3::text IS NULL THEN retired_at IS NULL ELSE reference=$3 AND (retired_at IS NULL OR phase='linked') END FOR NO KEY UPDATE ${trigger === 'timer' ? 'SKIP LOCKED' : ''}`,
+ CASE WHEN $3::text IS NULL THEN retired_at IS NULL ELSE reference=$3 AND (retired_at IS NULL OR phase='linked') END FOR NO KEY UPDATE ${trigger === 'timer' && !writeVersion ? 'SKIP LOCKED' : ''}`,
         [owner, provider.mode, target ?? null],
       )
       if (!row || row.phase === 'rejected') {
@@ -207,6 +212,10 @@ export async function reconcile(
       await tx.query('SAVEPOINT before_remote')
       held = true
       const stop = await stopping(tx, target)
+      let rateProblem = false
+      const job =
+        !stop && row.method && row.converted ? await rateJob(tx, target, today()) : undefined
+      jobVersion = job?.version
       // A lista do temporizador é apenas uma sugestão. Confira novamente o
       // vencimento e os eventos pendentes após obter o bloqueio da assinatura.
       if (trigger === 'timer' && step === 0) {
@@ -305,7 +314,43 @@ export async function reconcile(
         await tx.query('SAVEPOINT before_statement')
         inactive = true
       }
-      const items = stopped?.items ?? (await provider.invoices(id))
+      let items = stopped?.items ?? (await provider.invoices(id))
+      if (job && state.status === 'ACTIVE' && !state.deleted) {
+        if (!job.targets) {
+          if (await reserveRate(tx, target, job, state, items, today())) {
+            await tx.query(
+              "UPDATE platform_invoices SET invoice_url=NULL WHERE subscription_id=$1 AND due>=$2 AND status='PENDING'",
+              [id, job.first_due],
+            )
+            await tx.query('COMMIT')
+            held = false
+            writeVersion = job.version
+            continue
+          }
+          if (
+            !state.nextDueDate ||
+            state.nextDueDate < job.first_due ||
+            state.value !== job.old_cents ||
+            !job.active
+          ) {
+            await recordRate(tx, target, job.version, 'review')
+            rateProblem = true
+          }
+        } else {
+          const result = await applyRate(
+            tx,
+            provider,
+            target,
+            job,
+            state,
+            writeVersion === job.version,
+            today,
+          )
+          state = result.state
+          items = result.items
+          rateProblem = !result.done
+        }
+      }
       if (
         card &&
         !items.some((i) => i.id === row.first_payment && i.checkoutSession === row.checkout_id)
@@ -371,16 +416,40 @@ export async function reconcile(
           )
         }
       }
-      if (stopped) await finishStop(tx, target, stopped.clear)
+
+      const expected = row.method
+        ? (
+            await tx.query(
+              `SELECT coalesce((SELECT a.cents FROM platform_rates r JOIN platform_acceptances a USING(reference,version) WHERE r.reference=$1 ORDER BY r.version DESC LIMIT 1),o.cents) AS cents
+      FROM platform_orders o WHERE o.reference=$1`,
+              [target],
+            )
+          ).rows[0].cents
+        : state.value
+      if (expected !== state.value) rateProblem = true
+      if (row.method) {
+        if (rateProblem && job?.targets)
+          await tx.query(
+            "UPDATE platform_invoices SET invoice_url=NULL WHERE subscription_id=$1 AND due>=$2 AND status='PENDING'",
+            [id, job.first_due],
+          )
+        const mismatch = await tx.query(
+          `UPDATE platform_invoices SET invoice_url=NULL WHERE subscription_id=$1
+       AND status IN ('PENDING','OVERDUE','CONFIRMED','RECEIVED') AND cents<>contract_cents($2,due,payment_id)`,
+          [id, target],
+        )
+        if (mismatch.rowCount) rateProblem = true
+      }
+      if (stopped) await finishStop(tx, target, stopped.clear && !rateProblem)
       await tx.query(
         `UPDATE platform_subscriptions SET cents=$2,status=$3,next_due=$4,synced_at=now(),
  failed=$5,retry_at=now()+interval '15 minutes' WHERE reference=$1`,
         [
           target,
-          state.value,
+          expected,
           state.deleted ? 'DELETED' : state.status,
           state.nextDueDate ?? null,
-          stopped?.clear === false,
+          rateProblem || stopped?.clear === false,
         ],
       )
       await tx.query(
@@ -388,7 +457,7 @@ export async function reconcile(
         [owner, pending.rows.map((r) => r.event_id)],
       )
       await tx.query('COMMIT')
-      return stop?.kind !== 'checkout' && stopped?.clear !== false
+      return !rateProblem && stop?.kind !== 'checkout' && stopped?.clear !== false
     }
     return false
   } catch {
@@ -405,6 +474,8 @@ export async function reconcile(
         `UPDATE platform_subscriptions SET failed=true,retry_at=now()+interval '2 minutes' WHERE psychologist_id=$1 AND environment=$2 AND reference=$3 RETURNING reference`,
         [owner, provider.mode, target],
       )
+      if (failure.rowCount && target && jobVersion)
+        await recordRate(tx, target, jobVersion, writeVersion ? 'review' : 'failed')
       if (failure.rowCount && target) await finishStop(tx, target, false)
       await tx.query('COMMIT')
     } catch {
@@ -416,7 +487,12 @@ export async function reconcile(
   }
 }
 
-export async function syncBilling(db: Pool, provider: Platform) {
+export async function syncBilling(db: Pool, provider: Platform, clock = () => new Date()) {
+  const today = () =>
+    new Intl.DateTimeFormat('sv-SE', {
+      timeZone: process.env.CLINIC_TIMEZONE ?? 'America/Sao_Paulo',
+    }).format(clock())
+  await deliverNotices(db, today(), clock(), provider.mode)
   const rows = await db.query(
     `SELECT psychologist_id,reference FROM platform_subscriptions s WHERE environment=$1 AND phase<>'rejected' AND (retired_at IS NULL OR phase='linked')
  AND ${dueWork}
@@ -424,7 +500,7 @@ export async function syncBilling(db: Pool, provider: Platform) {
     [provider.mode],
   )
   for (const row of rows.rows)
-    await reconcile(db, provider, row.psychologist_id, 'timer', undefined, row.reference)
+    await reconcile(db, provider, row.psychologist_id, 'timer', today, row.reference)
 }
 
 export function startBilling(db: Pool, provider: Platform) {

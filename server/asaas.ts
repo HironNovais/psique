@@ -48,6 +48,8 @@ export type Plan = {
 export type Subscriber = z.output<typeof subscription>
 export type Invoice = z.output<typeof invoice>
 export type Platform = {
+  updateSubscription: (id: string, cents: number) => Promise<void>
+  updatePayment: (i: Invoice, cents: number) => Promise<void>
   deactivate: (id: string) => Promise<string>
   payment: (id: string) => Promise<Invoice>
   removePayment: (id: string) => Promise<void>
@@ -150,6 +152,29 @@ export function asaas(
   return {
     mode,
     webhook,
+    async updateSubscription(id, cents) {
+      const key = subscriptionId.parse(id)
+      const result = subscription.parse(
+        await request(
+          'subscriptions/' + key,
+          { value: cents / 100, updatePendingPayments: false },
+          'PUT',
+        ),
+      )
+      if (result.id !== key || result.value !== cents) throw new Error('Conferir recorrência')
+    },
+    async updatePayment(i, cents) {
+      const key = paymentId.parse(i.id)
+      const billingType = z.enum(['PIX', 'BOLETO', 'CREDIT_CARD']).parse(i.billingType)
+      const result = invoice.parse(
+        await request(
+          'payments/' + key,
+          { billingType, dueDate: i.dueDate, value: cents / 100 },
+          'PUT',
+        ),
+      )
+      if (result.id !== key || result.value !== cents) throw new Error('Conferir cobrança')
+    },
     async deactivate(id) {
       const sub = subscriptionId.parse(id)
       const data = z
