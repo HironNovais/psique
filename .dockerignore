@@ -1,0 +1,14 @@
+**
+!package.json
+!package-lock.json
+!index.html
+!tsconfig.json
+!contracts.ts
+!server/
+!server/*.ts
+!server/schema.sql
+!web/
+!web/*.tsx
+!web/style.css
+!tests/
+!tests/*.ts

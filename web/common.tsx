@@ -1,0 +1,133 @@
+import { useEffect, useState, type SubmitEvent, type ReactNode } from 'react'
+import { Leaf } from 'lucide-react'
+
+type Errors = Record<string, string[]>
+class RequestError extends Error {
+  fields: Errors = {}
+}
+export async function api<T>(
+  path: string,
+  body?: object,
+  method = body ? 'POST' : 'GET',
+): Promise<T> {
+  const response = await fetch('/api/' + path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json', 'X-Psique': '1' } : undefined,
+    body: JSON.stringify(body),
+  })
+  if (response.status === 401 && location.pathname === '/painel')
+    location.replace('/entrar?expirada')
+  const data = await response.json()
+  if (!response.ok) {
+    const error = new RequestError(data.message)
+    error.fields = data.fields ?? {}
+    throw error
+  }
+  return data
+}
+export function message(error: unknown) {
+  return error instanceof RequestError ? error.message : 'Falha na conexão. Tente novamente.'
+}
+export function useData<T>(path: string) {
+  const [data, setData] = useState<T>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    api<T>(path)
+      .then((result) => {
+        if (live) setData(result)
+      })
+      .catch((e) => {
+        if (live) setError(message(e))
+      })
+    return () => {
+      live = false
+    }
+  }, [path])
+  return { data, setData, error }
+}
+
+export function useForm<T>(path: string, success: (result: T) => void) {
+  const [errors, setErrors] = useState<Errors>({})
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  async function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (pending) return
+    const form = event.currentTarget
+    const data = Object.fromEntries(new FormData(form))
+    setPending(true)
+    setErrors({})
+    setError('')
+    try {
+      success(await api<T>(path, data))
+    } catch (e) {
+      setError(message(e))
+      if (e instanceof RequestError) {
+        setErrors(e.fields)
+        requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid=true]')?.focus())
+      }
+    } finally {
+      setPending(false)
+    }
+  }
+  function field(
+    name: string,
+    label: string,
+    options: {
+      type?: string
+      placeholder?: string
+      autoComplete?: string
+      choices?: ReactNode
+    } = {},
+  ) {
+    const { choices, ...attrs } = options
+    const issue = errors[name]?.[0]
+    const props = {
+      name,
+      id: name,
+      required: true,
+      'aria-invalid': !!issue,
+      'aria-describedby': issue ? name + '-error' : undefined,
+    }
+    return (
+      <div className="field">
+        <label htmlFor={name}>{label}</label>
+        {choices ? <select {...props}>{choices}</select> : <input {...props} {...attrs} />}
+        {issue && (
+          <small id={name + '-error'} className="error">
+            {issue}
+          </small>
+        )}
+      </div>
+    )
+  }
+  return { submit, field, pending, error }
+}
+
+export function Brand({ subtitle }: { subtitle?: string }) {
+  return (
+    <a href="/" className="brand">
+      <span className="logo">
+        <Leaf size={18} />
+      </span>
+      <span>Psique{subtitle && <small>{subtitle}</small>}</span>
+    </a>
+  )
+}
+export function Load({ error }: { error: string }) {
+  return error ? (
+    <div role="alert" className="error">
+      {error} <button onClick={() => location.reload()}>Recarregar</button>
+    </div>
+  ) : (
+    <p role="status">Carregando…</p>
+  )
+}
+export function Feedback({ error }: { error: string }) {
+  return error ? (
+    <p className="error" role="alert">
+      {error}
+    </p>
+  ) : null
+}

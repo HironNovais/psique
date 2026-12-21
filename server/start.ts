@@ -1,0 +1,26 @@
+import { database, initialize, bootstrap } from './db.ts'
+import { createApp } from './app.ts'
+
+const db = database()
+await initialize(db)
+if (process.argv.includes('--bootstrap')) {
+  try {
+    await bootstrap(db, process.env.ADMIN_EMAIL, process.env.ADMIN_PASSWORD)
+    console.log('Super Admin criado.')
+  } finally {
+    await db.end()
+  }
+} else {
+  const app = await createApp(db)
+  const url = await app.listen({
+    host: process.env.HOST ?? '127.0.0.1',
+    port: Number(process.env.PORT ?? 3000),
+  })
+  console.log('Psique em', url)
+  async function close() {
+    await app.close()
+    await db.end()
+  }
+  process.once('SIGINT', close)
+  process.once('SIGTERM', close)
+}

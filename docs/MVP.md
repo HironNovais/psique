@@ -20,9 +20,13 @@ Guia de implementação para clientes psicólogos, portal de pacientes, Google M
 ### 1. Plataforma & Seus Clientes (Psicólogos)
 
 - [ ] Landing page institucional + formulário de captação de leads (pacientes)
+  - Implementado em [web/main.tsx](../web/main.tsx), [web/panel.tsx](../web/panel.tsx) e [server/app.ts](../server/app.ts). O visitante escolhe um psicólogo ativo por nome e CRP e envia nome e e-mail. O profissional lê o contato no painel. Testado com dados fictícios em PostgreSQL 17.9 e Chromium, com validação, correção sem perder campos, confirmação e recarga. A contagem de contas permaneceu igual. Sem envio de e-mail.
 - [ ] Cadastro de clientes do Psique (psicólogos): dados, CRP, plano e status
+  - Implementado no diálogo do Super Admin e em [server/schema.sql](../server/schema.sql). Nome, e-mail, senha definida pelo administrador, CRP, plano de texto livre e situação. Testados cadastro e persistência, formato do CRP e conflitos de CRP e e-mail. Sem consulta a conselho ou contratação de plano.
 - [ ] Login, recuperação de senha e bloqueio automático por inadimplência de assinatura
+  - Implementação parcial em [server/auth.ts](../server/auth.ts) e [web/main.tsx](../web/main.tsx). Login comum com acesso por perfil e saída. Testados senha incorreta, expiração, limite de tentativas, suspensão manual e reativação sem recuperar a sessão antiga. Faltam recuperação e bloqueio por inadimplência.
 - [ ] Painel Super Admin (seu): lista de psicólogos, MRR, faturas Asaas e ativação manual
+  - Implementação parcial em [web/panel.tsx](../web/panel.tsx). Lista, ativação e suspensão testadas pelo navegador. Faltam assinaturas, MRR e faturas Asaas. Comparação com os dois HTMLs privados em 1440×900 e 390×844, com fonte e ícones carregados. O público e o Super Admin usam o padrão comum, sem telas equivalentes nas artes. O painel mostra só as ações disponíveis. As tabelas viram listas no celular. Controles de pelo menos 44 px e lilás #6543E8 sob texto branco pequeno (5,96:1 frente a 4,40:1 no original). Testados menu, Escape, retorno de foco, texto longo e largura de 320 px. Capturas privadas. Aguardando avaliação humana.
 
 ### 2. Área do Psicólogo & Agenda
 
@@ -53,6 +57,7 @@ Guia de implementação para clientes psicólogos, portal de pacientes, Google M
 ### 6. Segurança, Webhooks & Base Técnica
 
 - [ ] Isolamento multi-tenant por psychologist_id em todas as queries e rotas
+  - Implementação parcial para contatos. [Teste de API](../tests/api.test.ts) e [navegador](../tests/browser.test.ts) executados com Fastify e PostgreSQL local, sem Docker disponível. Dois psicólogos fictícios receberam contatos separados. A API recusou troca de identificador, leitura pelo Super Admin e gestão pelo psicólogo. As demais entidades e o portal ainda não foram verificados.
 - [ ] Webhook Asaas idempotente (PAYMENT_RECEIVED, PAYMENT_OVERDUE, SUBSCRIPTION_*)
 - [ ] Envio transacional de e-mails (convite do paciente, lembrete de sessão, cobrança gerada)
 

@@ -1,0 +1,166 @@
+import { useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  ArrowRight,
+  CircleCheck,
+  HeartHandshake,
+  LockKeyhole,
+  LogIn,
+  Mail,
+  Send,
+  ShieldCheck,
+  UserRound,
+} from 'lucide-react'
+import type { Professional } from '../contracts.ts'
+import { Brand, Feedback, Load, useData, useForm } from './common.tsx'
+import { Panel } from './panel.tsx'
+import '@fontsource/plus-jakarta-sans/latin-400.css'
+import '@fontsource/plus-jakarta-sans/latin-500.css'
+import '@fontsource/plus-jakarta-sans/latin-600.css'
+import '@fontsource/plus-jakarta-sans/latin-700.css'
+import './style.css'
+
+function ContactForm() {
+  const { data, error } = useData<Professional[]>('professionals')
+  const [done, setDone] = useState(false)
+  const form = useForm('leads', () => setDone(true))
+  if (!data) return <Load error={error} />
+  if (!data.length)
+    return <p role="status">No momento, não há profissionais disponíveis para receber contatos.</p>
+  if (done)
+    return (
+      <div role="status" className="success">
+        <CircleCheck />
+        <h2>Contato enviado</h2>
+        <p>
+          O profissional recebeu seu nome e e-mail. O envio não cria uma conta nem confirma uma
+          consulta.
+        </p>
+      </div>
+    )
+  return (
+    <form noValidate onSubmit={form.submit}>
+      {form.field('psychologist_id', 'Psicólogo', {
+        choices: (
+          <>
+            <option value="">Escolha um profissional</option>
+            {data.map((p) => (
+              <option key={p.psychologist_id} value={p.psychologist_id}>
+                {p.name} · CRP {p.crp}
+              </option>
+            ))}
+          </>
+        ),
+      })}
+      {form.field('name', 'Seu nome', {
+        autoComplete: 'name',
+        placeholder: 'Como podemos chamar você?',
+      })}
+      {form.field('email', 'Seu e-mail', {
+        type: 'email',
+        autoComplete: 'email',
+        placeholder: 'nome@exemplo.com',
+      })}
+      <div className="notice">
+        <ShieldCheck />O contato vai apenas para o profissional escolhido. Nenhuma conta será
+        criada.
+      </div>
+      <Feedback error={form.error} />
+      <button className="primary" disabled={form.pending}>
+        <Send />
+        {form.pending ? 'Enviando…' : 'Enviar contato'}
+      </button>
+    </form>
+  )
+}
+
+function Landing() {
+  return (
+    <div className="public">
+      <header>
+        <div className="wrap row">
+          <Brand />
+          <a href="/entrar" className="button secondary">
+            <LogIn />
+            Área profissional
+          </a>
+        </div>
+      </header>
+      <main className="wrap landing">
+        <section className="hero">
+          <div className="highlight">
+            <HeartHandshake size={32} />
+            <h1>Seu primeiro contato com um psicólogo</h1>
+            <p>
+              O Psique conecta você ao consultório do seu psicólogo. Deixe seu e-mail para conversar
+              sobre o início do atendimento.
+            </p>
+          </div>
+          <div className="card steps">
+            <h2>Como funciona</h2>
+            <div>
+              <span className="icon">
+                <UserRound />
+              </span>
+              <div>
+                <h3>Escolha um profissional</h3>
+                <p>Confira o nome e o registro no CRP antes de enviar.</p>
+              </div>
+            </div>
+            <div>
+              <span className="icon">
+                <Mail />
+              </span>
+              <div>
+                <h3>Aguarde o retorno</h3>
+                <p>O psicólogo poderá responder por e-mail para combinar o atendimento.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section className="card contact">
+          <h2>Solicitar contato</h2>
+          <ContactForm />
+        </section>
+      </main>
+    </div>
+  )
+}
+
+function Login() {
+  const form = useForm('login', () => location.replace('/painel'))
+  return (
+    <main className="center public">
+      <div className="card login">
+        <Brand />
+        <div>
+          <h1>Área profissional</h1>
+          <p>Acesso para psicólogos e Super Admin.</p>
+        </div>
+        {location.search === '?expirada' && (
+          <p role="status" className="notice">
+            <LockKeyhole />
+            Sessão encerrada. Entre novamente.
+          </p>
+        )}
+        <form noValidate onSubmit={form.submit}>
+          {form.field('email', 'E-mail', { type: 'email', autoComplete: 'username' })}
+          {form.field('password', 'Senha', { type: 'password', autoComplete: 'current-password' })}
+          <Feedback error={form.error} />
+          <button className="primary" disabled={form.pending}>
+            {form.pending ? 'Entrando…' : 'Entrar'}
+            <ArrowRight />
+          </button>
+        </form>
+        <a href="/">Voltar ao início</a>
+      </div>
+    </main>
+  )
+}
+
+const pages: Record<string, React.ReactNode> = {
+  '/': <Landing />,
+  '/entrar': <Login />,
+  '/painel': <Panel />,
+}
+createRoot(document.getElementById('root')!).render(pages[location.pathname])

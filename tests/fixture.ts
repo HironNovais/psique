@@ -1,0 +1,25 @@
+import { randomBytes } from 'node:crypto'
+import type { TestContext } from 'node:test'
+import { database, initialize, bootstrap } from '../server/db.ts'
+import { createApp } from '../server/app.ts'
+
+export async function fixture(t: TestContext, serveWeb = false) {
+  const schema = 'test_' + randomBytes(10).toString('hex')
+  const db = database('-c search_path=' + schema)
+  const app = await createApp(db, serveWeb)
+  await db.query('CREATE SCHEMA ' + schema)
+  t.after(async () => {
+    await app.close()
+    try {
+      await db.query('DROP SCHEMA ' + schema + ' CASCADE')
+    } finally {
+      await db.end()
+    }
+  })
+  const current = await db.query('SELECT current_schema() AS name')
+  if (current.rows[0].name !== schema) throw new Error('Esquema de teste indisponível.')
+  await initialize(db)
+  const admin = { email: 'admin@example.test', password: randomBytes(20).toString('hex') }
+  await bootstrap(db, admin.email, admin.password)
+  return { app, db, admin }
+}
