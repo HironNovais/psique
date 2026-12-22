@@ -12,6 +12,8 @@ O [roteiro de homologação](docs/HOMOLOGACAO.md) cobre os 21 casos, os respons�
 
 ## Como ler o projeto
 
+- [Engenharia SaaS para agentes e revisores](docs/ENGENHARIA_SAAS.md) e [contrato técnico do diretório pós-MVP](docs/expansao/DIRETORIO_TECNICO.md), com [validação reproduzível](docs/expansao/DIRETORIO_VALIDACAO.md).
+
 - [Auditoria de segurança pré-produção](docs/SEGURANCA_PRE_PRODUCAO.md): condição de liberação a executar na homologação; não bloqueia desenvolvimento local.
 - [Diretório público de profissionais](docs/expansao/DIRETORIO_PROFISSIONAIS.md): proposta de expansão bloqueada (perfis, busca e contato direcionado, autoagendamento e convênios em incrementos posteriores).
 

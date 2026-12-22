@@ -12,6 +12,10 @@ Leia [o checklist](docs/MVP.md) e [a retomada](docs/context/RETOMADA.md) antes d
 - Implemente e teste idempotência, conciliação, isolamento e falhas nos fluxos financeiros e na fila de mensagens. Não confunda credenciais/homologação pendentes com impedimento de implementação e testes locais.
 - Para interface, siga [Experiência](docs/EXPERIENCIA.md) e [as cores por superfície](docs/design/lilas.json). As artes orientam a apresentação. Compare desktop e celular com a referência disponível, registre diferenças e sinalize se não puder comparar.
 
+## Qualidade obrigatória das entregas
+
+Aplique [Engenharia SaaS](docs/ENGENHARIA_SAAS.md) de forma proporcional à mudança. Antes de editar, identifique a regra, os papéis, o escopo do consultório e os caminhos de falha. Assuma decisões técnicas reversíveis e justifique as de maior impacto. Toda escolha nova exige domínio fechado ou catálogo com FK, validação no servidor e controle compatível no formulário. Não invente texto livre para uma classificação. Demonstre correções com regressão, teste negativo, efeito persistido e verificação de isolamento. Registre comandos, evidências reais, riscos e recuperação. Teste não executado continua não verificado. A política não amplia o escopo nem reabre trabalho encerrado.
+
 ## Responsabilidade e execução
 
 O proprietário define prioridade, orçamento, escopo, decisões comerciais e homologação. ChatGPT auxilia nas decisões e na revisão independente. O [DOT (Coruja)](docs/context/DOT.md) é responsável pelo desenvolvimento das seis frentes. A missão integral está novamente autorizada desde 21/12/2026: avance nos itens e ampliações aprovadas sem autorização individual, reservando apenas homologação, credenciais reais e parâmetros finais configuráveis ao proprietário. Quando acionado pelo DOT, o Codex executa o incremento solicitado e apresenta o resultado para revisão.

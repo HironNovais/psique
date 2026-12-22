@@ -11,6 +11,8 @@ O [roteiro de homologação](HOMOLOGACAO.md) reúne pré-requisitos, procediment
 
 Os complementos aprovados em 22/12 seguem a [seção 10 das decisões](context/OWNER_SETUP.md#10-refinamento-final-do-mvp--autorizado-em-22122026) e os cenários correspondentes do roteiro de homologação. Para as linhas 1–4, 6–7 e 19, demonstrar Meu Perfil, validação de campos, verificação manual de registro e identidade, estados e permissões de atendimento, denúncia, sessões e 2FA. Para 12, 16–18 e 20, demonstrar fluxo hospedado, dados legais do pagador, métodos condicionados à capacidade comprovada, recusa segura e conciliação com testes adversos. Não aceitar simulador de conselho como prova de identidade, redirecionamento como pagamento, teste de boleto como prova de Pix nem uma caixa marcada por número de testes.
 
+O [padrão de engenharia](ENGENHARIA_SAAS.md) define os testes por risco e o formato da evidência. Em equipe e perfil, demonstrar inclusive a troca de função de profissional para secretaria/gestão e o retorno posterior. Conferir dados privados preservados, edição permitida por vínculo ativo e recusa de gravação profissional por funcionário exclusivamente administrativo. Registro histórico não concede permissão.
+
 ## O que demonstrar por frente
 
 | Frente | Exemplo de verificação vinculada ao PDF |

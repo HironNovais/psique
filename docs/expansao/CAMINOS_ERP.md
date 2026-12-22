@@ -34,7 +34,7 @@ Preservar Node.js/Fastify/TypeScript/React/PostgreSQL/Docker Compose. Monólito 
 
 | Segmento | Núcleo reutilizável | Especializações candidatas |
 | --- | --- | --- |
-| Psicologia e autônomos | Pessoas, agenda, portal, cobranças, notificações | Registros profissionais opcionais. |
+| Psicologia e autônomos | Pessoas, agenda, portal, cobranças, notificações | Registro conforme profissão. Psicologia requer CRP. |
 | Clínicas médicas/multidisciplinares | Equipes, unidades, recursos, recepção, financeiro | Prontuários específicos, convênios, TISS, insumos. |
 | Odontologia, nutrição, fisioterapia | Agenda, serviços, pacotes, financeiro, estoque | Documentação conforme profissão, procedimentos e sessões. |
 | Estética, salões e barbearias | Agenda, comissões, serviços, caixa, estoque | Pacotes, consumo, venda presencial. |
@@ -44,6 +44,8 @@ Preservar Node.js/Fastify/TypeScript/React/PostgreSQL/Docker Compose. Monólito 
 Não tornar campos de saúde, CRP, TUSS ou prontuário obrigatórios no núcleo. Cada novo segmento exige descoberta de operação, validação de requisitos e definição de escopo antes de desenvolver.
 
 **Diretriz de 22/12/2026:** separar segmento, cargo/função/permissões, profissão/ocupação, especialidade ou área de atuação e serviço ofertado. Catálogo curado por atividade, com requisitos de registro/qualificação quando aplicáveis e vínculos explícitos de prestador por unidade. Titular pode não ser prestador; secretaria com formação clínica não é profissional ofertante apenas por ter diploma. Vitrine pública exige opt-in individual (desligado por padrão), vínculo/serviço ativo, verificações e elegibilidade da organização. Filtrar somente ofertas efetivamente publicáveis de prestadores; outras verticais podem reutilizar o núcleo e optar por diretório próprio, sem exposição automática. Ver [modelagem e regras do diretório](DIRETORIO_PROFISSIONAIS.md#5-segmento-cargo-profissão-especialidade-serviço-e-publicação).
+
+Ver [especificação de engenharia do diretório](DIRETORIO_TECNICO.md) e [dicionário de campos](DIRETORIO_CONTRATO.json) antes de definir vínculos e ofertas. O site institucional inclui uma superfície pública de descoberta, independente do acesso de colaboradores ao ERP.
 
 ## 4. Superfícies e responsabilidades
 

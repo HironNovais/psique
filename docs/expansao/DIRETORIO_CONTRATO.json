@@ -1,0 +1,1728 @@
+{
+  "version": "1.0.0",
+  "status": "planning_only",
+  "baseline": "e18a863d32f08b2ae0b52ba6ba947cfe962ddab0",
+  "scope": "Caminos / diretório pós-MVP",
+  "enums": {
+    "catalog_state": {
+      "draft": "Rascunho",
+      "active": "Ativo",
+      "retired": "Retirado"
+    },
+    "access_role": {
+      "owner": "Titular",
+      "manager": "Gestão",
+      "secretary": "Secretaria",
+      "professional": "Atendimento"
+    },
+    "assignment_state": {
+      "invited": "Convidado",
+      "active": "Ativo",
+      "suspended": "Suspenso",
+      "revoked": "Revogado"
+    },
+    "credential_rule": {
+      "none": "Sem registro exigido",
+      "registration": "Registro exigido"
+    },
+    "term_kind": {
+      "specialty": "Especialidade",
+      "practice_area": "Área de atuação",
+      "approach": "Abordagem"
+    },
+    "proof_rule": {
+      "review": "Exige comprovação",
+      "declaration": "Declaração permitida"
+    },
+    "review_state": {
+      "draft": "Rascunho",
+      "submitted": "Enviado para análise",
+      "approved": "Aprovado",
+      "rejected": "Recusado",
+      "revoked": "Revogado"
+    },
+    "decision_reason": {
+      "matched": "Conferido",
+      "mismatch": "Divergência",
+      "invalid": "Inválido",
+      "expired": "Expirado",
+      "fraud": "Fraude confirmada",
+      "withdrawn": "Retirado",
+      "policy_change": "Regra alterada"
+    },
+    "mode": {
+      "online": "Online",
+      "in_person": "Presencial"
+    },
+    "offer_state": {
+      "draft": "Rascunho",
+      "active": "Ativa",
+      "paused": "Pausada",
+      "retired": "Encerrada"
+    },
+    "coverage_source": {
+      "declared": "Informado pelo prestador",
+      "checked": "Vínculo conferido"
+    },
+    "age_band": {
+      "18_24": "18 a 24",
+      "25_34": "25 a 34",
+      "35_44": "35 a 44",
+      "45_54": "45 a 54",
+      "55_64": "55 a 64",
+      "65_plus": "65 ou mais"
+    },
+    "channel": {
+      "email": "E-mail",
+      "whatsapp": "WhatsApp",
+      "phone": "Ligação"
+    },
+    "intent": {
+      "first_visit": "Primeira consulta",
+      "return_visit": "Retorno",
+      "availability": "Horários",
+      "coverage": "Convênio",
+      "service_info": "Informações do serviço"
+    },
+    "period": {
+      "any": "Sem preferência",
+      "morning": "Manhã",
+      "afternoon": "Tarde",
+      "evening": "Noite"
+    },
+    "request_state": {
+      "received": "Recebido",
+      "review": "Conferir contato",
+      "contacted": "Contato realizado",
+      "converted": "Convertido",
+      "closed": "Encerrado"
+    },
+    "close_reason": {
+      "declined": "Desistência",
+      "unreachable": "Sem resposta",
+      "duplicate": "Solicitação repetida",
+      "unavailable": "Oferta indisponível",
+      "invalid": "Contato inválido",
+      "already_served": "Já atendido"
+    },
+    "blocker": {
+      "opted_out": "Visibilidade desligada",
+      "inactive_link": "Vínculo inativo",
+      "missing_role": "Sem função de atendimento",
+      "unit_disabled": "Unidade indisponível",
+      "catalog_inactive": "Item inativo",
+      "identity_pending": "Identidade pendente",
+      "credential_missing": "Registro pendente",
+      "term_unverified": "Qualificação pendente",
+      "profile_unapproved": "Perfil sem aprovação",
+      "offer_unavailable": "Oferta indisponível",
+      "acquisition_restricted": "Captação restrita",
+      "moderated": "Publicação suspensa"
+    },
+    "ordering": {
+      "name_asc": "Nome de A a Z",
+      "name_desc": "Nome de Z a A"
+    },
+    "funding": {
+      "private": "Particular",
+      "insurance": "Convênio"
+    },
+    "visibility_action": {
+      "enable": "Autorizar",
+      "disable": "Retirar autorização",
+      "suspend": "Suspender",
+      "restore": "Remover suspensão"
+    },
+    "review_action": {
+      "approve": "Aprovar",
+      "reject": "Recusar",
+      "revoke": "Revogar"
+    },
+    "review_target": {
+      "profile": "Perfil",
+      "qualification": "Habilitação",
+      "qualification_term": "Termo",
+      "offer": "Oferta"
+    },
+    "catalog_kind": {
+      "job": "Cargo",
+      "segment": "Segmento",
+      "profession": "Profissão",
+      "specialization": "Termo",
+      "service": "Serviço",
+      "operator": "Operadora",
+      "plan": "Produto",
+      "council": "Conselho",
+      "jurisdiction": "Jurisdição",
+      "region": "UF",
+      "city": "Município",
+      "district": "Bairro",
+      "language": "Idioma",
+      "audience": "Público"
+    }
+  },
+  "tables": {
+    "segment": {
+      "columns": {
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "code": {
+          "type": "varchar(64)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "id",
+      "unique": [
+        "code"
+      ],
+      "foreign_keys": []
+    },
+    "profession": {
+      "columns": {
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "code": {
+          "type": "varchar(64)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "id",
+      "unique": [
+        "code"
+      ],
+      "foreign_keys": []
+    },
+    "service": {
+      "columns": {
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "code": {
+          "type": "varchar(64)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "id",
+      "unique": [
+        "code"
+      ],
+      "foreign_keys": []
+    },
+    "language": {
+      "columns": {
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "code": {
+          "type": "varchar(64)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "id",
+      "unique": [
+        "code"
+      ],
+      "foreign_keys": []
+    },
+    "audience": {
+      "columns": {
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "code": {
+          "type": "varchar(64)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "id",
+      "unique": [
+        "code"
+      ],
+      "foreign_keys": []
+    },
+    "operator": {
+      "columns": {
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "code": {
+          "type": "varchar(64)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "id",
+      "unique": [
+        "code"
+      ],
+      "foreign_keys": []
+    },
+    "council": {
+      "columns": {
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "code": {
+          "type": "varchar(64)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "id",
+      "unique": [
+        "code"
+      ],
+      "foreign_keys": []
+    },
+    "job": {
+      "columns": {
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "code": {
+          "type": "varchar(64)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "id",
+      "unique": [
+        "code"
+      ],
+      "foreign_keys": []
+    },
+    "specialization": {
+      "columns": {
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "code": {
+          "type": "varchar(64)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "profession_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "kind": {
+          "type": "@term_kind",
+          "nullable": false
+        },
+        "proof": {
+          "type": "@proof_rule",
+          "nullable": false
+        }
+      },
+      "primary_key": "id",
+      "unique": [
+        "code",
+        "profession_id,id"
+      ],
+      "foreign_keys": [
+        "profession_id>profession.id"
+      ]
+    },
+    "discipline": {
+      "columns": {
+        "segment_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "profession_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "rule": {
+          "type": "@credential_rule",
+          "nullable": false
+        },
+        "council_id": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "segment_id,profession_id",
+      "unique": [],
+      "foreign_keys": [
+        "segment_id>segment.id",
+        "profession_id>profession.id",
+        "council_id>council.id"
+      ]
+    },
+    "permitted_service": {
+      "columns": {
+        "segment_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "profession_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "service_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "required_term_id": {
+          "type": "uuid",
+          "nullable": true
+        }
+      },
+      "primary_key": "segment_id,profession_id,service_id",
+      "unique": [],
+      "foreign_keys": [
+        "segment_id,profession_id>discipline.segment_id,profession_id",
+        "service_id>service.id",
+        "profession_id,required_term_id>specialization.profession_id,id"
+      ]
+    },
+    "plan": {
+      "columns": {
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "code": {
+          "type": "varchar(64)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "state": {
+          "type": "@catalog_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "operator_id": {
+          "type": "uuid",
+          "nullable": false
+        }
+      },
+      "primary_key": "id",
+      "unique": [
+        "code",
+        "operator_id,id"
+      ],
+      "foreign_keys": [
+        "operator_id>operator.id"
+      ]
+    },
+    "region": {
+      "columns": {
+        "uf": {
+          "type": "char(2)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(32)",
+          "nullable": false
+        }
+      },
+      "primary_key": "uf",
+      "unique": [],
+      "foreign_keys": []
+    },
+    "city": {
+      "columns": {
+        "ibge": {
+          "type": "char(7)",
+          "nullable": false
+        },
+        "uf": {
+          "type": "char(2)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "active": {
+          "type": "bool",
+          "nullable": false,
+          "default": "true"
+        }
+      },
+      "primary_key": "ibge",
+      "unique": [],
+      "foreign_keys": [
+        "uf>region.uf"
+      ]
+    },
+    "district": {
+      "columns": {
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "city_id": {
+          "type": "char(7)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "active": {
+          "type": "bool",
+          "nullable": false,
+          "default": "true"
+        }
+      },
+      "primary_key": "id",
+      "unique": [
+        "city_id,id",
+        "city_id,label"
+      ],
+      "foreign_keys": [
+        "city_id>city.ibge"
+      ]
+    },
+    "unit": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "public_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "city_id": {
+          "type": "char(7)",
+          "nullable": true
+        },
+        "district_id": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "enabled": {
+          "type": "bool",
+          "nullable": false,
+          "default": "false"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "org_id,id",
+      "unique": [
+        "public_id"
+      ],
+      "foreign_keys": [
+        "org_id>organizations.id",
+        "city_id>city.ibge",
+        "city_id,district_id>district.city_id,id"
+      ]
+    },
+    "unit_segment": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "unit_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "segment_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "enabled": {
+          "type": "bool",
+          "nullable": false,
+          "default": "false"
+        }
+      },
+      "primary_key": "org_id,unit_id,segment_id",
+      "unique": [],
+      "foreign_keys": [
+        "org_id,unit_id>unit.org_id,id",
+        "segment_id>segment.id"
+      ]
+    },
+    "unit_member": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "unit_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "account_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "job_id": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "state": {
+          "type": "@assignment_state",
+          "nullable": false,
+          "default": "invited"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "grant_revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "org_id,unit_id,account_id",
+      "unique": [],
+      "foreign_keys": [
+        "org_id,account_id>memberships.organization_id,account_id",
+        "org_id,unit_id>unit.org_id,id",
+        "job_id>job.id"
+      ]
+    },
+    "unit_role": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "unit_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "account_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "role": {
+          "type": "@access_role",
+          "nullable": false
+        },
+        "active": {
+          "type": "bool",
+          "nullable": false,
+          "default": "false"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        }
+      },
+      "primary_key": "org_id,unit_id,account_id,role",
+      "unique": [],
+      "foreign_keys": [
+        "org_id,unit_id,account_id>unit_member.org_id,unit_id,account_id"
+      ]
+    },
+    "qualification": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "account_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "profession_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "council_id": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "jurisdiction": {
+          "type": "varchar(12)",
+          "nullable": true
+        },
+        "registration": {
+          "type": "varchar(32)",
+          "nullable": true
+        },
+        "identity_revision": {
+          "type": "int",
+          "nullable": false
+        },
+        "review": {
+          "type": "@review_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "reason": {
+          "type": "@decision_reason",
+          "nullable": true
+        },
+        "reviewed_by": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "reviewed_at": {
+          "type": "timestamptz",
+          "nullable": true
+        },
+        "valid_until": {
+          "type": "timestamptz",
+          "nullable": true
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "membership_revision": {
+          "type": "int",
+          "nullable": false
+        }
+      },
+      "primary_key": "org_id,id",
+      "unique": [
+        "org_id,id,account_id,profession_id",
+        "org_id,account_id,profession_id,council_id,jurisdiction,registration"
+      ],
+      "foreign_keys": [
+        "org_id,account_id>memberships.organization_id,account_id",
+        "profession_id>profession.id",
+        "council_id>council.id",
+        "council_id,jurisdiction>jurisdiction.council_id,code",
+        "reviewed_by>accounts.id"
+      ]
+    },
+    "qualification_term": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "qualification_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "account_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "profession_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "term_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "reference": {
+          "type": "varchar(40)",
+          "nullable": true
+        },
+        "review": {
+          "type": "@review_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "reason": {
+          "type": "@decision_reason",
+          "nullable": true
+        },
+        "reviewed_by": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "reviewed_at": {
+          "type": "timestamptz",
+          "nullable": true
+        },
+        "valid_until": {
+          "type": "timestamptz",
+          "nullable": true
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "qualification_revision": {
+          "type": "int",
+          "nullable": false
+        }
+      },
+      "primary_key": "org_id,qualification_id,term_id",
+      "unique": [],
+      "foreign_keys": [
+        "org_id,qualification_id,account_id,profession_id>qualification.org_id,id,account_id,profession_id",
+        "profession_id,term_id>specialization.profession_id,id",
+        "reviewed_by>accounts.id"
+      ]
+    },
+    "directory_profile": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "account_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "public_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "slug": {
+          "type": "varchar(160)",
+          "nullable": false
+        },
+        "opt_in": {
+          "type": "bool",
+          "nullable": false,
+          "default": "false"
+        },
+        "moderated": {
+          "type": "bool",
+          "nullable": false,
+          "default": "false"
+        },
+        "age_band": {
+          "type": "@age_band",
+          "nullable": true
+        },
+        "show_photo": {
+          "type": "bool",
+          "nullable": false,
+          "default": "false"
+        },
+        "practice_since": {
+          "type": "smallint",
+          "nullable": true
+        },
+        "identity_revision": {
+          "type": "int",
+          "nullable": false
+        },
+        "membership_revision": {
+          "type": "int",
+          "nullable": false
+        },
+        "content_revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "approved_content_revision": {
+          "type": "int",
+          "nullable": true
+        },
+        "review": {
+          "type": "@review_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "reason": {
+          "type": "@decision_reason",
+          "nullable": true
+        },
+        "reviewed_by": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "reviewed_at": {
+          "type": "timestamptz",
+          "nullable": true
+        },
+        "valid_until": {
+          "type": "timestamptz",
+          "nullable": true
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "policy_version": {
+          "type": "int",
+          "nullable": true
+        },
+        "approved_membership_revision": {
+          "type": "int",
+          "nullable": true
+        }
+      },
+      "primary_key": "org_id,account_id",
+      "unique": [
+        "public_id",
+        "slug"
+      ],
+      "foreign_keys": [
+        "org_id,account_id>memberships.organization_id,account_id",
+        "reviewed_by>accounts.id"
+      ]
+    },
+    "profile_language": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "account_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "language_id": {
+          "type": "uuid",
+          "nullable": false
+        }
+      },
+      "primary_key": "org_id,account_id,language_id",
+      "unique": [],
+      "foreign_keys": [
+        "org_id,account_id>directory_profile.org_id,account_id",
+        "language_id>language.id"
+      ]
+    },
+    "offer": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "public_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "unit_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "account_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "segment_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "profession_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "qualification_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "service_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "mode": {
+          "type": "@mode",
+          "nullable": false
+        },
+        "private_pay": {
+          "type": "bool",
+          "nullable": false,
+          "default": "false"
+        },
+        "selected": {
+          "type": "bool",
+          "nullable": false,
+          "default": "false"
+        },
+        "state": {
+          "type": "@offer_state",
+          "nullable": false,
+          "default": "draft"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "grant_revision": {
+          "type": "int",
+          "nullable": true
+        },
+        "authorized_revision": {
+          "type": "int",
+          "nullable": true
+        },
+        "approved_by": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "approved_at": {
+          "type": "timestamptz",
+          "nullable": true
+        },
+        "content_revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "approved_content_revision": {
+          "type": "int",
+          "nullable": true
+        }
+      },
+      "primary_key": "org_id,id",
+      "unique": [
+        "public_id",
+        "org_id,id,qualification_id",
+        "org_id,unit_id,account_id,segment_id,profession_id,service_id,mode",
+        "org_id,id,account_id"
+      ],
+      "foreign_keys": [
+        "org_id,unit_id,account_id>unit_member.org_id,unit_id,account_id",
+        "org_id,account_id>directory_profile.org_id,account_id",
+        "org_id,unit_id,segment_id>unit_segment.org_id,unit_id,segment_id",
+        "org_id,qualification_id,account_id,profession_id>qualification.org_id,id,account_id,profession_id",
+        "segment_id,profession_id,service_id>permitted_service.segment_id,profession_id,service_id",
+        "approved_by>accounts.id"
+      ]
+    },
+    "offer_term": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "offer_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "qualification_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "term_id": {
+          "type": "uuid",
+          "nullable": false
+        }
+      },
+      "primary_key": "org_id,offer_id,term_id",
+      "unique": [],
+      "foreign_keys": [
+        "org_id,offer_id,qualification_id>offer.org_id,id,qualification_id",
+        "org_id,qualification_id,term_id>qualification_term.org_id,qualification_id,term_id"
+      ]
+    },
+    "offer_audience": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "offer_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "audience_id": {
+          "type": "uuid",
+          "nullable": false
+        }
+      },
+      "primary_key": "org_id,offer_id,audience_id",
+      "unique": [],
+      "foreign_keys": [
+        "org_id,offer_id>offer.org_id,id",
+        "audience_id>audience.id"
+      ]
+    },
+    "coverage": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "offer_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "operator_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "plan_id": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "source": {
+          "type": "@coverage_source",
+          "nullable": false,
+          "default": "declared"
+        },
+        "updated_at": {
+          "type": "timestamptz",
+          "nullable": false
+        },
+        "checked_by": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "valid_until": {
+          "type": "timestamptz",
+          "nullable": true
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "checked_at": {
+          "type": "timestamptz",
+          "nullable": true
+        }
+      },
+      "primary_key": "org_id,id",
+      "unique": [
+        "org_id,offer_id,operator_id,plan_id"
+      ],
+      "foreign_keys": [
+        "org_id,offer_id>offer.org_id,id",
+        "operator_id>operator.id",
+        "operator_id,plan_id>plan.operator_id,id",
+        "checked_by>accounts.id"
+      ]
+    },
+    "visibility_event": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "account_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "actor_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "action": {
+          "type": "@visibility_action",
+          "nullable": false
+        },
+        "policy_version": {
+          "type": "int",
+          "nullable": false
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false
+        },
+        "occurred_at": {
+          "type": "timestamptz",
+          "nullable": false
+        }
+      },
+      "primary_key": "org_id,id",
+      "unique": [
+        "org_id,account_id,revision"
+      ],
+      "foreign_keys": [
+        "org_id,account_id>directory_profile.org_id,account_id",
+        "actor_id>accounts.id"
+      ]
+    },
+    "directory_request": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "offer_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "offer_revision": {
+          "type": "int",
+          "nullable": false
+        },
+        "channel": {
+          "type": "@channel",
+          "nullable": false
+        },
+        "email": {
+          "type": "sealed",
+          "nullable": true
+        },
+        "phone": {
+          "type": "sealed",
+          "nullable": true
+        },
+        "intent": {
+          "type": "@intent",
+          "nullable": false
+        },
+        "period": {
+          "type": "@period",
+          "nullable": false,
+          "default": "any"
+        },
+        "state": {
+          "type": "@request_state",
+          "nullable": false,
+          "default": "received"
+        },
+        "close_reason": {
+          "type": "@close_reason",
+          "nullable": true
+        },
+        "lead_id": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "patient_id": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "created_at": {
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()"
+        },
+        "updated_at": {
+          "type": "timestamptz",
+          "nullable": false,
+          "default": "now()"
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false,
+          "default": "1"
+        },
+        "contact_tag": {
+          "type": "bytea",
+          "nullable": false
+        },
+        "privacy_version": {
+          "type": "int",
+          "nullable": false
+        },
+        "professional_id": {
+          "type": "uuid",
+          "nullable": false
+        }
+      },
+      "primary_key": "org_id,id",
+      "unique": [],
+      "foreign_keys": [
+        "org_id,offer_id,professional_id>offer.org_id,id,account_id",
+        "org_id,lead_id>leads.psychologist_id,id",
+        "org_id,patient_id,professional_id>patients.psychologist_id,id,professional_id"
+      ]
+    },
+    "request_event": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "request_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "revision": {
+          "type": "int",
+          "nullable": false
+        },
+        "state": {
+          "type": "@request_state",
+          "nullable": false
+        },
+        "reason": {
+          "type": "@close_reason",
+          "nullable": true
+        },
+        "actor_id": {
+          "type": "uuid",
+          "nullable": true
+        },
+        "at": {
+          "type": "timestamptz",
+          "nullable": false
+        }
+      },
+      "primary_key": "org_id,request_id,revision",
+      "unique": [],
+      "foreign_keys": [
+        "org_id,request_id>directory_request.org_id,id",
+        "actor_id>accounts.id"
+      ]
+    },
+    "request_key": {
+      "columns": {
+        "org_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "idempotency_key": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "payload_tag": {
+          "type": "bytea",
+          "nullable": false
+        },
+        "request_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "expires_at": {
+          "type": "timestamptz",
+          "nullable": false
+        }
+      },
+      "primary_key": "org_id,idempotency_key",
+      "unique": [],
+      "foreign_keys": [
+        "org_id,request_id>directory_request.org_id,id"
+      ]
+    },
+    "jurisdiction": {
+      "columns": {
+        "council_id": {
+          "type": "uuid",
+          "nullable": false
+        },
+        "code": {
+          "type": "varchar(12)",
+          "nullable": false
+        },
+        "label": {
+          "type": "varchar(120)",
+          "nullable": false
+        },
+        "active": {
+          "type": "bool",
+          "nullable": false,
+          "default": "true"
+        }
+      },
+      "primary_key": "council_id,code",
+      "unique": [],
+      "foreign_keys": [
+        "council_id>council.id"
+      ]
+    }
+  },
+  "base_keys": {
+    "organizations": [
+      "id"
+    ],
+    "accounts": [
+      "id"
+    ],
+    "memberships": [
+      "organization_id,account_id"
+    ],
+    "leads": [
+      "psychologist_id,id"
+    ],
+    "patients": [
+      "psychologist_id,id",
+      "psychologist_id,id,professional_id"
+    ]
+  },
+  "query_enums": {
+    "sort": "ordering",
+    "funding": "funding",
+    "mode": "mode",
+    "kind": "term_kind",
+    "reasons": "blocker",
+    "review_action": "review_action",
+    "review_target": "review_target",
+    "catalog": "catalog_kind"
+  },
+  "transitions": {
+    "request_state": {
+      "received": [
+        "review",
+        "contacted",
+        "closed"
+      ],
+      "review": [
+        "received",
+        "closed"
+      ],
+      "contacted": [
+        "review",
+        "converted",
+        "closed"
+      ],
+      "converted": [],
+      "closed": []
+    },
+    "review_state": {
+      "draft": [
+        "submitted"
+      ],
+      "submitted": [
+        "approved",
+        "rejected",
+        "draft"
+      ],
+      "approved": [
+        "revoked",
+        "draft"
+      ],
+      "rejected": [
+        "draft"
+      ],
+      "revoked": [
+        "draft"
+      ]
+    },
+    "offer_state": {
+      "draft": [
+        "active",
+        "retired"
+      ],
+      "active": [
+        "paused",
+        "retired"
+      ],
+      "paused": [
+        "active",
+        "retired"
+      ],
+      "retired": []
+    },
+    "assignment_state": {
+      "invited": [
+        "active",
+        "revoked"
+      ],
+      "active": [
+        "suspended",
+        "revoked"
+      ],
+      "suspended": [
+        "active",
+        "revoked"
+      ],
+      "revoked": [
+        "invited"
+      ]
+    },
+    "catalog_state": {
+      "draft": [
+        "active",
+        "retired"
+      ],
+      "active": [
+        "retired"
+      ],
+      "retired": []
+    }
+  },
+  "semantic_types": {
+    "sealed": "bytea, dado cifrado e versionado, com escopo da organização e do pedido. Nunca retorna na API pública."
+  },
+  "visibility": {
+    "all_required": [
+      "opted_out",
+      "inactive_link",
+      "missing_role",
+      "unit_disabled",
+      "catalog_inactive",
+      "identity_pending",
+      "credential_missing",
+      "term_unverified",
+      "profile_unapproved",
+      "offer_unavailable",
+      "acquisition_restricted",
+      "moderated"
+    ],
+    "effect": "visible_when_no_blockers",
+    "unknown": "hidden"
+  },
+  "visibility_cases": [
+    {
+      "case": "aprovado e autorizado",
+      "blocked_by": [],
+      "visible": true
+    },
+    {
+      "case": "opted_out",
+      "blocked_by": [
+        "opted_out"
+      ],
+      "visible": false
+    },
+    {
+      "case": "inactive_link",
+      "blocked_by": [
+        "inactive_link"
+      ],
+      "visible": false
+    },
+    {
+      "case": "missing_role",
+      "blocked_by": [
+        "missing_role"
+      ],
+      "visible": false
+    },
+    {
+      "case": "unit_disabled",
+      "blocked_by": [
+        "unit_disabled"
+      ],
+      "visible": false
+    },
+    {
+      "case": "catalog_inactive",
+      "blocked_by": [
+        "catalog_inactive"
+      ],
+      "visible": false
+    },
+    {
+      "case": "identity_pending",
+      "blocked_by": [
+        "identity_pending"
+      ],
+      "visible": false
+    },
+    {
+      "case": "credential_missing",
+      "blocked_by": [
+        "credential_missing"
+      ],
+      "visible": false
+    },
+    {
+      "case": "term_unverified",
+      "blocked_by": [
+        "term_unverified"
+      ],
+      "visible": false
+    },
+    {
+      "case": "profile_unapproved",
+      "blocked_by": [
+        "profile_unapproved"
+      ],
+      "visible": false
+    },
+    {
+      "case": "offer_unavailable",
+      "blocked_by": [
+        "offer_unavailable"
+      ],
+      "visible": false
+    },
+    {
+      "case": "acquisition_restricted",
+      "blocked_by": [
+        "acquisition_restricted"
+      ],
+      "visible": false
+    },
+    {
+      "case": "moderated",
+      "blocked_by": [
+        "moderated"
+      ],
+      "visible": false
+    },
+    {
+      "case": "sem papel, sem adesão",
+      "blocked_by": [
+        "missing_role",
+        "opted_out"
+      ],
+      "visible": false
+    }
+  ]
+}

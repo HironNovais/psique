@@ -16,6 +16,8 @@ A missão cobre os 21 itens e as ampliações expressamente autorizadas (ver se�
 
 ## Em cada entrega
 
+Aplicar [Engenharia SaaS](../ENGENHARIA_SAAS.md) e verificar o risco de ponta a ponta. Para cada campo de escolha, definir origem, permissões, conjunto válido, valor padrão, nulabilidade, dependências e persistência. Relatar limites do teste com a mesma precisão dos sucessos. O padrão de qualidade não autoriza iniciar o ERP nem cria execução autônoma.
+
 1. Identifique frente, item, perfil, tela, ação do usuário e resultado observável. Inclua os requisitos do mapa que não têm caixa própria, como Perfil, Integrações e suspensão de conta.
 2. Implemente a operação. Se utilizar Codex, repasse o mesmo escopo, SHA, referência visual, limites e verificação esperada. Só um executor pode escrever por vez. O DOT responde pela revisão do resultado.
 3. Confira o diff e teste o fluxo afetado com dados fictícios, inclusive o isolamento entre psicólogos. Em mudanças visuais, abra a tela, compare com a arte lilás em desktop e celular e apresente as diferenças. Quando faltar uma arte, peça a referência e registre a comparação pendente.
