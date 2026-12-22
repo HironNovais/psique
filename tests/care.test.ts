@@ -533,3 +533,66 @@ test('Leitura clínica revalida sessão/vínculo após espera; titular conserva 
   assert.equal((await get(b,pro.id)).statusCode,403)
   assert.equal((await db.query('SELECT FROM patients WHERE id=$1 AND professional_id=$2',[patient.id,pro.id])).rowCount,1)
 })
+
+test('Listagem paginada de pacientes mantém contagem exata, filtros, edição, convite e isolamento por vínculo',async(t)=>{
+  const {db,app}=await fixture(t)
+  const owner=await seedOffice(db,'crud-pages@example.test','12/50041')
+  const other=await seedOffice(db,'crud-other@example.test','12/50042')
+  const pro=await seedMember(db,owner.psychologist_id,'professional','crud-pro@example.test',secret())
+  const secretary=await seedMember(db,owner.psychologist_id,'secretary','crud-secretary@example.test',secret())
+  const a=secret(),b=secret(),c=secret(),d=secret()
+  for(const [token,id] of [[a,owner.id],[b,other.id],[c,pro.id],[d,secretary.id]])await seedSession(db,token,id)
+  const org=owner.psychologist_id
+  await db.query(
+    `INSERT INTO patients(psychologist_id,name,email,frequency,portal_password,link_hash,link_expires_at,link_clinic_version)
+    SELECT $1,'Álvaro Homônimo','pac-'||n||'@example.test','weekly',CASE WHEN n%3=0 THEN 'x' END,
+     CASE WHEN n%3=1 THEN gen_random_uuid()::text END,CASE WHEN n%3=1 THEN now()+interval '1 day' END,CASE WHEN n%3=1 THEN 0 END FROM generate_series(1,130)n`,[org],
+  )
+  await db.query("INSERT INTO patients(psychologist_id,professional_id,name,email,frequency) VALUES($1,$2,'Só do profissional','pro@example.test','single')",[org,pro.id])
+  await db.query("INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Outro consultório','outro@example.test','single')",[other.psychologist_id])
+  const call=(path:string,token:string,payload?:object,method:'GET'|'POST'|'PUT'|'DELETE'=payload?'POST':'GET')=>app.inject({url:'/api/'+path,method,payload,headers:{'x-psique':'1'},cookies:{psique:token}})
+  let cursor:string|undefined, ids:string[]=[]
+  for(let i=0;i<20;i++){
+    const r=await call('patients/page',a,{search:'alvaro',limit:17,cursor})
+    assert.equal(r.statusCode,200,r.body)
+    const data=r.json()
+    assert.equal(data.total,130);assert.equal(data.matching,130);assert.ok(data.items.length<=17)
+    ids.push(...data.items.map((p:any)=>p.id)); cursor=data.next_cursor
+    if(!cursor)break
+  }
+  assert.equal(ids.length,130);assert.equal(new Set(ids).size,130)
+  assert.equal((await call('patients',a)).statusCode,409)
+  const active=(await call('patients/page',a,{filter:'active',limit:100})).json()
+  assert.equal(active.total,130);assert.equal(active.matching,43);assert.ok(active.items.every((p:any)=>p.access==='active'))
+  const pending=(await call('patients/page',a,{filter:'pending',limit:100})).json()
+  await db.query("UPDATE patients SET link_expires_at=now()-interval '1 minute' WHERE psychologist_id=$1 AND email='pac-1@example.test'",[org])
+  await db.query("UPDATE patients SET link_clinic_version=-1 WHERE psychologist_id=$1 AND email='pac-4@example.test'",[org])
+  assert.equal((await call('summary',a)).json().pending_invites,42)
+  assert.equal((await call('summary',b)).json().pending_invites,0)
+  assert.equal('pending_invites' in (await call('summary?professional_id=self',c)).json(),false)
+  assert.equal('pending_invites' in (await call('summary?professional_id='+owner.id,d)).json(),false)
+  assert.equal(pending.matching,44);assert.ok(pending.items.every((p:any)=>['invited','expired','revoked'].includes(p.access)))
+  const foreign=await call('patients/page?professional_id='+pro.id,b,{})
+  assert.equal(foreign.statusCode,403)
+  const own=(await call('patients/page?professional_id=self',c,{})).json()
+  assert.equal(own.total,1);assert.equal(own.items[0].email,'pro@example.test');assert.equal('fee_cents' in own.items[0],false)
+  const coordinated=(await call('patients/page?professional_id='+owner.id,d,{limit:1})).json()
+  assert.deepEqual(Object.keys(coordinated.items[0]).sort(),['email','id','name'])
+  assert.equal((await call('patients/page?professional_id='+owner.id,d,{filter:'active'})).statusCode,403)
+  const first=(await call('patients/page',a,{limit:1})).json()
+  assert.equal((await call('patients/page',a,{limit:1,filter:'active',cursor:first.next_cursor})).statusCode,400)
+  assert.equal((await call('patients/page',b,{limit:1,cursor:first.next_cursor})).statusCode,400)
+  const target=(await call('patients/page',a,{search:'pac-2@example.test'})).json().items[0]
+  assert.equal(target.access,'inactive')
+  const detail=(await call('patients/'+target.id,a)).json()
+  const edited=await call('patients/'+target.id,a,{name:'Alterado paginado',email:target.email,frequency:'single',fee:'',profile_revision:detail.profile_revision},'PUT')
+  assert.equal(edited.statusCode,200,edited.body)
+  assert.equal((await call('patients/page',a,{search:'alterado paginado'})).json().matching,1)
+  assert.equal((await call('patients/'+target.id+'/invite',a,{expected_email:target.email})).statusCode,202)
+  assert.equal((await call('patients/page',a,{filter:'pending',limit:1})).json().matching,45)
+  const removable=(await call('patients/page',a,{search:'pac-5@example.test'})).json().items[0]
+  assert.equal((await call('patients/'+removable.id,a,{},'DELETE')).statusCode,200)
+  const after=(await call('patients/page',a,{limit:1})).json()
+  assert.equal(after.total,129)
+  assert.equal((await db.query('SELECT FROM patients WHERE id=$1',[removable.id])).rowCount,0)
+})

@@ -1,3 +1,4 @@
+import { useListPage, ListControls, ListNavigation } from './admin-list-page.tsx'
 import { RuntimeHealthPanel } from './runtime-health.tsx'
 import { useToast } from './toast.tsx'
 import { Notifications, type Inbox as NotificationFeed } from './notifications.tsx'
@@ -37,9 +38,9 @@ import {
   initials,
   localMail,
 } from './common.tsx'
-import type { Profile, Contact, LeadReview, Account } from '../contracts.ts'
+import type { Profile, Contact, LeadReview, Account, AdminDirectoryPage } from '../contracts.ts'
 
-import { Charges, unpaid } from './charges.tsx'
+import { Charges } from './charges.tsx'
 import { Billing } from './billing.tsx'
 import { SignupReviews, TrialNotice, trialText } from './signup.tsx'
 import { Team } from './team.tsx'
@@ -48,11 +49,14 @@ import { ProfessionalReviews } from './verification.tsx'
 import { MyProfile } from './profile.tsx'
 import { Preferences } from './preferences.tsx'
 import { Settings } from './settings.tsx'
+import { usePages } from './paging.ts'
+import { ListPager } from './list-pager.tsx'
+import type { CountedPage, LeadFilter, PatientListFilter } from '../contracts.ts'
 import { Overview, Patients } from './clinic.tsx'
 import { PatientDialog } from './patient-record.tsx'
 import { PatientSearch, usePatientSearch } from './patient-search.tsx'
-import { Agenda, BookingDialog, type ScheduleAction, type Filter } from './agenda.tsx'
-import type { Patient, Summary, CalendarData, ChargeList } from '../contracts.ts'
+import { Agenda, BookingDialog, agendaFilterCode, type ScheduleAction, type Filter } from './agenda.tsx'
+import type { Patient, Summary, CalendarData, AgendaPage, Appointment, ChargeDashboard } from '../contracts.ts'
 
 const navigation = [
   { title: 'Visão Geral', path: '/painel', icon: LayoutDashboard },
@@ -431,31 +435,38 @@ function ReviewDialog({
 }
 
 function Contacts({
-  feed: { data, error },
+  version,
   readOnly = false,
   convert,
   disabled,
 }: {
-  feed: ReturnType<typeof useData<Contact[]>>
+  version: number
   readOnly?: boolean
   convert?: (contact: Contact) => void
   disabled?: boolean
 }) {
+  const [search,setSearch]=useState('')
+  const [filter,setFilter]=useState<LeadFilter>('all')
+  const [reviewSearch,setReviewSearch]=useState('')
   const [revision, refresh] = useState(0)
-  const reviews = useData<LeadReview[]>(readOnly ? null : 'leads/reviews', revision, true)
+  const feed=usePages<Contact,CountedPage<Contact>>('leads/page',{search,filter,limit:50},version,true)
+  const reviews=usePages<LeadReview,CountedPage<LeadReview>>(readOnly ? null : 'leads/reviews/page',{search:reviewSearch,limit:25},revision,true)
   const [active, select] = useState<LeadReview>()
   const notify = useToast()
-  if (!data || (!readOnly && !reviews.data)) return <Load error={error || reviews.error} />
+  const data=feed.data?.items??[]
+  const hadReviews=useRef(false)
+  if(reviews.data?.total)hadReviews.current=true
+  const filters: [LeadFilter,string][] = convert ? [['all','Todos'],['converted','Convertidos'],['unconverted','A converter'],['legacy_review','Histórico ambíguo']] : [['all','Todos'],['legacy_review','Histórico ambíguo']]
   return (
     <>
-      <Feedback error={error || reviews.error} />
-      {!readOnly && reviews.data && reviews.data.length > 0 && (
+      {!readOnly && (hadReviews.current || reviewSearch || reviews.error) ? (
         <section className="card">
           <div className="sectionTitle">
             <h2>Revisão de contatos</h2>
             <p>Os dados recebidos correspondem a mais de um contato ou há dúvidas no histórico.</p>
+            <label className="field">Buscar revisão por nome, e-mail ou telefone <input value={reviewSearch} onChange={e=>setReviewSearch(e.target.value)}/></label>
           </div>
-          {reviews.data.map((r) => (
+          {reviews.data?.items.map((r) => (
             <div className="row leadReview" key={r.id}>
               <div id={'review-' + r.id}>
                 <strong>
@@ -474,8 +485,16 @@ function Contacts({
               </button>
             </div>
           ))}
+          {reviews.data?.matching===0&&<p className="empty">Nenhuma revisão encontrada.</p>}
+          <ListPager size={reviews.data?.items.length??0} total={reviews.data?.total} matching={reviews.data?.matching} more={!!reviews.data?.next_cursor} pending={reviews.pending} error={reviews.error} next={reviews.next} refresh={reviews.refresh}/>
         </section>
-      )}
+      ) : null}
+      <div className="card">
+        <label className="field">Buscar contato por nome, e-mail ou telefone <input value={search} onChange={e=>setSearch(e.target.value)}/></label>
+        <div className="agendaTabs" role="group" aria-label="Filtrar contatos">
+          {filters.map(([code,label])=><button key={code} aria-pressed={filter===code} onClick={()=>setFilter(code)}>{label}</button>)}
+        </div>
+      </div>
       <Records
         title="Contatos recebidos"
         columns={['Nome', 'E-mail e telefone', 'Mensagem', 'Último contato', 'Ações']}
@@ -537,6 +556,7 @@ function Contacts({
             </tr>
           ))}
       </Records>
+      <ListPager size={data.length} total={feed.data?.total} matching={feed.data?.matching} more={!!feed.data?.next_cursor} pending={feed.pending} error={feed.error} next={feed.next} refresh={feed.refresh}/>
       {active && (
         <ReviewDialog
           review={active}
@@ -553,12 +573,14 @@ function Contacts({
 }
 
 function Admin({ creating, close }: { creating: boolean; close: () => void }) {
-  const { data, setData, error } = useData<Account[]>(accountsPath)
+  const list=useListPage<'all'|'active'|'suspended'|'restricted'>('all')
+  const [revision,reload]=useState(0)
+  const {data,error}=useData<AdminDirectoryPage>(accountsPath+'?'+list.query,revision)
   const notify = useToast()
   const [failure, setFailure] = useState('')
   const [pending, setPending] = useState('')
   function saved(account: Account) {
-    setData((items) => [account, ...(items ?? [])])
+    list.reset(); reload(v=>v+1)
     close()
     setFailure('')
     notify('Cadastro de ' + account.name + ' confirmado.')
@@ -572,9 +594,7 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
         { active: !account.active },
         'PATCH',
       )
-      setData((items) =>
-        items?.map((item) => (item.psychologist_id === updated.psychologist_id ? updated : item)),
-      )
+      list.reset(); reload(v=>v+1)
       notify('Conta de ' + updated.name + (updated.active ? ' ativada.' : ' suspensa.'))
     } catch (e) {
       setFailure(message(e))
@@ -582,7 +602,6 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
       setPending('')
     }
   }
-  if (!data) return <Load error={error} />
   return (
     <>
       {creating && <NewAccount close={close} save={saved} />}
@@ -590,12 +609,17 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
       <SignupReviews />
       <ProfessionalReviews />
       <RuntimeHealthPanel />
+      <section className="card adminDirectoryFilter">
+        <ListControls list={list} label="consultório" filters={ [['all','Todos'],['active','Ativos'],['suspended','Suspensos'],['restricted','Com restrições']] }/>
+        {data&&<p>Total: {data.totals.all} · Ativos: {data.totals.active} · Suspensos: {data.totals.suspended} · Com restrições: {data.totals.restricted}</p>}
+      </section>
+      {!data ? <Load error={error}/> : <>
       <Records
         title="Lista de consultórios"
         columns={['Consultório', 'CRP', 'Plano', 'Situação', 'Ação']}
       >
-        {data.length > 0 &&
-          data.map((a) => (
+        {data.items.length > 0 &&
+          data.items.map((a) => (
             <tr key={a.psychologist_id}>
               <td>
                 <div className="person">
@@ -629,6 +653,7 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
             </tr>
           ))}
       </Records>
+      <ListNavigation page={list.page} cursor={data.next_cursor} next={list.next} previous={list.previous}/></>}
     </>
   )
 }
@@ -637,11 +662,7 @@ export function Panel() {
   const { data: profile, error, setData: updateProfile } = useData<Profile>('me')
   const [inboxRevision, refreshInbox] = useState(0)
   const inbox = useData<NotificationFeed>(
-    profile?.membership_role === 'owner'
-      ? section.title === 'Notificações'
-        ? 'notifications'
-        : 'notifications?count=1'
-      : null,
+    profile?.membership_role === 'owner' ? 'notifications?count=1' : null,
     inboxRevision,
     true,
   )
@@ -688,13 +709,13 @@ export function Panel() {
     ? !staffPage
     : profile?.role === 'psychologist' && section.title === 'Contatos'
   const summary = useData<Summary>(professional ? 'summary' : null, 0, (!staff && !onContacts) || section.title === 'Disponibilidade')
-  const leads = useData<Contact[]>(onContacts ? 'leads' : null, 0, true)
+  const [leadRevision,refreshLeads]=useState(0)
   const staffContacts = useData<Pick<Summary, 'contacts'>>(
-    staffPage ? 'leads?count=1' : null,
+    staffPage || onContacts ? 'leads?count=1' : null,
     0,
     true,
   )
-  const contacts = leads.data?.length ?? staffContacts.data?.contacts ?? summary.data?.contacts
+  const contacts = staffContacts.data?.contacts ?? summary.data?.contacts
   const onAgenda = section.path === '/painel/agenda'
   const [action, open] = useState<ScheduleAction>()
   const [filter, setFilter] = useState<Filter>('Hoje')
@@ -702,26 +723,28 @@ export function Panel() {
   const [chargeRevision, refreshCharges] = useState(0)
   const onCharges = section.title === 'Cobranças'
   const search = usePatientSearch(
-    professional ? (onCharges ? 'charges/patients' : onAgenda ? 'patients' : null) : null,
+    professional ? (onCharges ? 'charges/patients/page' : onAgenda ? 'appointments/patients/page' : null) : null,
+    onAgenda || onCharges,
   )
   const { query } = search
-  const charges = useData<ChargeList>(
-    professional && (onCharges || section.title === 'Visão Geral') ? 'charges' : null,
+  const charges = useData<ChargeDashboard>(
+    professional && (onCharges || section.title === 'Visão Geral') ? 'charges/summary' : null,
     revision + chargeRevision,
     true,
   )
-  const outstanding = charges.data?.items.filter(unpaid).length ?? summary.data?.outstanding
-  const schedule = useData<CalendarData>(
-    professional ? (onAgenda ? 'appointments' : 'appointments/week') : null,
-    revision,
-    true,
-  )
-  const sessions = schedule.data?.items.filter(
+  const outstanding = charges.data ? charges.data.totals.open.count + charges.data.totals.late.count : summary.data?.outstanding
+  const weeklySchedule = useData<CalendarData>(professional ? 'appointments/week' : null,revision,true)
+  const agendaSchedule = usePages<Appointment,AgendaPage>(professional && onAgenda ? 'appointments/page' : null,
+    {filter:agendaFilterCode[filter],search:search.query,patient_id:search.selected,limit:50},revision,true)
+  const schedule = onAgenda ? agendaSchedule : weeklySchedule
+  const sessions = weeklySchedule.data?.items.filter(
     (item) => item.this_week && item.status !== 'cancelled',
   ).length
   const showPatients =
     section.title === 'Pacientes' || (!onCharges && !onAgenda && query.trim() !== '')
-  const listing = useData<Patient[]>(professional && showPatients ? 'patients' : null, 0, true)
+  const [patientFilter,filterPatients]=useState<PatientListFilter>('all')
+  const [listingRevision,refreshListing]=useState(0)
+  const listing = usePages<Patient,CountedPage<Patient>>(professional && showPatients ? 'patients/page' : null,{search:query,filter:patientFilter,limit:50},listingRevision,true)
   const [editing, setEditing] = useState<Patient>()
   const [contact, convert] = useState<Contact>()
   const notify = useToast()
@@ -805,20 +828,10 @@ export function Panel() {
             Disponibilidade: 'Horários e valores padrão para o atendimento.',
           }[title]
   function changed(person: Patient, action: 'create' | 'update' | 'delete') {
-    const delta = action === 'create' ? 1 : action === 'delete' ? -1 : 0
-    listing.setData(
-      (items) =>
-        items &&
-        [
-          ...(action === 'delete' ? [] : [person]),
-          ...items.filter((item) => item.id !== person.id),
-        ].sort((a, b) => a.name.localeCompare(b.name)),
-    )
-    if (!staff) summary.setData((old) => old && { ...old, patients: old.patients + delta })
+    refreshListing(n=>n+1)
+    if (!staff) void api<Summary>('summary').then(value=>summary.setData(value)).catch(()=>{})
     if (contact) {
-      leads.setData((list) =>
-        list?.map((c) => (c.id === contact.id ? { ...c, converted: true } : c)),
-      )
+      refreshLeads(n=>n+1)
       convert(undefined)
     }
     if (action === 'update') refresh((n) => n + 1)
@@ -952,7 +965,7 @@ export function Panel() {
             <MyProfile />
           ) : staff && !staffPage ? (
             <Contacts
-              feed={leads}
+              version={leadRevision}
               readOnly={profile.membership_role === 'professional'}
               convert={coordinator ? undefined : convert}
               disabled={creationRestricted || !selectedProfessional?.active}
@@ -1057,7 +1070,7 @@ export function Panel() {
                 <Feedback error={'Não foi possível atualizar a agenda. ' + schedule.error} />
               )}
               {title === 'Notificações' ? (
-                <Notifications feed={inbox} />
+                <Notifications feed={inbox} recheckCount={()=>refreshInbox(n=>n+1)} />
               ) : finance ? (
                 <Billing
                   onNotice={() => refreshInbox((n) => n + 1)}
@@ -1077,7 +1090,7 @@ export function Panel() {
                 />
               ) : title === 'Cobranças' ? (
                 <Charges
-                  feed={charges}
+                  revision={revision + chargeRevision}
                   search={search}
                   refresh={() => refreshCharges((n) => n + 1)}
                 />
@@ -1091,7 +1104,7 @@ export function Panel() {
                 <Team />
               ) : title === 'Contatos' ? (
                 <Contacts
-                  feed={leads}
+                  version={leadRevision}
                   convert={convert}
                   disabled={creationRestricted || readOnly || !summary.data}
                 />
@@ -1104,16 +1117,24 @@ export function Panel() {
               ) : !summary.data ? (
                 <Load error={summary.error} />
               ) : showPatients ? (
-                listing.data ? (
+                (
                   <Patients
                     limited={staff}
                     coordinator={coordinator}
                     readOnly={readOnly}
-                    items={listing.data}
+                    items={listing.data?.items??[]}
+                    total={listing.data?.total}
+                    matching={listing.data?.matching}
+                    more={!!listing.data?.next_cursor}
+                    pending={listing.pending}
+                    error={listing.error}
+                    next={listing.next}
+                    refresh={listing.refresh}
+                    filter={patientFilter}
+                    changeFilter={filterPatients}
                     invited={(person) => {
-                      listing.setData((items) =>
-                        items?.map((p) => (p.id === person.id ? { ...p, access: 'invited' } : p)),
-                      )
+                      refreshListing(n=>n+1)
+                      if (!staff) void api<Summary>('summary').then(value=>summary.setData(value)).catch(()=>{})
                       notify(
                         (person.access !== 'inactive' ? 'Convite substituído' : 'Convite gerado') +
                           ' para ' +
@@ -1123,13 +1144,10 @@ export function Panel() {
                             : '. O envio por e-mail foi solicitado.'),
                       )
                     }}
-                    query={query}
                     create={creationRestricted ? undefined : () => setCreating(true)}
                     edit={setEditing}
                     remove={(person) => changed(person, 'delete')}
                   />
-                ) : (
-                  <Load error={listing.error} />
                 )
               ) : title === 'Disponibilidade' ? (
                 readOnly ? (
@@ -1156,20 +1174,26 @@ export function Panel() {
                     }}
                   />
                 )
-              ) : !schedule.data ? (
-                <Load error={schedule.error} />
               ) : onAgenda ? (
                 <Agenda
                   restricted={creationRestricted}
                   coordinator={coordinator}
                   personal={!clinical || selectedProfessional?.self}
                   readOnly={readOnly}
-                  calendar={schedule.data}
+                  calendar={agendaSchedule.data ?? {today:weeklySchedule.data?.today ?? '',zone:directory.data?.zone ?? '',items:[],next_cursor:null}}
+                  loading={!agendaSchedule.data && agendaSchedule.pending}
+                  error={!agendaSchedule.data ? agendaSchedule.error : ''}
+                  canOpen={!!agendaSchedule.data}
+                  next={agendaSchedule.next}
+                  refresh={agendaSchedule.refresh}
+                  pending={agendaSchedule.pending}
                   open={open}
                   filter={filter}
                   setFilter={setFilter}
                   search={search}
                 />
+              ) : !schedule.data ? (
+                <Load error={schedule.error}/>
               ) : (
                 <Overview
                   charges={charges}

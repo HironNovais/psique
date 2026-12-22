@@ -1,3 +1,5 @@
+import { notificationFilters } from '../contracts.ts'
+import { cursorPageInput, pageCursor, readCursor } from './paging.ts'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
@@ -261,44 +263,57 @@ export function notificationRoutes(
   zone: string,
   owner: (req: FastifyRequest, reply: FastifyReply) => Promise<string | null | undefined>,
 ) {
-  app.get('/api/notifications', async (req, reply) => {
+  const scope =
+    'FROM owner_inbox n WHERE n.organization_id=$1 AND n.recipient=$2 AND (n.reference IS NULL OR n.environment=$3)'
+  const pageInput = cursorPageInput.extend({ filter: z.enum(notificationFilters).default('all') })
+  const filterSql = { all: '', unread: ' AND n.read_at IS NULL', read: ' AND n.read_at IS NOT NULL' } as const
+  const unread = async (tx: PoolClient, args: (string | null)[]) =>
+    (await tx.query<{ unread: number }>(
+      'SELECT count(*)::int AS unread ' + scope + ' AND n.read_at IS NULL', args,
+    )).rows[0].unread
+  async function list(req: FastifyRequest, reply: FastifyReply, countOnly = false, input = pageInput.parse({})) {
     const org = await owner(req, reply)
     if (!org) return
-    const { count } = z.strictObject({ count: z.literal('1').optional() }).parse(req.query)
+    // O cursor vincula o escopo autorizado à sessão e aos parâmetros da página.
+    const context = { list: 'notifications', organization: org, environment: mode, filter: input.filter, limit: input.limit }
+    const cursor = countOnly ? null : readCursor(req.cookies.psique!, context, input.cursor)
+    if (cursor && !z.iso.datetime().safeParse(cursor.order).success)
+      return reply.code(400).send({ message: 'Cursor inválido. Atualize a lista.' })
     const now = clock()
     const day = new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(now)
     if (mode) await deliverNotices(db, day, now, mode, org)
     return ownerWrite(db, org, req, async (tx, a) => {
       await insertTrial(tx, clock(), [org])
-      const scope =
-        'FROM owner_inbox n WHERE n.organization_id=$1 AND n.recipient=$2 AND (n.reference IS NULL OR n.environment=$3)'
       const args = [org, a.id, mode]
-      if (count)
-        return {
-          unread: (
-            await tx.query(
-              'SELECT count(*)::int AS unread ' + scope + ' AND n.read_at IS NULL',
-              args,
-            )
-          ).rows[0].unread,
-        }
-      const messages = (
-        await tx.query<Entry>(
-          'SELECT ' + projection + ' ' + scope + ' ORDER BY delivered_at DESC,id DESC',
-          args,
-        )
-      ).rows
+      if (countOnly) return { unread: await unread(tx, args) }
+      // Contagem global e itens no mesmo snapshot, sem carregar todo o inbox.
+      // A chave UTC preserva microssegundos (Date do JS perde microssegundos).
+      const messages = (await tx.query<Entry & { unread: number; page_order: string }>(
+        'WITH total AS (SELECT count(*)::int AS unread ' + scope + ' AND n.read_at IS NULL) ' +
+        'SELECT total.unread,p.* FROM total LEFT JOIN LATERAL (SELECT ' + projection +
+        ",to_char(n.delivered_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS page_order " +
+        scope + filterSql[input.filter] +
+        ' AND ($4::timestamptz IS NULL OR (n.delivered_at,n.id)<($4::timestamptz,$5::uuid))' +
+        ' ORDER BY n.delivered_at DESC,n.id DESC LIMIT $6) p ON true ORDER BY p.delivered_at DESC,p.id DESC',
+        [...args,cursor?.order ?? null,cursor?.id ?? null,input.limit+1],
+      )).rows
+      const rows = messages.filter(n=>n.id).slice(0,input.limit)
+      const last = rows.at(-1)
       return {
-        unread: messages.filter((n) => !n.read_at).length,
-        items: messages.map((n) => ({
-          id: n.id,
-          created: n.delivered_at,
-          read: n.read_at,
-          category: n.version ? 'price' : n.event,
-          ...describe(n, zone),
-        })),
+        unread: messages[0].unread,
+        items: rows.map(n=>({ id:n.id,created:n.delivered_at,read:n.read_at,category:n.version?'price':n.event,...describe(n,zone) })),
+        next_cursor: last && messages.length>input.limit ? pageCursor(req.cookies.psique!,context,{id:last.id,order:last.page_order}) : null,
       }
     })
+  }
+  app.get('/api/notifications', async (req, reply) => {
+    const { count } = z.strictObject({ count: z.literal('1').optional() }).parse(req.query)
+    // Compatibilidade de GET: agora no máximo a primeira página, com cursor explícito.
+    return list(req, reply, !!count)
+  })
+  app.post('/api/notifications/page', async (req, reply) => {
+    z.strictObject({}).parse(req.query)
+    return list(req, reply, false, pageInput.parse(req.body))
   })
   app.post('/api/notifications/read', async (req, reply) => {
     const org = await owner(req, reply)
@@ -314,15 +329,16 @@ export function notificationRoutes(
       ).rows[0]
       if (!row) return
       const table = row.version ? 'platform_notices' : 'account_notices'
-      return (
+      const updated = (
         await tx.query(
           'UPDATE ' +
             table +
             ' SET read_at=coalesce(read_at,$1) WHERE id=$2 AND recipient=$3 RETURNING read_at',
           [clock(), id, a.id],
         )
-      ).rows[0].read_at
+      ).rows[0]
+      return updated ? { read: updated.read_at, unread: await unread(tx, [org,a.id,mode]) } : undefined
     })
-    return read ? { read } : reply.code(404).send({ message: 'Aviso indisponível.' })
+    return read ?? reply.code(404).send({ message: 'Aviso indisponível.' })
   })
 }

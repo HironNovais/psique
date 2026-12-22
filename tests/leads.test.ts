@@ -350,3 +350,60 @@ test('Conversão rejeita revisão desatualizada mesmo com eventos no mesmo insta
   assert.equal(created.statusCode,201,created.body)
   assert.equal((await db.query('SELECT FROM patients WHERE source_lead_id=$1 AND email=$2',[old.id,updatedEmail])).rowCount,1)
 })
+
+test('Contatos e revisões paginados preservam total, deduplicação, filtros de conversão e decisão concorrente',async(t)=>{
+  const {db,call,a,b}=await setup(t)
+  const {rows:leads}=await db.query(
+    `INSERT INTO leads(psychologist_id,name,email,phone,last_contact_at,legacy_review)
+     SELECT $1,'João Contato','l-'||n||'@example.test','+55479999'||lpad(n::text,5,'0'),'2032-01-01 12:00:00.123456Z',n%11=0 FROM generate_series(1,125)n RETURNING id,email`,[a.id],
+  )
+  await db.query("INSERT INTO leads(psychologist_id,name,email) VALUES($1,'Outro contato','outro@example.test')",[b.id])
+  const converted=leads.slice(0,20).map(x=>x.id)
+  await db.query("INSERT INTO patients(psychologist_id,source_lead_id,name,email,frequency) SELECT $1,id,'Convertido',email,'weekly' FROM leads WHERE id=ANY($2::uuid[])",[a.id,converted])
+  let cursor:string|undefined,ids:string[]=[]
+  for(let i=0;i<20;i++){
+    const resp=await call('leads/page',a.token,{search:'joao',limit:13,cursor})
+    assert.equal(resp.statusCode,200,resp.body)
+    const result=resp.json()
+    assert.equal(result.total,125);assert.equal(result.matching,125)
+    assert.ok(result.items.length<=13)
+    assert.ok(result.items.every((x:any)=>!('page_time' in x)&&x.email!=='outro@example.test'))
+    ids.push(...result.items.map((x:any)=>x.id));cursor=result.next_cursor
+    if(!cursor)break
+  }
+  assert.equal(ids.length,125);assert.equal(new Set(ids).size,125)
+  assert.equal((await call('leads',a.token)).statusCode,409)
+  const convertedPage=(await call('leads/page',a.token,{filter:'converted',limit:7})).json()
+  assert.equal(convertedPage.matching,20);assert.ok(convertedPage.items.every((x:any)=>x.converted))
+  const unconverted=(await call('leads/page',a.token,{filter:'unconverted',limit:7})).json()
+  assert.equal(unconverted.matching,105)
+  assert.equal((await call('leads/page',a.token,{filter:'legacy_review',limit:7})).json().matching,11)
+  assert.equal((await call('leads/page',a.token,{search:'(47) 9999-00001',limit:7})).json().matching,1)
+  assert.equal((await call('leads/page',a.token,{filter:'all',limit:7,cursor:convertedPage.next_cursor})).statusCode,400)
+  assert.equal((await call('leads/page',b.token,{filter:'converted',limit:7,cursor:convertedPage.next_cursor})).statusCode,400)
+  await db.query(
+    `INSERT INTO lead_events(psychologist_id,name,email,kind,received_at,candidates,message)
+     SELECT $1,'Revisão '||n,'revisao-'||n||'@example.test','conflict','2032-02-01 12:00:00Z',$2,'Dúvida' FROM generate_series(1,60)n CROSS JOIN generate_series(1,2) duplicate`,
+    [a.id,JSON.stringify(leads.slice(0,2))],
+  )
+  let reviewCursor:string|undefined,reviewIds:string[]=[]
+  for(let i=0;i<20;i++){
+    const response=await call('leads/reviews/page',a.token,{limit:9,cursor:reviewCursor})
+    assert.equal(response.statusCode,200,response.body)
+    const data=response.json()
+    assert.equal(data.total,60);assert.equal(data.matching,60)
+    reviewIds.push(...data.items.map((x:any)=>x.id));reviewCursor=data.next_cursor
+    if(!reviewCursor)break
+  }
+  assert.equal(reviewIds.length,60);assert.equal(new Set(reviewIds).size,60)
+  const one=(await call('leads/reviews/page',a.token,{search:'revisao-60@example.test'})).json().items[0]
+  await db.query("INSERT INTO lead_events(psychologist_id,name,email,kind,received_at,candidates,message) VALUES($1,$2,$3,'conflict',now(),$4,$5)",[a.id,one.name,one.email,JSON.stringify(one.candidates),one.message])
+  assert.equal((await call('leads/reviews/'+one.id,a.token,{})).statusCode,200)
+  const after=(await call('leads/reviews/page',a.token,{search:'revisao-60@example.test'})).json()
+  assert.equal(after.total,60);assert.equal(after.matching,1);assert.notEqual(after.items[0].id,one.id)
+  assert.equal((await call('leads/reviews/'+after.items[0].id,a.token,{})).statusCode,200)
+  const final=(await call('leads/reviews/page',a.token,{search:'revisao-60@example.test'})).json()
+  assert.equal(final.total,59);assert.equal(final.matching,0)
+  assert.equal((await call('leads/reviews/page',b.token,{})).json().total,0)
+  assert.equal((await db.query('SELECT FROM leads WHERE psychologist_id=$1',[a.id])).rowCount,125)
+})

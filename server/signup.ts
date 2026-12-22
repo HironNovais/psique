@@ -1,6 +1,7 @@
+import { cursorPageInput, pageCursor, readCursor } from './paging.ts'
 import { createHmac } from 'node:crypto'
 import { z } from 'zod'
-import type { FastifyInstance, FastifyReply } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
 import { price } from './pricing.ts'
 import { linkCheck, requestReset, signupActivation, type SignupReview } from '../contracts.ts'
@@ -268,13 +269,48 @@ export function signupRoutes(
 // Registrado no escopo protegido pelo hook de Super Admin.
 export function signupReviewRoutes(admin: FastifyInstance, db: Pool, clock: () => Date) {
   const path = '/signup-reviews'
-  admin.get(path, async (req) => {
+  // A leitura do cadastro não depende apenas do hook: conferir novamente
+  // a sessão administrativa dentro da transação que lê a fila.
+  async function readReviews(req: FastifyRequest, reply: FastifyReply, input: z.output<typeof cursorPageInput>) {
+    const context = { list: 'signup-reviews', limit: input.limit }
+    const cursor = readCursor(req.cookies.psique ?? '', context, input.cursor)
+    if (cursor && cursor.order !== 'unknown' && !z.iso.datetime().safeParse(cursor.order).success)
+      return reply.code(400).send({ message: 'Cursor inválido. Atualize a lista.' })
+    const result = await transaction(db, async tx => {
+      const access = await tx.query(
+        "SELECT FROM accounts a JOIN sessions s ON s.account_id=a.id AND s.version=a.session_version WHERE a.role='admin' AND a.active AND s.organization_id IS NULL AND s.token_hash=$1 AND s.expires_at>clock_timestamp() FOR SHARE OF a,s",
+        [tokenHash(req.cookies.psique ?? '')],
+      )
+      if (!access.rowCount) return
+      // Legado sem verified_at permanece por último, sem estimar uma data.
+      const {rows} = await tx.query<SignupReview & { page_order: string }>(
+        `SELECT r.id,r.name,r.organization,q.email,q.verified_at,r.reason,
+      coalesce(to_char(q.verified_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),'unknown') AS page_order
+      FROM signup_reviews r JOIN signup_requests q ON q.id=r.request_id
+      WHERE r.decision IS NULL AND ($1::text IS NULL OR (coalesce(q.verified_at,'infinity'::timestamptz),r.id)>
+       (CASE WHEN $1='unknown' THEN 'infinity'::timestamptz ELSE $1::timestamptz END,$2::uuid))
+      ORDER BY coalesce(q.verified_at,'infinity'::timestamptz),r.id LIMIT $3`,
+        [cursor?.order ?? null,cursor?.id ?? null,input.limit+1],
+      )
+      const items = rows.slice(0,input.limit)
+      const last = items.at(-1)
+      return { items:items.map(({page_order,...item})=>item),
+        next_cursor:last && rows.length>input.limit ? pageCursor(req.cookies.psique!,context,{id:last.id,order:last.page_order}) : null }
+    })
+    return result ?? reply.code(403).send({message:'Acesso revogado.'})
+  }
+  admin.get(path, async (req, reply) => {
     empty.parse(req.query)
-    return (
-      await db.query(`SELECT r.id,r.name,r.organization,q.email,q.verified_at,r.reason
-   FROM signup_reviews r JOIN signup_requests q ON q.id=r.request_id
-   WHERE r.decision IS NULL ORDER BY q.verified_at,r.id LIMIT 100`)
-    ).rows
+    const page = await readReviews(req,reply,cursorPageInput.parse({limit:100}))
+    // A rota histórica retorna array (máximo 100), ainda compatível. Interface
+    // e novas integrações usam /page, que inclui o cursor para todo o histórico.
+    if (!('items' in page)) return page
+    if(page.next_cursor) reply.header('X-Psique-Next-Cursor',page.next_cursor).header('X-Psique-Page-Limit','100')
+    return page.items
+  })
+  admin.post(path + '/page', limit(30), async (req, reply) => {
+    empty.parse(req.query)
+    return readReviews(req, reply, cursorPageInput.parse(req.body))
   })
   admin.post(path + '/:id', limit(20), async (req, reply) => {
     empty.parse(req.query)

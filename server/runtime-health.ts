@@ -215,6 +215,7 @@ export async function runtimeHealthReport(
     billing: string | null;
     calendar: boolean;
     receiver: string | null;
+    pool?: {total:number;idle:number;waiting:number};
   },
   now = new Date(),
 ): Promise<RuntimeHealthReport> {
@@ -234,6 +235,7 @@ export async function runtimeHealthReport(
     observed_at: now.toISOString(),
     heartbeat_scope: "instance",
     queue_scope: "installation",
+    pool: config.pool,
     workers: health.snapshot(now),
     queues: rows,
   };

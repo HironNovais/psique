@@ -2,20 +2,14 @@ import { useToast } from './toast.tsx'
 import { useState } from 'react'
 import { Bell, Check, Clock3, CreditCard, ArrowRight, CalendarClock } from 'lucide-react'
 import { api, Feedback, Load, message, useData } from './common.tsx'
+import { notificationFilters, type NotificationFilter, type NotificationItem, type NotificationPage } from '../contracts.ts'
+import { usePages } from './paging.ts'
 
-export type Inbox = {
-  unread: number
-  items?: {
-    id: string
-    subject: string
-    text: string
-    category: string
-    read: string | null
-    created: string
-  }[]
-}
-export function Notifications({ feed }: { feed: ReturnType<typeof useData<Inbox>> }) {
-  const [filter, select] = useState('Todas')
+export type Inbox = { unread:number }
+const labels: Record<NotificationFilter,string> = {all:'Todas',unread:'Não lidas',read:'Lidas'}
+export function Notifications({ feed, recheckCount }: { feed: ReturnType<typeof useData<Inbox>>; recheckCount:()=>void }) {
+  const [filter, select] = useState<NotificationFilter>('all')
+  const page=usePages<NotificationItem,NotificationPage>('notifications/page',{filter,limit:50},0,true)
   const [busy, setBusy] = useState('')
   const [error, fail] = useState('')
   const notify = useToast()
@@ -24,12 +18,16 @@ export function Notifications({ feed }: { feed: ReturnType<typeof useData<Inbox>
     setBusy(id)
     fail('')
     try {
-      const result = await api<{ read: string }>('notifications/read', { id })
-      feed.setData((previous) => {
-        if (!previous?.items) return previous
-        const items = previous.items.map((n) => (n.id === id ? { ...n, read: result.read } : n))
-        return { items, unread: items.filter((i) => !i.read).length }
-      })
+      const result = await api<{ read: string; unread: number }>('notifications/read', { id })
+      page.mutate(previous=>({
+        ...previous,
+        items: filter==='unread' ? previous.items.filter(n=>n.id!==id) :
+          previous.items.map(n=>n.id===id?{...n,read:result.read}:n),
+        unread: result.unread,
+      }))
+      feed.setData({unread:result.unread})
+      // Invalidar uma consulta de contagem que possa ter começado antes desta leitura.
+      recheckCount()
       notify('Aviso marcado como lido.')
     } catch (e) {
       fail(message(e))
@@ -37,30 +35,29 @@ export function Notifications({ feed }: { feed: ReturnType<typeof useData<Inbox>
       setBusy('')
     }
   }
-  if (!feed.data?.items) return <Load error={feed.error} />
-  const list = feed.data.items.filter(
-    (n) => filter === 'Todas' || (filter === 'Lidas') === !!n.read,
-  )
+  const list = page.data?.items ?? []
   return (
     <>
       <div className="row billHead">
         <div className="agendaTabs" role="group" aria-label="Filtrar notificações">
-          {['Todas', 'Não lidas', 'Lidas'].map((f) => (
-            <button key={f} aria-pressed={filter === f} onClick={() => select(f)}>
-              {f}
+          {notificationFilters.map((f) => (
+            <button key={f} disabled={!!busy} aria-pressed={filter === f} onClick={() => select(f)}>
+              {labels[f]}
             </button>
           ))}
         </div>
+        <button className="secondary" type="button" disabled={page.pending || !!busy} onClick={page.refresh}>Atualizar avisos</button>
         <a className="button secondary" href="/painel/assinatura">
           <CreditCard />
           Minha Assinatura
         </a>
       </div>
-      <Feedback error={error || feed.error} />
+      <Feedback error={error || page.error || feed.error} />
       <section className="card inbox" aria-label="Avisos da conta">
-        {!list.length && (
+        {!page.data && !page.error && <Load error="" />}
+        {page.data && !list.length && (
           <p className="empty">
-            {filter === 'Todas' ? 'Você ainda não recebeu avisos.' : 'Nenhum aviso neste filtro.'}
+            {page.data.next_cursor ? 'Nenhum aviso carregado neste filtro. Consulte os próximos.' : filter === 'all' ? 'Você ainda não recebeu avisos.' : 'Nenhum aviso neste filtro.'}
           </p>
         )}
         {list.map((n) => {
@@ -105,7 +102,7 @@ export function Notifications({ feed }: { feed: ReturnType<typeof useData<Inbox>
                 </a>
               </div>
               {!n.read && (
-                <button className="secondary" disabled={!!busy} onClick={() => read(n.id)}>
+                <button className="secondary" disabled={!!busy || page.pending} onClick={() => read(n.id)}>
                   <Check />
                   {busy === n.id ? 'Salvando…' : 'Marcar como lido'}
                 </button>
@@ -114,6 +111,9 @@ export function Notifications({ feed }: { feed: ReturnType<typeof useData<Inbox>
           )
         })}
       </section>
+      {page.data?.next_cursor && <button className="secondary" disabled={page.pending || !!busy} type="button" onClick={page.next}>
+        {page.pending ? 'Carregando…' : 'Mais avisos'}
+      </button>}
     </>
   )
 }

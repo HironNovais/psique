@@ -1,3 +1,4 @@
+import { patientPageInput, pageCursor, readCursor, patientMatch } from './paging.ts'
 import { readyReceiver } from './receiver-orders.ts'
 import { transaction, ownerWrite, holdActiveOffice, requireOwner } from './owner-access.ts'
 import { timingSafeEqual, randomUUID } from 'node:crypto'
@@ -5,7 +6,7 @@ import { queueCharge, type Mail } from './mail.ts'
 import { z } from 'zod'
 import type { Pool, PoolClient } from 'pg'
 import type { FastifyInstance, FastifyReply } from 'fastify'
-import { chargeOrder, manualCharge, type Charge } from '../contracts.ts'
+import { chargeOrder, manualCharge, type Charge, type ChargeChoice, type ClinicCharge, type ChargeDashboard } from '../contracts.ts'
 import { tokenHash } from './auth.ts'
 import { portalToken, viewer, type Owner } from './portal-access.ts'
 import { retiredInvoiceProof, sameRetiredProof } from './receiver-invoice.ts'
@@ -42,13 +43,17 @@ export const chargeState = ` CASE WHEN c.source='asaas' AND c.state IN ('open','
 const projection = `c.id,c.source,CASE WHEN c.source='asaas' THEN invoice_shared(c.id) END AS shared,c.due::text,c.cents,c.method,ro.settlement_method,ro.refunded_cents,ro.refund_pending,coalesce(ro.mode,ap.mode) AS mode,ro.environment,
  ${session.replace('ap.starts_at', 'coalesce(ro.starts_at,ap.starts_at)')} AS session,
  ${chargeState} AS state`
-export const statement = (
-  simulation: boolean,
-  mode: 'sandbox' | 'production' | null,
-) => `ARRAY(SELECT row_to_json(item) FROM (
- SELECT ${projection.replace('$4::text', mode == null ? 'NULL' : mode === 'production' ? "'production'" : "'sandbox'")} FROM patient_charges c ${chargeJoins}
- WHERE c.source${simulation ? "='simulation'" : "<>'simulation'"} AND c.psychologist_id=v.psychologist_id AND c.patient_id=v.id AND c.state<>'confirming'
- ORDER BY c.due DESC,c.id) item) AS charges`
+export const portalChargeFields=(mode:'sandbox'|'production'|null)=>
+ projection.replace('$4::text',mode==null?'NULL':mode==='production'?"'production'":"'sandbox'")
+export const portalChargeState=(mode:'sandbox'|'production'|null)=>
+ chargeState.replace('$4::text',mode==null?'NULL':mode==='production'?"'production'":"'sandbox'")
+export const portalChargeWhere=(simulation:boolean)=>
+ `c.source${simulation?"='simulation'":"<>'simulation'"} AND c.psychologist_id=v.psychologist_id AND c.patient_id=v.id AND c.state<>'confirming'`
+export const statement=(simulation:boolean, mode:'sandbox'|'production'|null)=>
+ `ARRAY(SELECT row_to_json(item) FROM (
+ SELECT ${portalChargeFields(mode)} FROM patient_charges c ${chargeJoins}
+ WHERE ${portalChargeWhere(simulation)}
+ ORDER BY c.due DESC,c.id LIMIT 101) item) AS charges`
 
 async function locked(tx: PoolClient, owner: string, key: string, byReference = false) {
   // Match ownerWrite's lock order: lock organization before touching charge.
@@ -129,51 +134,239 @@ export function chargeRoutes(
   const missing = (reply: FastifyReply) =>
     reply.code(404).send({ message: 'Cobrança indisponível.' })
   const pending = (reply: FastifyReply) => reply.code(202).send({ pending: true })
-  // O financeiro do titular abrange todos os profissionais, inclusive pacientes sem lançamentos.
-  app.get('/api/charges/patients', async (req, reply) => {
+  // O financeiro do titular abrange todos os profissionais. Busca e cursores
+  // ficam no corpo, sem nomes/e-mails em URL. Nenhum filtro depende da página.
+  const choiceInput = patientPageInput
+    .omit({ active_only: true })
+    .extend({ patient_id: z.uuid().optional() })
+  const pageInput = choiceInput.extend({
+    limit: z.int().min(1).max(100).default(50),
+    filter: z.enum(['all', 'paid', 'open', 'late']).default('all'),
+  })
+  type Query = z.infer<typeof pageInput>
+  const eligible = `ap.psychologist_id=$1 AND ap.status<>'cancelled' AND NOT EXISTS
+    (SELECT FROM patient_charges c WHERE c.psychologist_id=$1 AND c.appointment_id=ap.id AND (c.retired_at IS NULL OR c.state<>'cancelled'))`
+  const source = mail.simulation ? "='simulation'" : "<>'simulation'"
+  function criteria(query: Query) {
+    return { search: query.search, patient: query.patient_id ?? null, limit: query.limit }
+  }
+  async function choices(
+    tx: PoolClient,
+    owner: string,
+    token: string,
+    input: z.infer<typeof choiceInput>,
+  ) {
+    const context = {
+      purpose: 'charge-choices',
+      org: owner,
+      ...criteria({ ...input, filter: 'all' }),
+    }
+    const cursor = readCursor(token, context, input.cursor)
+    if (cursor && !z.iso.datetime().safeParse(cursor.order).success)
+      throw Object.assign(new Error('Cursor inválido.'), { statusCode: 400 })
+    const { rows } = await tx.query<ChargeChoice & { page_time: string }>(
+      `SELECT ap.id,ap.id AS appointment_id,ap.patient_id,ap.revision,p.name,p.contact_revision,${session} AS session,
+       coalesce(p.fee_cents,av.fee_cents) AS fee_cents,to_char(ap.starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS page_time
+       FROM appointments ap JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id
+       LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id AND av.professional_id=ap.professional_id
+       WHERE ${eligible} AND ($3::uuid IS NULL OR ap.patient_id=$3)
+       AND ($3::uuid IS NOT NULL OR $4::text='' OR ${patientMatch('$4::text')})
+       AND ($5::timestamptz IS NULL OR (ap.starts_at,ap.id)<($5::timestamptz,$6::uuid))
+       ORDER BY ap.starts_at DESC,ap.id DESC LIMIT $7`,
+      [
+        owner,
+        zone,
+        input.patient_id ?? null,
+        input.search,
+        cursor?.order ?? null,
+        cursor?.id ?? null,
+        input.limit + 1,
+      ],
+    )
+    const items = rows.slice(0, input.limit),
+      last = items.at(-1)
+    return {
+      items: items.map(({ page_time, ...item }) => item),
+      next_cursor:
+        last && rows.length > input.limit
+          ? pageCursor(token, context, { order: last.page_time, id: last.id })
+          : null,
+    }
+  }
+  async function patients(
+    tx: PoolClient,
+    owner: string,
+    token: string,
+    input: z.infer<typeof patientPageInput>,
+  ) {
+    const context = {
+      purpose: 'charge-patients',
+      org: owner,
+      search: input.search,
+      active: input.active_only,
+      limit: input.limit,
+    }
+    const cursor = readCursor(token, context, input.cursor)
+    const { rows } = await tx.query<{ id: string; name: string; email: string }>(
+      `SELECT p.id,p.name,p.email FROM patients p WHERE psychologist_id=$1
+       AND (NOT $2::boolean OR p.portal_password IS NOT NULL)
+       AND ($3::text='' OR ${patientMatch('$3::text')})
+       AND ($4::text IS NULL OR (p.name COLLATE "C",p.id)>($4::text COLLATE "C",$5::uuid))
+       ORDER BY p.name COLLATE "C",p.id LIMIT $6`,
+      [
+        owner,
+        input.active_only,
+        input.search,
+        cursor?.order ?? null,
+        cursor?.id ?? null,
+        input.limit + 1,
+      ],
+    )
+    const items = rows.slice(0, input.limit),
+      last = items.at(-1)
+    return {
+      items,
+      next_cursor:
+        last && rows.length > input.limit
+          ? pageCursor(token, context, { order: last.name, id: last.id })
+          : null,
+    }
+  }
+  for (const method of ['GET', 'POST'] as const)
+    app.route({
+      method,
+      url: method === 'GET' ? '/api/charges/patients' : '/api/charges/patients/page',
+      handler: async (req, reply) => {
+        const owner = await authorize(req, reply)
+        if (!owner) return
+        empty.parse(req.query)
+        const input = patientPageInput.parse(method === 'GET' ? {} : req.body)
+        return ownerWrite(db, owner, req, (tx) => patients(tx, owner, req.cookies.psique!, input))
+      },
+    })
+  app.post('/api/charges/choices/page', async (req, reply) => {
     const owner = await authorize(req, reply)
     if (!owner) return
     empty.parse(req.query)
-    const { rows } = await db.query(
-      'SELECT id,name,email FROM patients WHERE psychologist_id=$1 ORDER BY name,id',
-      [owner],
-    )
-    return rows
+    const input = choiceInput.parse(req.body)
+    return ownerWrite(db, owner, req, (tx) => choices(tx, owner, req.cookies.psique!, input))
   })
-  app.get('/api/charges', async (req, reply) => {
+  // O agregado precisa percorrer o conjunto filtrado, mas somente a página
+  // calcula links, histórico e campos de ação. A visão geral não lê esses dados.
+  const matched = `SELECT c.id,c.due,c.cents,p.name,${chargeState} AS state
+    FROM patient_charges c ${chargeJoins} JOIN patients p
+      ON p.id=c.patient_id AND p.psychologist_id=c.psychologist_id
+    WHERE c.psychologist_id=$1 AND c.source${source}
+      AND ($5::uuid IS NULL OR c.patient_id=$5)
+      AND ($5::uuid IS NOT NULL OR $6::text='' OR ${patientMatch('$6::text')})`
+  const totals = `(SELECT jsonb_object_agg(s.state,jsonb_build_object('count',s.n,'cents',s.cents))
+    FROM (SELECT v.state,count(m.id) AS n,coalesce(sum(m.cents),0) AS cents
+    FROM (VALUES ('paid'),('open'),('late')) v(state) LEFT JOIN matched m ON m.state=v.state GROUP BY v.state)s)`
+  app.get('/api/charges/summary', async (req, reply) => {
     const owner = await authorize(req, reply)
     if (!owner) return
     empty.parse(req.query)
     return ownerWrite(db, owner, req, async (tx) => {
-      const ready = mail.receiverMode
-        ? (await tx.query(readyReceiver, [owner, mail.receiverMode])).rows[0]
-        : undefined
-      const data = await tx.query(
-        `SELECT to_char($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=$1),$2),'YYYY-MM-DD') AS today,
- ARRAY(SELECT row_to_json(item) FROM (
- SELECT ${projection},c.patient_id,p.name,p.contact_revision,c.sent,p.portal_password IS NOT NULL AS activated, (ro.environment=$4::text AND ra.state='connected') AS connected,(c.source='asaas' AND ro.issuing_at IS NULL AND ro.stop_at IS NULL AND ro.version=ra.version AND ra.state='connected' AND ro.environment=$4::text AND c.due>=($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date) AS resume,
- ARRAY(SELECT json_build_object('state',r.state,'author',a.name,'at',r.recorded_at)
- FROM manual_receipts r JOIN accounts a ON a.id=r.actor
- WHERE r.organization_id=c.psychologist_id AND r.patient_id=c.patient_id AND r.charge_id=c.id
- ORDER BY r.recorded_at,r.state) AS history FROM patient_charges c ${chargeJoins}
- JOIN patients p ON p.id=c.patient_id AND p.psychologist_id=c.psychologist_id
- WHERE c.psychologist_id=$1 AND c.source${mail.simulation ? "='simulation'" : "<>'simulation'"} ORDER BY c.due,c.id) item) AS items,
- ARRAY(SELECT row_to_json(choice) FROM (
- SELECT ap.id AS appointment_id,ap.patient_id,ap.revision,p.name,p.contact_revision,${session} AS session,coalesce(p.fee_cents,av.fee_cents) AS fee_cents
- FROM appointments ap JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id
- LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id AND av.professional_id=ap.professional_id
- WHERE ap.psychologist_id=$1 AND ap.status<>'cancelled' AND NOT EXISTS
- (SELECT FROM patient_charges c WHERE c.psychologist_id=$1 AND c.appointment_id=ap.id AND (c.retired_at IS NULL OR c.state<>'cancelled'))
- ORDER BY ap.starts_at DESC,ap.id) choice) AS choices`,
-        [owner, zone, clock(), mail.receiverMode],
+      const {
+        rows: [result],
+      } = await tx.query<Omit<ChargeDashboard, 'simulation'>>(
+        `WITH matched AS MATERIALIZED (${matched})
+         SELECT ${totals} AS totals,ARRAY(SELECT row_to_json(x) FROM
+          (SELECT id,due::text,cents,name,state FROM matched WHERE state IN ('open','late') ORDER BY due,id LIMIT 4)x) AS preview`,
+        [owner, zone, clock(), mail.receiverMode, null, ''],
       )
-      return {
-        ...data.rows[0],
-        simulation: mail.simulation,
-        receiver: ready ? { version: ready.version, environment: ready.environment } : undefined,
-      }
+      return { ...result, simulation: mail.simulation }
     })
   })
+  async function history(
+    tx: PoolClient,
+    owner: string,
+    token: string,
+    input: Query,
+    includeChoices: boolean,
+  ) {
+    const ready = mail.receiverMode
+      ? (await tx.query(readyReceiver, [owner, mail.receiverMode])).rows[0]
+      : undefined
+    const now = clock()
+    const today = (
+      await tx.query<{ today: string }>(
+        `SELECT to_char($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=$1),$2),'YYYY-MM-DD') AS today`,
+        [owner, zone, now],
+      )
+    ).rows[0].today
+    const context = {
+      purpose: 'charge-history',
+      org: owner,
+      mode: mail.receiverMode,
+      simulation: mail.simulation,
+      day: today,
+      filter: input.filter,
+      ...criteria(input),
+    }
+    const cursor = readCursor(token, context, input.cursor)
+    if (cursor && !z.iso.date().safeParse(cursor.order).success)
+      throw Object.assign(new Error('Cursor inválido.'), { statusCode: 400 })
+    const {
+      rows: [data],
+    } = await tx.query<{ items: ClinicCharge[]; totals: ChargeDashboard['totals'] }>(
+      `WITH matched AS MATERIALIZED (${matched}),
+      page AS (SELECT id,due FROM matched WHERE ($7::text='all' OR state=$7)
+        AND ($8::date IS NULL OR (due,id)>($8::date,$9::uuid)) ORDER BY due,id LIMIT $10)
+      SELECT ${totals} AS totals,ARRAY(SELECT row_to_json(item) FROM (
+      SELECT ${projection},c.patient_id,p.name,p.contact_revision,c.sent,p.portal_password IS NOT NULL AS activated,
+      (ro.environment=$4::text AND ra.state='connected') AS connected,
+      (c.source='asaas' AND ro.issuing_at IS NULL AND ro.stop_at IS NULL AND ro.version=ra.version AND ra.state='connected' AND ro.environment=$4::text AND c.due>=($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date) AS resume,
+      ARRAY(SELECT json_build_object('state',r.state,'author',a.name,'at',r.recorded_at)
+       FROM manual_receipts r JOIN accounts a ON a.id=r.actor WHERE r.organization_id=c.psychologist_id AND r.patient_id=c.patient_id AND r.charge_id=c.id ORDER BY r.recorded_at,r.state) AS history
+       FROM page JOIN patient_charges c ON c.id=page.id AND c.psychologist_id=$1 ${chargeJoins}
+       JOIN patients p ON p.id=c.patient_id AND p.psychologist_id=c.psychologist_id ORDER BY page.due,page.id)item) AS items`,
+      [
+        owner,
+        zone,
+        now,
+        mail.receiverMode,
+        input.patient_id ?? null,
+        input.search,
+        input.filter,
+        cursor?.order ?? null,
+        cursor?.id ?? null,
+        input.limit + 1,
+      ],
+    )
+    const items = data.items.slice(0, input.limit),
+      last = items.at(-1)
+    const selection = includeChoices
+      ? await choices(tx, owner, token, { search: '', limit: 25 })
+      : { items: [], next_cursor: null }
+    return {
+      ...data,
+      items,
+      today,
+      simulation: mail.simulation,
+      receiver: ready ? { version: ready.version, environment: ready.environment } : undefined,
+      next_cursor:
+        last && data.items.length > input.limit
+          ? pageCursor(token, context, { order: last.due, id: last.id })
+          : null,
+      choices: selection.items,
+      choices_next_cursor: selection.next_cursor,
+    }
+  }
+  for (const method of ['GET', 'POST'] as const)
+    app.route({
+      method,
+      url: method === 'GET' ? '/api/charges' : '/api/charges/page',
+      handler: async (req, reply) => {
+        const owner = await authorize(req, reply)
+        if (!owner) return
+        empty.parse(req.query)
+        const input = pageInput.parse(method === 'GET' ? {} : req.body)
+        return ownerWrite(db, owner, req, (tx) =>
+          history(tx, owner, req.cookies.psique!, input, method === 'GET'),
+        )
+      },
+    })
 
   async function record(tx: PoolClient, org: string, actor: string, id: string) {
     await tx.query(

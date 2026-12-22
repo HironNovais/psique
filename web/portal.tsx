@@ -4,7 +4,9 @@ import { useToast } from './toast.tsx'
 import { ExportButton } from './export.tsx'
 import { PatientReminders } from './preferences.tsx'
 import { PortalRecord } from './patient-record.tsx'
-import { Statement, unpaid, total } from './charges.tsx'
+import { Statement, money } from './charges.tsx'
+import { usePages } from './paging.ts'
+import { ListPager } from './list-pager.tsx'
 import { useEffect, useRef, useState } from 'react'
 import {
   Activity,
@@ -27,7 +29,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react'
-import type { PortalSession as Session, PortalData } from '../contracts.ts'
+import type { PortalSession as Session, PortalSummary, PortalSessionFilter, CountedPage, Charge } from '../contracts.ts'
 import {
   api,
   Brand,
@@ -107,12 +109,8 @@ function Response({ item }: { item: Session }) {
   return null
 }
 type Open = (s: Session) => void
-function Balance({ data }: { data: PortalData }) {
-  const due = data.charges.filter(unpaid)
-  const late = due.filter((item) => item.state === 'late').length
-  const reviewing = data.charges.some((item) =>
-    ['review', 'confirming', 'stopping', 'dispute'].includes(item.state),
-  )
+function Balance({ data }: { data: PortalSummary }) {
+  const {outstanding:due,cents,late,reviewing}=data.finance
   return (
     <section className="card portalBalance">
       <div className="row homeHeading">
@@ -122,11 +120,11 @@ function Balance({ data }: { data: PortalData }) {
         </h2>
         <a href="/portal/financeiro">{data.simulation ? 'Ver extrato simulado' : 'Ver extrato'}</a>
       </div>
-      {due.length ? (
+      {due ? (
         <div className="balanceStatus owing">
-          <strong>{total(due)}</strong>
+          <strong>{money(cents)}</strong>
           <span>
-            {due.length === 1 ? '1 cobrança em aberto' : due.length + ' cobranças em aberto'}
+            {due === 1 ? '1 cobrança em aberto' : due + ' cobranças em aberto'}
             {late > 0 && (late === 1 ? ' · 1 vencida' : ' · ' + late + ' vencidas')}
           </span>
         </div>
@@ -151,19 +149,14 @@ function Overview({
   done,
   open,
 }: {
-  data: PortalData
+  data: PortalSummary
   next?: Session
   done: number
   open: Open
 }) {
   const canRequest =
     data.professional_active && next && !next.started && next.request_status !== 'pending'
-  const activity = [
-    ...data.items.filter((s) => s.status === 'scheduled' && !s.ended),
-    ...data.items.filter((s) => s.status !== 'scheduled' || s.ended).reverse(),
-  ]
-    .filter((s) => s.id !== next?.id)
-    .slice(0, 3)
+  const activity=data.activity
   return (
     <>
       <div className="welcome">
@@ -311,14 +304,11 @@ function Overview({
   )
 }
 
-function Sessions({ data, open }: { data: PortalData; open: Open }) {
-  const [filter, choose] = useState(location.hash === '#realizadas' ? 'Realizadas' : 'A Realizar')
-  const groups: Record<string, Session[]> = {
-    'A Realizar': data.items.filter((s) => s.status === 'scheduled' && !s.ended),
-    Realizadas: data.items.filter((s) => s.status === 'completed').reverse(),
-    Canceladas: data.items.filter((s) => s.status === 'cancelled').reverse(),
-    Anteriores: data.items.filter((s) => s.status === 'scheduled' && s.ended).reverse(),
-  }
+function Sessions({ data, open, revision }: { data: PortalSummary; open: Open; revision:number }) {
+  const [filter, choose] = useState<PortalSessionFilter>(location.hash === '#realizadas' ? 'completed' : 'upcoming')
+  const labels:Record<PortalSessionFilter,string> = {upcoming:'A Realizar',completed:'Realizadas',cancelled:'Canceladas',previous:'Anteriores'}
+  const listing=usePages<Session,CountedPage<Session>>('portal/sessions/page',{filter,limit:50},revision,true)
+  const groups = Object.entries(labels) as [PortalSessionFilter,string][]
   return (
     <>
       <div className="portalTitle row">
@@ -327,18 +317,18 @@ function Sessions({ data, open }: { data: PortalData; open: Open }) {
           <p>Histórico e próximas sessões. Horários em {data.zone}.</p>
         </div>
         <div className="agendaTabs" role="group" aria-label="Filtrar sessões">
-          {Object.entries(groups).map(([key, items]) =>
-            items.length || key === filter || key === 'A Realizar' || key === 'Realizadas' ? (
+          {groups.map(([key, label]) =>
+            data.counts[key] || key === filter || key === 'upcoming' || key === 'completed' ? (
               <button key={key} aria-pressed={key === filter} onClick={() => choose(key)}>
-                {key} ({items.length})
+                {label} ({data.counts[key]})
               </button>
             ) : null,
           )}
         </div>
       </div>
-      <section className="appointmentList" aria-label={filter}>
-        {!groups[filter].length && <p className="empty card">Nenhuma sessão nesta categoria.</p>}
-        {groups[filter].map((s) => (
+      <section className="appointmentList" aria-label={labels[filter]}>
+        {listing.data?.total===0 && <p className="empty card">Nenhuma sessão nesta categoria.</p>}
+        {listing.data?.items.map((s) => (
           <article className="card session" key={s.id}>
             <div className="sessionInfo">
               <time dateTime={s.date + 'T' + s.time}>
@@ -369,6 +359,8 @@ function Sessions({ data, open }: { data: PortalData; open: Open }) {
           </article>
         ))}
       </section>
+      <ListPager size={listing.data?.items.length??0} total={listing.data?.total} matching={listing.data?.matching} pending={listing.pending} error={listing.error} more={!!listing.data?.next_cursor} refresh={listing.refresh} next={listing.next}/>
+
     </>
   )
 }
@@ -378,7 +370,7 @@ function Profile({
   update,
   rename,
 }: {
-  data: PortalData
+  data: PortalSummary
   update: (reminders: boolean) => void
   rename: (name: string) => void
 }) {
@@ -423,7 +415,7 @@ function RequestDialog({
   saved,
 }: {
   item: Session
-  data: PortalData
+  data: PortalSummary
   close: () => void
   saved: () => void
 }) {
@@ -473,7 +465,8 @@ export function Portal() {
   const drawer = useRef<HTMLDialogElement>(null)
   const [collapsed, collapse] = useState(false)
   const [revision, refresh] = useState(0)
-  const { data, error, setData } = useData<PortalData>('portal/me', revision, true)
+  const { data, error, setData } = useData<PortalSummary>('portal/summary', revision, true)
+  const finance=usePages<Charge,CountedPage<Charge>>(data&&location.pathname==='/portal/financeiro'?'portal/statement/page':null,{limit:50},revision,true)
   const [request, open] = useState<Session>()
   const notify = useToast()
   const [failure, setFailure] = useState('')
@@ -491,9 +484,9 @@ export function Portal() {
         <Load error={error} />
       </main>
     )
-  const pending = data.items.filter((s) => s.status === 'scheduled' && !s.ended)
-  const done = data.items.filter((s) => s.status === 'completed').length
-  const outstanding = data.charges.filter(unpaid).length
+  const pending = data.counts.upcoming
+  const done = data.counts.completed
+  const outstanding = data.finance.outstanding
   const sidebar = (mobile: boolean) => (
     <div className="sidebar">
       <div className="row">
@@ -518,7 +511,7 @@ export function Portal() {
             {url === '/portal/financeiro' && outstanding > 0 && (
               <span className="counter billWarning">{outstanding}</span>
             )}
-            {url === '/portal/sessoes' && <span className="counter">{pending.length}</span>}
+            {url === '/portal/sessoes' && <span className="counter">{pending}</span>}
           </a>
         ))}
       </nav>
@@ -605,22 +598,21 @@ export function Portal() {
           ) : location.pathname === '/portal/financeiro' ? (
             <Statement
               simulation={data.simulation}
-              charges={data.charges}
+              charges={finance.data?.items??[]}
+              hasAsaas={data.finance.asaas}
+              loading={finance.pending && !finance.data}
+              pager={<ListPager size={finance.data?.items.length??0} total={finance.data?.total} matching={finance.data?.matching} pending={finance.pending} error={finance.error} more={!!finance.data?.next_cursor} refresh={finance.refresh} next={finance.next}/>}
               paid={() => {
                 notify('Pagamento simulado registrado. Nenhum valor foi transferido.')
                 refresh((n) => n + 1)
               }}
             />
           ) : location.pathname === '/portal/sessoes' ? (
-            <Sessions data={data} open={open} />
+            <Sessions data={data} open={open} revision={revision} />
           ) : (
             <Overview
               data={data}
-              next={
-                pending.find((s) => s.started || s.call_access === 'open') ??
-                data.items.find((s) => s.call_access === 'open') ??
-                pending[0]
-              }
+              next={data.next??undefined}
               done={done}
               open={open}
             />

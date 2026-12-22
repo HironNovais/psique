@@ -408,3 +408,115 @@ test('Agenda semanal usa os limites civis locais, incluindo a mudança de horár
     for(const id of [before,after,other])assert.ok(!weekly.some((item:{id:string})=>item.id===id))
   }
 })
+
+test('Agenda paginada filtra todas as categorias antes do limite, mantém empates e isola papéis e consultórios',async(t)=>{
+  const {db,office,change}=await setup(t)
+  const a=await office(31), b=await office(32)
+  const secretary=await seedMember(db,a.org,'secretary','paginacao-secretaria@example.test',randomBytes(18).toString('hex'))
+  const staff=randomBytes(16).toString('hex')
+  await seedSession(db,staff,secretary.id)
+  change('2032-03-01T12:00:00Z')
+  assert.equal((await a.save()).statusCode,200)
+  const {rows:history}=await db.query(
+    "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status) SELECT $1,$2,'2031-01-01 12:00Z'::timestamptz+n*interval '1 day','2031-01-01 12:50Z'::timestamptz+n*interval '1 day','in_person','completed' FROM generate_series(1,125)n RETURNING id",
+    [a.org,a.patient_id],
+  )
+  const {rows:ties}=await db.query(
+    "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status) SELECT $1,$2,'2032-02-25 12:00:00.123456Z','2032-02-25 12:50:00.123456Z','in_person','cancelled' FROM generate_series(1,12) RETURNING id",
+    [a.org,a.patient_id],
+  )
+  async function insert(org:string,patient:string,start:string,status='scheduled',request=false){
+    return (await db.query(
+      "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status,request_status,requested_at,request_note) VALUES($1,$2,$3,$3::timestamptz+interval '50 minutes','online',$4,CASE WHEN $5 THEN 'pending' END,CASE WHEN $5 THEN $3::timestamptz+interval '2 days' END,CASE WHEN $5 THEN 'Pedido privado fictício' END) RETURNING id",
+      [org,patient,start,status,request],
+    )).rows[0].id as string
+  }
+  const today=await insert(a.org,a.patient_id,'2032-03-01T12:30Z')
+  const future=await insert(a.org,a.patient_id,'2032-03-02T13:00Z','scheduled',true)
+  const past=await insert(a.org,a.patient_id,'2032-02-29T13:00Z')
+  const foreign=await insert(b.org,b.patient_id,'2032-03-01T13:30Z')
+  const page=(data:object,token=a.token,target='')=>a.call('appointments/page'+target,data,'POST',token)
+  const collect=async(filter:string, limit=9)=>{
+    let cursor:string|undefined, all:any[]=[]
+    for(let i=0;i<100;i++){
+      const result=await page({filter,limit,cursor})
+      assert.equal(result.statusCode,200,result.body)
+      const payload=result.json()
+      assert.ok(payload.items.length<=limit)
+      all.push(...payload.items)
+      assert.equal(new Set(all.map(x=>x.id)).size,all.length)
+      assert.ok(payload.items.every((x:any)=>!('page_time' in x)&&!('page_instant' in x)&&x.id!==foreign))
+      cursor=payload.next_cursor
+      if(!cursor)return all
+    }
+    assert.fail('cursor não progrediu')
+  }
+  assert.deepEqual((await collect('completed')).map(i=>i.id).sort(),history.map(i=>i.id).sort())
+  assert.deepEqual((await collect('cancelled',3)).map(i=>i.id).sort(),ties.map(i=>i.id).sort())
+  assert.deepEqual((await collect('today')).map(i=>i.id),[today])
+  assert.deepEqual((await collect('upcoming')).map(i=>i.id),[future])
+  assert.deepEqual((await collect('past')).map(i=>i.id),[past])
+  assert.deepEqual((await collect('requests')).map(i=>i.id),[future])
+  assert.ok((await collect('review')).some(i=>i.id===future))
+  assert.equal((await a.call('appointments')).statusCode,409)
+  const first=(await page({filter:'completed',limit:7})).json()
+  assert.equal(first.items.length,7)
+  const cursor=first.next_cursor as string
+  assert.ok(cursor)
+  const changed=cursor.slice(0,-1)+(cursor.endsWith('A')?'B':'A')
+  for(const invalid of [
+    {filter:'completed',limit:7,cursor:changed},{filter:'cancelled',limit:7,cursor},
+    {filter:'completed',limit:8,cursor},{filter:'completed',limit:0},{filter:'Realizadas'},
+    {filter:'completed',limit:101},{filter:'completed',extra:true},
+  ])assert.equal((await page(invalid)).statusCode,400)
+  assert.equal((await page({filter:'completed',limit:7,cursor},b.token)).statusCode,400)
+  assert.equal((await page({filter:'completed'},staff,'?professional_id='+a.owner.id)).statusCode,403)
+  const active=await page({filter:'requests'},staff,'?professional_id='+a.owner.id)
+  assert.equal(active.statusCode,200,active.body)
+  assert.equal(active.json().items.length,1)
+  assert.equal('request_note' in active.json().items[0],false)
+  assert.equal((await page({filter:'today'},staff,'?professional_id='+b.owner.id)).statusCode,403)
+  assert.deepEqual((await page({filter:'today',patient_id:b.patient_id})).json().items,[])
+  // Entre páginas, o próximo item novo depois da fronteira não duplica o primeiro.
+  const initial=(await page({filter:'upcoming',limit:1})).json()
+  const later=await insert(a.org,a.patient_id,'2032-03-03T13:00Z')
+  const latest=(await page({filter:'upcoming',limit:1})).json()
+  assert.ok(latest.next_cursor)
+  assert.equal(latest.items[0].id,initial.items[0].id)
+  assert.equal((await page({filter:'upcoming',limit:1,cursor:latest.next_cursor})).json().items[0].id,later)
+  await db.query('UPDATE memberships SET active=false WHERE organization_id=$1 AND account_id=$2',[a.org,secretary.id])
+  assert.equal((await page({filter:'requests'},staff,'?professional_id='+a.owner.id)).statusCode,401)
+})
+
+test('Busca paginada por paciente preserva acentos, homônimos, canais e elegibilidade do convite',async(t)=>{
+  const {db,office}=await setup(t)
+  const a=await office(33),b=await office(34)
+  await db.query(
+    "INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) SELECT $1,'João Ávila','busca-'||n||'@example.test','weekly',CASE WHEN n%2=0 THEN 'x' END FROM generate_series(1,64)n",
+    [a.org],
+  )
+  await db.query("INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'João Ávila','outro@example.test','weekly'),($2,'João% Literal','literal@example.test','weekly')",[b.org,a.org])
+  const page=(data:object,token=a.token)=>a.call('appointments/patients/page',data,'POST',token)
+  let cursor:string|undefined, ids:string[]=[]
+  for(let i=0;i<20;i++){
+    const r=await page({search:'joao avila',limit:7,cursor})
+    assert.equal(r.statusCode,200,r.body)
+    const result=r.json()
+    assert.ok(result.items.length<=7)
+    for(const item of result.items){assert.deepEqual(Object.keys(item).sort(),['email','id','name']);assert.match(item.email,/^busca-/)}
+    ids.push(...result.items.map((i:any)=>i.id))
+    cursor=result.next_cursor
+    if(!cursor)break
+  }
+  assert.equal(ids.length,64)
+  assert.equal(new Set(ids).size,64)
+  const allowed=(await page({search:'joao avila',active_only:true,limit:100})).json()
+  assert.equal(allowed.items.length,32)
+  assert.equal(allowed.next_cursor,null)
+  assert.equal((await page({search:'busca-64@example.test'})).json().items.length,1)
+  assert.deepEqual((await page({search:'%'})).json().items.map((i:any)=>i.email),['literal@example.test'])
+  const first=(await page({search:'joao',limit:4})).json()
+  assert.equal((await page({search:'avila',limit:4,cursor:first.next_cursor})).statusCode,400)
+  assert.equal((await page({search:'joao',limit:4,cursor:first.next_cursor},b.token)).statusCode,400)
+  assert.equal((await page({search:'joao avila',limit:4},b.token)).json().items[0].email,'outro@example.test')
+})

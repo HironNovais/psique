@@ -5,8 +5,9 @@ import { validTaxId } from '../server/tax-id.ts'
 import { useToast } from './toast.tsx'
 import { useState, useEffect } from 'react'
 import { Plus, QrCode, Barcode, CreditCard } from 'lucide-react'
-import type { Charge, ChargeList, ClinicCharge } from '../contracts.ts'
-import type { PatientFilter } from './patient-search.tsx'
+import { usePages } from './paging.ts'
+import type { Charge, ChargeList, ClinicCharge, ChargeChoice, ChargeDashboard, Page } from '../contracts.ts'
+type ChargeSearch = {query:string;selected?:string;searching:boolean;matches:{id:string}[];more:boolean;status:string}
 import {
   api,
   Feedback,
@@ -65,14 +66,20 @@ function NewCharge({
   data,
   close,
   saved,
+  search,
 }: {
   hosted: boolean
   data: ChargeList
+  search: ChargeSearch
   close: () => void
   saved: (res: Result) => void
 }) {
-  const [selected, select] = useState(data.choices[0]?.appointment_id)
-  const item = data.choices.find((c) => c.appointment_id === selected)
+  const [query,searchFor]=useState(search.query)
+  const choices=usePages<ChargeChoice,Page<ChargeChoice>>('charges/choices/page',{search:query,patient_id:search.selected,limit:25})
+  const available=choices.data?.items??[]
+  const [selected,select]=useState<string>()
+  const item=available.find(c=>c.appointment_id===selected)??available[0]
+
   const manual = !data.simulation && !hosted
   const [approved, approve] = useState(false)
   const form = useForm<Result>(
@@ -81,7 +88,7 @@ function NewCharge({
     'POST',
     {
       ...(hosted ? { ...data.receiver, contact_revision: item?.contact_revision } : {}),
-      appointment_id: selected,
+      appointment_id: item?.appointment_id,
       patient_id: item?.patient_id,
       revision: item?.revision,
     },
@@ -101,7 +108,12 @@ function NewCharge({
       close={close}
       pending={form.pending}
     >
-      {!data.choices.length ? (
+      {!search.selected && <div className="field">
+        <label htmlFor="charge-appointment-search">Buscar paciente para cobrar</label>
+        <input id="charge-appointment-search" type="search" value={query} onChange={e=>{searchFor(e.target.value);select(undefined);approve(false)}} />
+      </div>}
+      <Feedback error={choices.error}/>
+      {!choices.data ? <Load error={choices.error}/> : !available.length ? (
         <div className="bookingHelp">
           <p>Nenhuma consulta disponível para cobrar.</p>
           <a href="/painel/agenda">Ver agenda</a>
@@ -118,16 +130,19 @@ function NewCharge({
             <label htmlFor="appointment">Paciente e consulta</label>
             <select
               id="appointment"
-              value={item ? selected : ''}
+              value={item?.appointment_id ?? ''}
               onChange={(e) => select(e.target.value)}
             >
               {!item && <option value="">Selecione outra consulta</option>}
-              {data.choices.map((c) => (
+              {available.map((c) => (
                 <option key={c.appointment_id} value={c.appointment_id}>
                   {c.name} · {session(c.session)}
                 </option>
               ))}
             </select>
+            {choices.data.next_cursor && <button type="button" className="secondary" disabled={choices.pending} onClick={choices.next}>
+              {choices.pending?'Buscando…':'Mais consultas'}
+            </button>}
             {item && (
               <small>
                 {item.name} · {session(item.session)}
@@ -135,7 +150,7 @@ function NewCharge({
             )}
           </div>
           <div className="pair">
-            <div key={selected}>
+            <div key={item?.appointment_id}>
               {form.field('amount', 'Valor (R$)', {
                 inputMode: 'decimal',
                 defaultValue:
@@ -167,7 +182,7 @@ function NewCharge({
           })}
           {hosted ? (
             <>
-              <div className="pair" key={selected}>
+              <div className="pair" key={item?.appointment_id}>
                 {form.field('payer', 'Nome do pagador', {
                   autoComplete: 'off',
                   maxLength: 100,
@@ -355,18 +370,19 @@ function Sharing({
     </Modal>
   )
 }
-export type ChargeFeed = { data?: ChargeList; error: string }
+export type ChargeFeed = { data?: ChargeDashboard; error: string }
 export function Charges({
-  feed,
+  revision,
   search,
   refresh,
 }: {
-  feed: ChargeFeed
-  search: PatientFilter
+  revision: number
+  search: ChargeSearch
   refresh: () => void
 }) {
-  const { data, error } = feed
-  const [filter, setFilter] = useState<Charge['state']>()
+  const [filter,setFilter]=useState<(typeof filters)[number]>()
+  const feed=usePages<ClinicCharge,ChargeList>('charges/page',{filter:filter??'all',search:search.query,patient_id:search.selected,limit:50},revision,true)
+  const {data,error}=feed
   const [detail, show] = useState<ClinicCharge>()
   const [withdrawal, setWithdrawal] = useState<ClinicCharge>()
   const [creating, create] = useState<false | 'hosted' | 'default'>(false)
@@ -435,10 +451,7 @@ export function Charges({
       setPending('')
     }
   }
-  if (!data) return <Load error={error} />
-  const matches = (entry: { patient_id: string }) => !search.ids || search.ids.has(entry.patient_id)
-  const items = data.items.filter(matches)
-  const rows = items.filter((c) => !filter || c.state === filter)
+  const rows = data?.items ?? []
   return (
     <>
       {withdrawal && (
@@ -479,9 +492,9 @@ export function Charges({
         <div>
           <h2>Controle Financeiro</h2>
           <p>
-            {data.simulation
+            {data?.simulation
               ? 'Simulação local · Cobranças de consultas sem pagamentos reais.'
-              : data.receiver
+              : data?.receiver
                 ? 'Registros manuais e Asaas · ' +
                   (data.receiver.environment === 'sandbox' ? 'Sandbox' : 'Produção')
                 : 'Registros manuais · Emissão Asaas indisponível.'}
@@ -494,27 +507,28 @@ export function Charges({
             </button>
           ))}
         </div>
-        {data.receiver && (
+        {data?.receiver && (
           <button className="primary" onClick={() => create('hosted')}>
             <Plus />
             Fatura Asaas
           </button>
         )}
         <button
-          className={data.receiver ? 'secondary' : 'primary'}
+          disabled={!data}
+          className={data?.receiver ? 'secondary' : 'primary'}
           onClick={() => create('default')}
         >
           <Plus />
-          {data.simulation ? 'Nova cobrança' : 'Novo lançamento'}
+          {data?.simulation ? 'Nova cobrança' : 'Novo lançamento'}
         </button>
       </div>
       <Feedback error={failure || error} />
       <section
         className="indicators billTotals chargeTotals"
         aria-label={
-          search.ids
+          search.searching
             ? 'Totais da busca'
-            : data.simulation
+            : data?.simulation
               ? 'Totais simulados'
               : 'Totais do consultório'
         }
@@ -525,20 +539,13 @@ export function Charges({
             className={'card indicator ' + { paid: 'paid', open: 'pending', late: 'overdue' }[f]}
           >
             <h2>{states[f]}</h2>
-            <strong>{search.status ? '—' : total(items.filter((c) => c.state === f))}</strong>
+            <strong>{data ? money(data.totals[f].cents) : '—'}</strong>
           </div>
         ))}
       </section>
       <section className="card billTable charges">
-        {!rows.length ? (
-          <p className="empty">
-            {search.status ||
-              (search.ids && !items.length
-                ? search.ids.size === 1
-                  ? 'Paciente sem cobranças.'
-                  : 'Nenhuma cobrança para os pacientes encontrados.'
-                : 'Nenhuma cobrança nesta seleção.')}
-          </p>
+        {!data ? <Load error={error}/> : !rows.length ? (
+          <p className="empty">{filter ? 'Nenhuma cobrança nesta seleção.' : search.searching && search.status ? search.status : search.searching && (search.selected || (!search.more && search.matches.length===1)) ? 'Paciente sem cobranças.' : search.searching ? 'Nenhuma cobrança para os pacientes encontrados.' : 'Nenhuma cobrança nesta seleção.'}</p>
         ) : (
           <table aria-label="Cobranças de consultas">
             <thead>
@@ -662,6 +669,10 @@ export function Charges({
             </tbody>
           </table>
         )}
+        {data?.next_cursor && <button type="button" className="secondary" disabled={feed.pending} onClick={feed.next}>
+          {feed.pending?'Buscando…':'Mais cobranças'}
+        </button>}
+        {data && <button type="button" className="secondary" disabled={feed.pending} onClick={feed.refresh}>Atualizar cobranças</button>}
       </section>
       {detail?.source === 'asaas' && (
         <Sharing
@@ -678,10 +689,11 @@ export function Charges({
       {detail?.source === 'manual' && (
         <ManualHistory item={detail} close={() => show(undefined)} saved={saved} />
       )}
-      {creating && (
+      {creating && data && (
         <NewCharge
           hosted={creating === 'hosted'}
-          data={{ ...data, choices: data.choices.filter(matches) }}
+          data={data}
+          search={search}
           saved={saved}
           close={() => create(false)}
         />
@@ -741,10 +753,14 @@ export function Statement({
   charges,
   paid,
   simulation,
+  hasAsaas, loading, pager,
 }: {
   charges: Charge[]
   paid: () => void
   simulation: boolean
+  hasAsaas?:boolean
+  loading?:boolean
+  pager?:React.ReactNode
 }) {
   const [selected, select] = useState(() => chargeFragment().slice('#simulacao-'.length))
   useEffect(() => {
@@ -757,13 +773,13 @@ export function Statement({
         <p>
           {simulation
             ? 'Extrato e segunda via · Simulação local, sem pagamentos reais.'
-            : charges.some((c) => c.source === 'asaas')
+            : hasAsaas ?? charges.some((c) => c.source === 'asaas')
               ? 'Faturas no Asaas e registros manuais do consultório.'
               : 'Extrato manual · Combine o pagamento diretamente com o consultório.'}
         </p>
       </div>
       <section className="card billTable statement">
-        {!charges.length ? (
+        {loading ? <p role="status">Carregando extrato…</p> : !charges.length ? (
           <p className="empty">Nenhuma cobrança no extrato.</p>
         ) : (
           <table aria-label="Extrato de cobranças">
@@ -838,6 +854,7 @@ export function Statement({
           </table>
         )}
       </section>
+      {pager}
       {simulation && selected && <Checkout id={selected} close={() => select('')} paid={paid} />}
     </>
   )

@@ -3,12 +3,14 @@ import { useEffect, useRef, useState } from 'react'
 import { CalendarClock, Plus } from 'lucide-react'
 import { BookingTimes } from './booking-times.tsx'
 import type { PatientFilter } from './patient-search.tsx'
-import type { Appointment, CalendarData, Patient, Summary } from '../contracts.ts'
+import type { Appointment, CalendarData, AgendaFilter, AgendaPage, PatientChoice, Page, Summary } from '../contracts.ts'
+import { usePages } from './paging.ts'
 import { meetingLabels } from './google.tsx'
-import { Feedback, Load, Modal, useData, useForm } from './common.tsx'
+import { Feedback, Load, Modal, useForm } from './common.tsx'
 
 export type Filter =
   'Hoje' | 'Próximas' | 'Realizadas' | 'Canceladas' | 'Anteriores' | 'Solicitações' | 'Revisar'
+export const agendaFilterCode: Record<Filter,AgendaFilter> = { Hoje:'today', Próximas:'upcoming', Realizadas:'completed', Canceladas:'cancelled', Anteriores:'past', Solicitações:'requests', Revisar:'review' }
 export type ScheduleAction =
   | { type: 'call'; item: Appointment }
   | { type: 'new' }
@@ -123,35 +125,32 @@ export function Agenda({
   filter,
   setFilter,
   search,
+  next,
+  refresh,
+  pending,
+  loading,
+  error,
+  canOpen,
 }: {
-  calendar: CalendarData
+  calendar: AgendaPage
   open: Open
   filter: Filter
   restricted: boolean
   setFilter: (value: Filter) => void
   search: PatientFilter
+  next: () => void
+  refresh: () => void
+  pending: boolean
+  loading: boolean
+  error: string
+  canOpen: boolean
 } & Permissions) {
   const tabs: Filter[] = coordinator
-    ? ['Hoje', 'Próximas']
-    : ['Hoje', 'Próximas', 'Realizadas', 'Canceladas']
-  if (
-    filter === 'Anteriores' ||
-    calendar.items.some((item) => category(item, calendar.today) === 'Anteriores')
-  )
-    tabs.push('Anteriores')
-  if (filter === 'Solicitações' || calendar.items.some((item) => item.request_status === 'pending'))
-    tabs.push('Solicitações')
-  if (filter === 'Revisar' || calendar.items.some((item) => item.review)) tabs.push('Revisar')
-  const items = calendar.items.filter(
-    (item) =>
-      (filter === 'Revisar'
-        ? !!item.review
-        : filter === 'Solicitações'
-          ? item.request_status === 'pending'
-          : category(item, calendar.today) === filter) &&
-      (!search.ids || search.ids.has(item.patient_id)),
-  )
-  if (filter !== 'Hoje' && filter !== 'Próximas') items.reverse()
+    ? ['Hoje','Próximas','Anteriores','Solicitações','Revisar']
+    : ['Hoje','Próximas','Realizadas','Canceladas','Anteriores','Solicitações','Revisar']
+  // O servidor aplica papel, categoria e pesquisa antes de paginar. Nunca
+  // filtrar a página parcial nem deduzir presença de abas dos registros visíveis.
+  const items = calendar.items
   return (
     <>
       <div className="agendaHeading row">
@@ -168,7 +167,7 @@ export function Agenda({
             ))}
           </div>
           {!readOnly && (
-            <button className="primary" disabled={restricted} onClick={() => open({ type: 'new' })}>
+            <button className="primary" disabled={restricted || !canOpen} onClick={() => open({ type: 'new' })}>
               <Plus />
               Novo Agendamento
             </button>
@@ -176,12 +175,9 @@ export function Agenda({
         </div>
       </div>
       <section aria-label={'Consultas · ' + filter} className="appointmentList">
-        {items.length === 0 ? (
+        {loading ? <p className="card empty" role="status">Buscando consultas…</p> : error ? <Feedback error={error}/> : items.length === 0 ? (
           <p className="card empty">
-            {search.status ||
-              (search.ids
-                ? 'Nenhuma consulta encontrada nesta categoria.'
-                : 'Nenhuma sessão nesta categoria.')}
+            {search.status || 'Nenhuma sessão nesta categoria.'}
           </p>
         ) : (
           items.map((item) => (
@@ -196,6 +192,12 @@ export function Agenda({
           ))
         )}
       </section>
+      <div className="actions">
+        <button className="secondary" disabled={pending} onClick={refresh}>Atualizar lista</button>
+        {calendar.next_cursor && <button className="primary" disabled={pending} onClick={next}>
+          {pending ? 'Carregando…' : 'Carregar mais consultas'}
+        </button>}
+      </div>
     </>
   )
 }
@@ -235,19 +237,14 @@ export function BookingDialog({
     expected_zone: calendar.zone,
     rules_version: schedule?.rules_version,
   })
-  const patients = useData<Pick<Patient, 'id' | 'name' | 'email'>[]>(
-    !item && schedule ? 'appointments/patients' : null,
-    0,
-    true,
+  const [patientQuery, setPatientQuery]=useState('')
+  const [searched, markSearched]=useState(false)
+  const patients = usePages<PatientChoice,Page<PatientChoice>>(
+    !item && schedule ? 'appointments/patients/page' : null,
+    {search:patientQuery,active_only:true,limit:25},0,false,
   )
   const [patientId, selectPatient] = useState('')
-  const patient = patients.data?.find((person) => person.id === patientId)
-  const names = new Set<string>()
-  const repeated = new Set<string>()
-  for (const person of patients.data ?? []) {
-    if (names.has(person.name)) repeated.add(person.name)
-    names.add(person.name)
-  }
+  const patient = patients.data?.items.find((person) => person.id === patientId)
   const title = declining
     ? 'Manter horário original?'
     : settingTime
@@ -369,11 +366,11 @@ export function BookingDialog({
             </>
           )}
         </div>
-      ) : !item && !patients.data ? (
+      ) : !item && !patients.data && !searched ? (
         <div className="bookingHelp">
           <Load error={patients.error} />
         </div>
-      ) : !item && !patients.data?.length ? (
+      ) : !item && !patients.data?.items.length && !searched ? (
         <div className="bookingHelp">
           <p>Nenhum paciente ativou o portal ainda.</p>
           {coordinator ? (
@@ -412,23 +409,28 @@ export function BookingDialog({
                 </div>
               ) : (
                 <div>
+                  <div className="field">
+                    <label htmlFor="bookingPatientSearch">Buscar paciente pelo nome ou e-mail</label>
+                    <input id="bookingPatientSearch" value={patientQuery} onChange={e=>{markSearched(true);setPatientQuery(e.target.value);selectPatient('')}} />
+                  </div>
                   {field('patient_id', 'Paciente', {
                     value: patient?.id ?? '',
                     onChange: (e) => selectPatient(e.target.value),
                     choices: (
                       <>
                         <option value="">Escolha um paciente</option>
-                        {patients.data?.map((person) => (
+                        {patients.data?.items.map((person) => (
                           <option key={person.id} value={person.id}>
-                            {person.name}
-                            {repeated.has(person.name) ? ' · ' + person.email : ''}
+                            {person.name} · {person.email}
                           </option>
                         ))}
                       </>
                     ),
                   })}
+                  {patients.data?.next_cursor && <button type="button" className="secondary" disabled={patients.pending} onClick={patients.next}>Mais pacientes</button>}
+                  <Feedback error={patients.error}/>
                   <small>
-                    {patient ? patient.email : 'Apenas pacientes que aceitaram o convite.'}
+                    {patient ? patient.email : patients.pending ? 'Buscando pacientes…' : patients.data?.items.length===0 ? 'Nenhum paciente encontrado.' : 'Apenas pacientes que aceitaram o convite.'}
                   </small>
                 </div>
               )}

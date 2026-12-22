@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
@@ -79,7 +80,7 @@ async function request(
     )
   if (
     response.status === 401 &&
-    (path === 'portal/me' ||
+    (path === 'portal/me' || path === 'portal/summary' || path === 'portal/sessions/page' || path === 'portal/statement/page' ||
       path === 'portal/profile' ||
       path === 'portal/password' ||
       path === 'portal/reminders' ||
@@ -184,10 +185,20 @@ export function useForm<T>(
   const [errors, setErrors] = useState<Errors>({})
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
+  const errorForm=useRef<HTMLFormElement|null>(null)
+  // O foco depende do DOM já confirmado pelo React, não de um frame que pode
+  // ocorrer antes da atualização de aria-invalid ou enquanto está desabilitado.
+  useLayoutEffect(()=>{
+    if(pending || !errorForm.current)return
+    const form=errorForm.current
+    errorForm.current=null
+    if(form.isConnected)form.querySelector<HTMLElement>('[aria-invalid=true]:not(:disabled)')?.focus()
+  },[errors,pending])
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
     if (pending) return
     const form = event.currentTarget
+    errorForm.current=null
     const data = Object.fromEntries(new FormData(form))
     setPending(true)
     setErrors({})
@@ -197,8 +208,8 @@ export function useForm<T>(
     } catch (e) {
       setError(message(e))
       if (e instanceof RequestError) {
+        errorForm.current=form
         setErrors(e.fields)
-        requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid=true]')?.focus())
       }
     } finally {
       setPending(false)

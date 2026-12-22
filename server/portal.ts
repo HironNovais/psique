@@ -1,12 +1,13 @@
 import type { Mail } from './mail.ts'
 import { portalBrand } from './preferences.ts'
-import { statement } from './charges.ts'
+import { statement, chargeJoins, portalChargeFields, portalChargeState, portalChargeWhere } from './charges.ts'
+import { pageCursor, readCursor } from './paging.ts'
 import type { FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
 import { callWindow, callAccess, callJoin, callUrl } from './calendar.ts'
 import { meetLink } from './google.ts'
 import { z } from 'zod'
-import { sessionRequest } from '../contracts.ts'
+import { sessionRequest, portalSessionFilters, type PortalSession, type Charge } from '../contracts.ts'
 import { accessRoutes, portalToken, viewer } from './portal-access.ts'
 import type { AuthorizeCare } from './care.ts'
 import { personalRecord, recordOptions, registrationPatch, staleRecord } from './patient-record.ts'
@@ -86,6 +87,88 @@ export async function portalRoutes(
         .send({ message: 'Chamada indisponível. Volte ao portal e confira a sessão.' })
     return reply.redirect(link.data, 302)
   })
+  const sessionFields = `ap.id,mode,status,revision,request_status,${callAccess} AS call_access,
+          to_char(starts_at AT TIME ZONE coalesce(v.calendar_zone,$2),'YYYY-MM-DD') AS date,
+          to_char(starts_at AT TIME ZONE coalesce(v.calendar_zone,$2),'HH24:MI') AS time,
+          to_char(ends_at AT TIME ZONE coalesce(v.calendar_zone,$2),'HH24:MI') AS end_time,
+          to_char(requested_at AT TIME ZONE coalesce(v.calendar_zone,$2),'YYYY-MM-DD') AS requested_date,
+          to_char(requested_at AT TIME ZONE coalesce(v.calendar_zone,$2),'HH24:MI') AS requested_time,
+          (extract(epoch FROM ends_at-starts_at)/60)::int AS duration,
+          starts_at<=$3 AS started,ends_at<=$3 AS ended, to_char(ap.starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS page_time`
+  const identity = `SELECT ${portalBrand} AS appearance,
+    coalesce((SELECT minutes FROM office_preferences WHERE organization_id=v.psychologist_id),$6::integer) AS reminder_minutes,
+    coalesce((SELECT reminders FROM office_preferences WHERE organization_id=v.psychologist_id),true) AS office_reminders,
+    coalesce((SELECT reminders FROM patient_preferences WHERE psychologist_id=v.psychologist_id AND patient_id=v.id),true) AS reminders,
+    coalesce(v.calendar_zone,$2) AS zone,v.name,v.email,v.frequency,v.professional,v.professional_active,v.crp,
+      to_char($3::timestamptz AT TIME ZONE coalesce(v.calendar_zone,$2),'YYYY-MM-DD') AS today`
+  const args=(req:Parameters<typeof portalToken>[0])=>[portalToken(req),zone,clock(),before,after,mail.minutes]
+  const pageInput=z.strictObject({limit:z.int().min(1).max(100).default(50),cursor:z.string().max(1024).optional()})
+  const category = `CASE WHEN ap.status='completed' THEN 'completed' WHEN ap.status='cancelled' THEN 'cancelled' WHEN ap.ends_at<=$3 THEN 'previous' ELSE 'upcoming' END`
+  app.get('/api/portal/summary', async(req,reply)=>{
+    z.strictObject({}).parse(req.query)
+    const {rows:[data]}=await db.query(
+      `WITH viewer AS (${viewer}), sessions AS (
+       SELECT ${sessionFields},${category} AS category FROM viewer v JOIN appointments ap ON ap.psychologist_id=v.psychologist_id AND ap.patient_id=v.id ${callJoin}
+      ), next AS (
+       SELECT * FROM sessions s WHERE category='upcoming' OR call_access='open'
+       ORDER BY CASE WHEN category='upcoming' AND (started OR call_access='open') THEN 0 WHEN call_access='open' THEN 1 ELSE 2 END,page_time,id LIMIT 1
+      ), activity AS (
+       SELECT * FROM sessions s WHERE NOT EXISTS(SELECT FROM next n WHERE n.id=s.id)
+       ORDER BY CASE WHEN category='upcoming' THEN 0 ELSE 1 END,
+         CASE WHEN category='upcoming' THEN page_time END ASC,CASE WHEN category='upcoming' THEN id END ASC,
+         CASE WHEN category<>'upcoming' THEN page_time END DESC,CASE WHEN category<>'upcoming' THEN id END DESC LIMIT 3
+      ), balance AS (
+       SELECT ${portalChargeState(mail.receiverMode)} AS state,c.cents,c.source
+       FROM viewer v JOIN patient_charges c ON c.psychologist_id=v.psychologist_id AND c.patient_id=v.id ${chargeJoins}
+       WHERE ${portalChargeWhere(mail.simulation)}
+      )
+      ${identity},
+      (SELECT to_jsonb(n)-'page_time'-'category' FROM next n) AS next,
+      ARRAY(SELECT to_jsonb(a)-'page_time'-'category' FROM activity a) AS activity,
+      (SELECT json_build_object('upcoming',count(*) FILTER(WHERE category='upcoming'),'completed',count(*) FILTER(WHERE category='completed'),'cancelled',count(*) FILTER(WHERE category='cancelled'),'previous',count(*) FILTER(WHERE category='previous')) FROM sessions) AS counts,
+      (SELECT json_build_object('outstanding',count(*) FILTER(WHERE state IN ('open','late')),'cents',coalesce(sum(cents) FILTER(WHERE state IN ('open','late')),0),'late',count(*) FILTER(WHERE state='late'),'reviewing',coalesce(bool_or(state IN ('review','confirming','stopping','dispute')),false),'total',count(*),'asaas',coalesce(bool_or(source='asaas'),false)) FROM balance) AS finance
+      FROM viewer v`,args(req))
+    if(!data)return reply.code(401).send(expired)
+    return {...data,simulation:mail.simulation}
+  })
+  app.post('/api/portal/sessions/page',async(req,reply)=>{
+    z.strictObject({}).parse(req.query)
+    const input=pageInput.extend({filter:z.enum(portalSessionFilters)}).parse(req.body)
+    const token=portalToken(req), context={purpose:'portal-sessions',filter:input.filter,limit:input.limit}
+    const cursor=readCursor(token,context,input.cursor)
+    if(cursor&&!z.iso.datetime().safeParse(cursor.order).success)return reply.code(400).send({message:'Cursor inválido.'})
+    const op=input.filter==='upcoming'?'>':'<', direction=input.filter==='upcoming'?'ASC':'DESC'
+    const {rows:[data]}=await db.query<{total:number;items:(PortalSession&{page_time:string})[]}>(`WITH viewer AS (${viewer}), matching AS (
+     SELECT ap.* FROM viewer v JOIN appointments ap ON ap.psychologist_id=v.psychologist_id AND ap.patient_id=v.id WHERE (${category})=$6
+    ), page AS (
+      SELECT ${sessionFields} FROM viewer v JOIN matching ap ON ap.psychologist_id=v.psychologist_id AND ap.patient_id=v.id ${callJoin}
+      WHERE ($7::timestamptz IS NULL OR (ap.starts_at,ap.id)${op}($7::timestamptz,$8::uuid))
+      ORDER BY ap.starts_at ${direction},ap.id ${direction} LIMIT $9
+    ) SELECT (SELECT count(*)::int FROM matching) AS total,
+     ARRAY(SELECT row_to_json(p) FROM page p) AS items FROM viewer`,
+     [...args(req).slice(0,5),input.filter,cursor?.order??null,cursor?.id??null,input.limit+1])
+    if(!data)return reply.code(401).send(expired)
+    const rows=data.items.slice(0,input.limit),last=rows.at(-1)
+    return {total:data.total,matching:data.total,items:rows.map(({page_time,...item})=>item),next_cursor:last&&data.items.length>input.limit?pageCursor(token,context,{id:last.id,order:last.page_time}):null}
+  })
+  app.post('/api/portal/statement/page',async(req,reply)=>{
+    z.strictObject({}).parse(req.query)
+    const input=pageInput.parse(req.body)
+    const token=portalToken(req),context={purpose:'portal-statement',limit:input.limit,environment:mail.receiverMode,simulation:mail.simulation}
+    const cursor=readCursor(token,context,input.cursor)
+    if(cursor&&!z.iso.date().safeParse(cursor.order).success)return reply.code(400).send({message:'Cursor inválido.'})
+    const {rows:[data]}=await db.query<{total:number;items:Charge[]}>(`WITH viewer AS (${viewer}), matching AS (
+      SELECT c.id,c.due FROM viewer v JOIN patient_charges c ON c.psychologist_id=v.psychologist_id AND c.patient_id=v.id WHERE ${portalChargeWhere(mail.simulation)}
+    ), page AS (
+      SELECT ${portalChargeFields(mail.receiverMode)} FROM viewer v JOIN patient_charges c ON c.psychologist_id=v.psychologist_id AND c.patient_id=v.id ${chargeJoins}
+      WHERE c.id IN(SELECT id FROM matching) AND ($4::date IS NULL OR c.due<$4::date OR (c.due=$4::date AND c.id>$5::uuid))
+      ORDER BY c.due DESC,c.id LIMIT $6
+    ) SELECT (SELECT count(*)::int FROM matching) AS total,ARRAY(SELECT row_to_json(p) FROM page p) AS items FROM viewer`,
+      [token,zone,clock(),cursor?.order??null,cursor?.id??null,input.limit+1])
+    if(!data)return reply.code(401).send(expired)
+    const items=data.items.slice(0,input.limit),last=items.at(-1)
+    return {total:data.total,matching:data.total,items,next_cursor:last&&data.items.length>input.limit?pageCursor(token,context,{id:last.id,order:last.due}):null}
+  })
   app.get('/api/portal/me', async (req, reply) => {
     z.strictObject({}).parse(req.query)
     const {
@@ -108,10 +191,11 @@ export async function portalRoutes(
           (extract(epoch FROM ends_at-starts_at)/60)::int AS duration,
           starts_at<=$3 AS started,ends_at<=$3 AS ended
         FROM appointments ap ${callJoin} WHERE ap.psychologist_id=v.psychologist_id AND ap.patient_id=v.id
-        ORDER BY starts_at,ap.id) item) AS items FROM viewer v`,
+        ORDER BY starts_at,ap.id LIMIT 101) item) AS items FROM viewer v`,
       [portalToken(req), zone, clock(), before, after, mail.minutes],
     )
     if (!data) return reply.code(401).send(expired)
+    if(data.items.length>100 || data.charges.length>100)return reply.code(409).send({message:'Use a consulta paginada no portal atualizado.'})
     return { ...data, simulation: mail.simulation }
   })
   app.put('/api/portal/reminders', async (req, reply) => {

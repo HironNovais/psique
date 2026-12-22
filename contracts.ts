@@ -219,6 +219,7 @@ export type Summary = {
   patients: number
   outstanding: number
   contacts: number
+  pending_invites: number
   availability: Availability | null
 }
 
@@ -265,6 +266,28 @@ export type Appointment = {
   this_week: boolean
 }
 export type CalendarData = { today: string; zone: string; items: Appointment[] }
+export const agendaFilters = ['today', 'upcoming', 'completed', 'cancelled', 'past', 'requests', 'review'] as const
+export type AgendaFilter = (typeof agendaFilters)[number]
+export type Page<T> = { items: T[]; next_cursor: string | null }
+export const notificationFilters = ['all', 'unread', 'read'] as const
+export type NotificationFilter = (typeof notificationFilters)[number]
+export type NotificationItem = {
+  id: string
+  subject: string
+  text: string
+  category: string
+  read: string | null
+  created: string
+}
+export type NotificationPage = Page<NotificationItem> & { unread: number }
+
+export type CountedPage<T> = Page<T> & { total: number; matching: number }
+export const patientListFilters = ['all','active','pending'] as const
+export type PatientListFilter = (typeof patientListFilters)[number]
+export const leadFilters = ['all','converted','unconverted','legacy_review'] as const
+export type LeadFilter = (typeof leadFilters)[number]
+export type AgendaPage = CalendarData & Page<Appointment>
+export type PatientChoice = Pick<Patient, 'id' | 'name' | 'email'>
 
 export const portalLogin = credentials.extend({ psychologist_id: lead.shape.psychologist_id })
 export const portalRecovery = portalLogin.omit({ password: true })
@@ -303,6 +326,14 @@ export type PortalData = {
   today: string
   charges: Charge[]
   items: PortalSession[]
+}
+export const portalSessionFilters = ['upcoming','completed','cancelled','previous'] as const
+export type PortalSessionFilter = typeof portalSessionFilters[number]
+export type PortalSummary = Omit<PortalData,'items'|'charges'> & {
+  next: PortalSession|null
+  activity: PortalSession[]
+  counts: Record<PortalSessionFilter,number>
+  finance: {outstanding:number; cents:number; late:number; reviewing:boolean; total:number; asaas:boolean}
 }
 export type LinkDetails = Pick<PortalData, 'email' | 'professional'> & { psychologist_id: string }
 
@@ -430,6 +461,9 @@ export type PriceNotice = Pick<
   withdrawn: boolean
   ended: boolean
 }
+export type InvoiceHistoryItem = Bill & { person: string; crp: string|null }
+export type BillingInvoicePage = { items: InvoiceHistoryItem[]; next_cursor: string|null; totals: Record<Bill['state'], number>; counts: Record<Bill['state'],number> }
+export type AdminDirectoryPage = { items: Account[]; next_cursor: string|null; totals: { all:number; active:number; suspended:number; restricted:number } }
 export type Membership = {
   adjustment: Adjustment | null
   ticket: string | null
@@ -468,6 +502,9 @@ export type Membership = {
   failed: boolean
   synced_at: string | null
   invoices: Bill[]
+  invoices_truncated?: boolean
+  initial_invoice?: Bill | null
+  current_has_other?: boolean
 }
 export type Finance = {
   directPix: boolean
@@ -493,6 +530,8 @@ export type Finance = {
   today: string
   accounts: Membership[]
   mrr?: number
+  accounts_cursor?: string|null
+  totals?: { all:number; active:number; inactive:number; restricted:number }
 }
 
 export const chargeOrder = z.strictObject({
@@ -552,20 +591,29 @@ export const hostedOrder = chargeOrder.extend({
   contact_revision: revision,
   consent: z.literal('issue-and-share-v1'),
 })
-export type ChargeList = {
+export type ChargeTotals = Record<'paid' | 'open' | 'late', { cents: number; count: number }>
+export type ChargeDashboard = {
+  simulation: boolean
+  totals: ChargeTotals
+  preview: Pick<ClinicCharge, 'id' | 'name' | 'due' | 'cents' | 'state'>[]
+}
+export type ChargeList = Page<ClinicCharge> & {
+  totals: ChargeTotals
   receiver?: { version: number; environment: 'sandbox' | 'production' }
   simulation: boolean
   today: string
-  items: ClinicCharge[]
-  choices: {
-    appointment_id: string
-    patient_id: string
-    contact_revision: number
-    revision: number
-    name: string
-    session: string
-    fee_cents: number | null
-  }[]
+  choices_next_cursor: string | null
+  choices: ChargeChoice[]
+}
+export type ChargeChoice = {
+  id: string
+  appointment_id: string
+  patient_id: string
+  contact_revision: number
+  revision: number
+  name: string
+  session: string
+  fee_cents: number | null
 }
 
 export const teamRole = z.enum(['professional', 'secretary', 'manager'], 'Escolha uma função.')
@@ -660,7 +708,7 @@ export type SignupReview = {
   email: string
   name: string
   organization: string
-  verified_at: string
+  verified_at: string | null
   reason: 'identity' | 'invite' | 'registry' | 'document'
 }
 const signupName = name.refine((n) => !n.includes('\0'), 'Informe um nome válido.')
@@ -725,6 +773,7 @@ export type RuntimeHealthReport = {
   observed_at: string
   heartbeat_scope: 'instance'
   queue_scope: 'installation'
+  pool?: {total:number;idle:number;waiting:number}
   workers: RuntimeWorkerReport[]
   queues: RuntimeQueueReport[]
 }

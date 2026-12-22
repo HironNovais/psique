@@ -1,3 +1,4 @@
+import { directoryPage, officeMatch } from './admin-paging.ts'
 import { errorContract } from './error-contract.ts'
 import { RuntimeHealth, runtimeHealthReport } from './runtime-health.ts'
 import { platformPayerTag } from './platform-payer.ts'
@@ -10,6 +11,8 @@ import { careAccess, revalidateMembership } from './care.ts'
 import { type SignupSettings, signupRoutes, signupReviewRoutes } from './signup.ts'
 import { teamRoutes } from './team.ts'
 import { allowed, type Permission, registerPractice, directoryFields } from './organizations.ts'
+import { leadPageInput, reviewPageInput, pageCursor, readCursor, contactMatch } from './paging.ts'
+import type { Contact, LeadReview } from '../contracts.ts'
 import { contactCount, receiveLead, pendingReviews, keepSeparate } from './leads.ts'
 import { assertSchemaReady, withCreationAccess } from './db.ts'
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify'
@@ -120,14 +123,14 @@ export async function createApp(
     const portal = route.startsWith('/api/portal/')
     const cookie = portal ? request.cookies.psique_patient : request.cookies.psique
     const expected = request.headers['x-psique-context']
-    if (cookie && (expected || route === '/api/me' || route === '/api/portal/me')) {
+    if (cookie && (expected || route === '/api/me' || (route === '/api/portal/me' || route === '/api/portal/summary'))) {
       const context = tokenHash((portal ? 'portal:' : 'staff:') + cookie)
       if (expected && expected !== context)
         return reply
           .code(409)
           .header('X-Psique-Refresh', '1')
           .send({ message: 'A sessão mudou em outra aba. Reabra o formulário.',code:'session_changed' })
-      if (route === '/api/me' || route === '/api/portal/me')
+      if (route === '/api/me' || (route === '/api/portal/me' || route === '/api/portal/summary'))
         reply.header('X-Psique-Context', context)
     }
     // O navegador não envia um cabeçalho personalizado entre origens sem preflight. Sem CORS.
@@ -363,8 +366,9 @@ export async function createApp(
     const user = await authorize(req, reply, 'review')
     if (!user) return
     z.strictObject({}).parse(req.query)
-    const { rows } = await db.query(pendingReviews, [user.organization_id])
+    const { rows } = await db.query(pendingReviews+' LIMIT 101', [user.organization_id])
     await revalidateMembership(db, req, user)
+    if(rows.length>100)return reply.code(409).send({message:'Atualize a página para consultar todas as revisões.'})
     return rows
   })
 
@@ -401,13 +405,83 @@ export async function createApp(
              AND p.source_lead_id=l.id AND ($2='owner' OR ($2='professional' AND
                p.professional_id=(SELECT account_id FROM sessions WHERE token_hash=$3)))) AS converted
          FROM leads l WHERE l.psychologist_id=$1 AND l.merged_into IS NULL
-         ORDER BY l.last_contact_at DESC,l.id`,
+         ORDER BY l.last_contact_at DESC,l.id LIMIT 101`,
         [user.organization_id, user.membership_role, tokenHash(req.cookies.psique!)],
     )
     await revalidateMembership(db, req, user)
+    if(rows.length>100)return reply.code(409).send({message:'Atualize a página para usar a lista completa de contatos.'})
     return rows
   })
 
+
+  app.post('/api/leads/page',async(req,reply)=>{
+    const user=await authorize(req,reply,'contacts')
+    if(!user)return
+    z.strictObject({}).parse(req.query)
+    const input=leadPageInput.parse(req.body)
+    if((user.membership_role==='manager'||user.membership_role==='secretary')&&['converted','unconverted'].includes(input.filter))
+      return reply.code(403).send({message:'Acesso restrito.'})
+    const context={purpose:'contacts',org:user.organization_id,role:user.membership_role,search:input.search,filter:input.filter,limit:input.limit}
+    let cursor:ReturnType<typeof readCursor>
+    try{cursor=readCursor(req.cookies.psique!,context,input.cursor)}
+    catch{return reply.code(400).send({message:'Cursor inválido. Atualize a lista.'})}
+    if(cursor&&!z.iso.datetime().safeParse(cursor.order).success)
+      return reply.code(400).send({message:'Cursor inválido.'})
+    const {rows:[result]}=await db.query<{total:number;matching:number;items:Array<Contact&{page_time:string}>}>(
+      `WITH visible AS MATERIALIZED (
+        SELECT l.id,l.name,l.email,l.phone,l.created_at,l.last_contact_at,l.legacy_review,l.revision,
+          EXISTS(SELECT FROM patients p WHERE p.psychologist_id=l.psychologist_id AND p.source_lead_id=l.id AND
+            ($2='owner' OR ($2='professional' AND p.professional_id=(SELECT account_id FROM sessions WHERE token_hash=$3)))) AS converted
+         FROM leads l WHERE l.psychologist_id=$1 AND l.merged_into IS NULL
+      ), matching AS MATERIALIZED (
+        SELECT * FROM visible l WHERE ($4::text='' OR ${contactMatch('l','$4::text')}) AND
+          ($5::text='all' OR ($5='converted' AND converted) OR ($5='unconverted' AND NOT converted) OR ($5='legacy_review' AND legacy_review))
+      ), page AS (
+        SELECT l.*,to_char(l.last_contact_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS page_time,
+          (SELECT e.message FROM lead_events e WHERE e.psychologist_id=$1 AND e.lead_id=l.id AND e.message IS NOT NULL ORDER BY e.sequence DESC LIMIT 1) AS message
+         FROM matching l WHERE ($6::timestamptz IS NULL OR l.last_contact_at<$6 OR (l.last_contact_at=$6 AND l.id>$7::uuid))
+         ORDER BY l.last_contact_at DESC,l.id LIMIT $8
+      )
+      SELECT (SELECT count(*)::int FROM visible) AS total,(SELECT count(*)::int FROM matching) AS matching,
+        coalesce((SELECT json_agg(page ORDER BY page.last_contact_at DESC,page.id) FROM page),'[]'::json) AS items`,
+      [user.organization_id,user.membership_role,tokenHash(req.cookies.psique!),input.search,input.filter,cursor?.order??null,cursor?.id??null,input.limit+1],
+    )
+    await revalidateMembership(db,req,user)
+    const items=result.items.slice(0,input.limit),last=items.at(-1)
+    return {total:result.total,matching:result.matching,items:items.map(({page_time,...item})=>({...item,created_at:new Date(item.created_at).toISOString(),last_contact_at:new Date(item.last_contact_at).toISOString()})),
+      next_cursor:last&&result.items.length>input.limit?pageCursor(req.cookies.psique!,context,{order:last.page_time,id:last.id}):null}
+  })
+  app.post('/api/leads/reviews/page',async(req,reply)=>{
+    const user=await authorize(req,reply,'review')
+    if(!user)return
+    z.strictObject({}).parse(req.query)
+    const input=reviewPageInput.parse(req.body)
+    const context={purpose:'contact-reviews',org:user.organization_id,role:user.membership_role,search:input.search,limit:input.limit}
+    let cursor:ReturnType<typeof readCursor>
+    try{cursor=readCursor(req.cookies.psique!,context,input.cursor)}
+    catch{return reply.code(400).send({message:'Cursor inválido. Atualize as revisões.'})}
+    if(cursor&&!/^\d{1,19}$/.test(cursor.order))return reply.code(400).send({message:'Cursor inválido.'})
+    const {rows:[result]}=await db.query<{total:number;matching:number;items:Array<LeadReview&{page_sequence:string}>}>(
+      `WITH pending AS MATERIALIZED (
+        SELECT DISTINCT ON(email,phone,name,candidates,message) id,name,email,phone,message,received_at,candidates,sequence
+          FROM lead_events WHERE psychologist_id=$1 AND kind='conflict' AND reviewed_at IS NULL
+          ORDER BY email,phone,name,candidates,message,sequence DESC
+      ), matching AS MATERIALIZED (
+        SELECT * FROM pending r WHERE ($2::text='' OR ${contactMatch('r','$2::text')})
+      ), page AS (
+        SELECT id,name,email,phone,message,received_at,candidates,sequence::text AS page_sequence
+          FROM matching WHERE ($3::bigint IS NULL OR sequence<$3 OR (sequence=$3 AND id>$4::uuid))
+          ORDER BY sequence DESC,id LIMIT $5
+      )
+      SELECT (SELECT count(*)::int FROM pending) AS total,(SELECT count(*)::int FROM matching) AS matching,
+        coalesce((SELECT json_agg(page ORDER BY page.page_sequence::bigint DESC,page.id) FROM page),'[]'::json) AS items`,
+      [user.organization_id,input.search,cursor?.order??null,cursor?.id??null,input.limit+1],
+    )
+    await revalidateMembership(db,req,user)
+    const items=result.items.slice(0,input.limit),last=items.at(-1)
+    return {total:result.total,matching:result.matching,items:items.map(({page_sequence,...item})=>({...item,received_at:new Date(item.received_at).toISOString()})),
+      next_cursor:last&&result.items.length>input.limit?pageCursor(req.cookies.psique!,context,{order:last.page_sequence,id:last.id}):null}
+  })
   async function issueActivation(tx: PoolClient, accountId: string) {
     const job = mail.issue()
     const updated = await tx.query(
@@ -445,21 +519,34 @@ export async function createApp(
             billing: platform?.mode ?? null,
             calendar: !!google,
             receiver: receiving?.config.mode ?? null,
+            pool: {total:db.totalCount,idle:db.idleCount,waiting:db.waitingCount},
           })
         })
         return report ?? reply.code(403).send({ message: 'Acesso revogado.' })
       })
       adminVerificationRoutes(admin, db, clock, delivery.key)
-      admin.get(
-        '/psychologists',
-        async () =>
-          (
-            await db.query(`SELECT ${directoryFields} FROM office_directory ORDER BY name, crp`, [
-              today(),
-              clock(),
-            ])
-          ).rows,
-      )
+      admin.get('/psychologists', async (req, reply) => {
+        const input=directoryPage.parse(req.query), session=req.cookies.psique ?? ''
+        const context={area:'admin-directory',search:input.search,filter:input.filter}
+        const cursor=readCursor(session,context,input.cursor)
+        const result=await transaction(db,async tx=>{
+          if(!(await adminSession(tx,req))) return
+          const {rows:[row]}=await tx.query(`WITH directory AS MATERIALIZED (
+            SELECT ${directoryFields} FROM office_directory
+          ), chosen AS (
+            SELECT * FROM directory a WHERE ($3='' OR ${officeMatch('a','$3')})
+            AND ($4='all' OR $4='active' AND a.active OR $4='suspended' AND NOT a.active OR $4='restricted' AND a.billing_blocked)
+            AND ($5::text IS NULL OR (a.name,a.psychologist_id)>($5::text,$6::uuid))
+            ORDER BY name,psychologist_id LIMIT $7
+          )
+          SELECT (SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY name,psychologist_id),'[]') FROM chosen c) AS items,
+            jsonb_build_object('all',count(*),'active',count(*) FILTER(WHERE active),'suspended',count(*) FILTER(WHERE NOT active),'restricted',count(*) FILTER(WHERE billing_blocked)) AS totals
+          FROM directory`,[today(),clock(),input.search,input.filter,cursor?.order??null,cursor?.id??null,input.limit+1])
+          const items=row.items.slice(0,input.limit), last=items.at(-1)
+          return {items,totals:row.totals,next_cursor:row.items.length>input.limit&&last?pageCursor(session,context,{id:last.psychologist_id,order:last.name}):null}
+        })
+        return result??reply.code(403).send({message:'Acesso revogado.'})
+      })
       admin.post('/psychologists', limits(30), async (req, reply) => {
         z.strictObject({}).parse(req.query)
         const data = psychologist.omit({ password: true }).parse(req.body)

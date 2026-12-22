@@ -105,6 +105,7 @@ test("Diagnóstico é exclusivo do Super Admin e agrega filas reais sem expor da
   const report = empty.json<RuntimeHealthReport>();
   assert.equal(report.heartbeat_scope, "instance");
   assert.equal(report.queue_scope, "installation");
+  assert.ok(report.pool && report.pool.total >= 1 && report.pool.idle >= 0 && report.pool.waiting >= 0);
   assert.equal(report.queues.length, 4);
   assert.ok(
     report.queues.every(

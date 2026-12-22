@@ -1,6 +1,7 @@
+import { ListPager } from './list-pager.tsx'
+import type { PatientListFilter } from '../contracts.ts'
 import { frequencyLabels } from '../server/patient-options.ts'
 import { useState } from 'react'
-import { matchesPatient } from './patient-search.tsx'
 import { ExportButton } from './export.tsx'
 import {
   CalendarCheck,
@@ -27,7 +28,7 @@ import {
 
 import { SessionCard, type ScheduleAction } from './agenda.tsx'
 
-import { money, unpaid, total, type ChargeFeed } from './charges.tsx'
+import { money, type ChargeFeed } from './charges.tsx'
 
 export function Overview({
   data,
@@ -40,7 +41,8 @@ export function Overview({
   calendar: CalendarData
   open: (action: ScheduleAction) => void
 }) {
-  const due = charges.data?.items.filter(unpaid)
+  const due = charges.data?.preview
+  const outstanding=charges.data && charges.data.totals.open.count + charges.data.totals.late.count
   const week = calendar.items.filter((item) => item.this_week && item.status !== 'cancelled')
   const today = week.filter((item) => item.date === calendar.today)
   const completed = week.filter((item) => item.status === 'completed').length
@@ -64,9 +66,9 @@ export function Overview({
     {
       title: 'Receita a receber',
       icon: Wallet,
-      value: due && total(due),
-      hint: due
-        ? due.length + (charges.data?.simulation ? ' em aberto · Simulação' : ' em aberto')
+      value: charges.data && money(charges.data.totals.open.cents + charges.data.totals.late.cents),
+      hint: outstanding !== undefined
+        ? outstanding + (charges.data?.simulation ? ' em aberto · Simulação' : ' em aberto')
         : charges.data
           ? 'Indisponível'
           : '—',
@@ -76,10 +78,7 @@ export function Overview({
       title: 'Duração da sessão',
       icon: Clock,
       value: schedule && schedule.duration + ' min',
-      hint:
-        schedule?.fee_cents != null
-          ? 'Valor padrão de ' + money(schedule.fee_cents)
-          : 'Configurar duração',
+      hint: schedule?.fee_cents != null ? 'Valor padrão de ' + money(schedule.fee_cents) : 'Configurar duração',
       path: 'disponibilidade',
     },
   ]
@@ -200,7 +199,15 @@ export function Patients({
   coordinator,
   readOnly,
   items,
-  query,
+  filter,
+  changeFilter,
+  total,
+  matching,
+  more,
+  pending,
+  error,
+  next,
+  refresh,
   create,
   edit,
   remove,
@@ -211,12 +218,19 @@ export function Patients({
   readOnly?: boolean
   invited: (person: Patient) => void
   items: Patient[]
-  query: string
+  filter: PatientListFilter
+  changeFilter: (value:PatientListFilter)=>void
+  total?:number
+  matching?:number
+  more:boolean
+  pending:boolean
+  error:string
+  next:()=>void
+  refresh:()=>void
   create?: () => void
   edit: (person: Patient) => void
   remove: (person: Patient) => void
 }) {
-  const [access, setAccess] = useState('Todos')
   const [deleting, setDeleting] = useState<Patient>()
 
   const [sending, setSending] = useState('')
@@ -261,15 +275,7 @@ export function Patients({
         {label && 'WhatsApp'}
       </a>
     )
-  const matches = matchesPatient(query)
-  const rows = items.filter(
-    (person) =>
-      (access === 'Todos' ||
-        (access === 'Ativo'
-          ? person.access === 'active'
-          : person.access !== 'active' && person.access !== 'inactive')) &&
-      matches(person),
-  )
+  const rows=items
   return (
     <>
       <div className="row patientHeading">
@@ -293,8 +299,8 @@ export function Patients({
             role="group"
             aria-label="Filtrar acesso ao portal"
           >
-            {['Todos', 'Ativo', 'Aguardando ativação'].map((label) => (
-              <button key={label} aria-pressed={label === access} onClick={() => setAccess(label)}>
+            {([['all','Todos'],['active','Ativo'],['pending','Aguardando ativação']] as const).map(([code,label]) => (
+              <button key={code} aria-pressed={code === filter} onClick={() => changeFilter(code)}>
                 {label}
               </button>
             ))}
@@ -318,7 +324,7 @@ export function Patients({
       >
         {!rows.length ? (
           <p className="empty">
-            {items.length ? 'Nenhum paciente encontrado.' : 'Nenhum paciente cadastrado.'}
+            {pending && total===undefined ? 'Buscando pacientes…' : error && total===undefined ? 'Não foi possível carregar os pacientes.' : total ? 'Nenhum paciente encontrado.' : 'Nenhum paciente cadastrado.'}
           </p>
         ) : (
           <table aria-label="Pacientes cadastrados">
@@ -409,6 +415,7 @@ export function Patients({
           </table>
         )}
       </section>
+      <ListPager size={rows.length} total={total} matching={matching} more={more} pending={pending} error={error} next={next} refresh={refresh}/>
       {deleting && (
         <DeletePatient person={deleting} close={() => setDeleting(undefined)} remove={remove} />
       )}

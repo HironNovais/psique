@@ -1,3 +1,4 @@
+import { agendaPageInput, patientPageInput, pageCursor, readCursor, patientMatch } from './paging.ts'
 import { mayAdmit, reviewMessage } from './verification.ts'
 import { lockCare, revalidateCare, type AuthorizeCare, type Scope } from './care.ts'
 import { mayCreate } from './db.ts'
@@ -11,6 +12,8 @@ import {
   transition,
   declineRequest,
   type Appointment,
+  type PatientChoice,
+  type AgendaFilter,
 } from '../contracts.ts'
 
 const params = z.strictObject({ id: z.uuid() })
@@ -224,26 +227,15 @@ export async function appointmentRoutes(
     day: '2-digit',
   })
   const window = callWindow()
-  function list(week: boolean) {
-    return async (req: FastifyRequest, reply: FastifyReply) => {
-      const scope = await authorize(req, reply)
-      if (!scope) return
-      const owner = scope.org
-      const now = clock()
-      const localZone = (
-        await db.query('SELECT coalesce(calendar_zone,$2) AS zone FROM organizations WHERE id=$1', [
-          owner,
-          zone,
-        ])
-      ).rows[0].zone
-      const { rows } = await db.query<Appointment>(
-        `WITH agenda AS (
+
+  function agendaSql(scope: Scope, week: boolean, paged = false, pageWhere = '', pageReview = '', direction = 'ASC') {
+    return `WITH agenda AS (
       SELECT CASE WHEN ap.status='scheduled' AND ap.ends_at>$3 THEN coalesce(
         slot_issue(av,ap.starts_at AT TIME ZONE $2,(extract(epoch FROM ap.ends_at-ap.starts_at)/60)::int,$2),
         CASE WHEN av.gap>0 AND EXISTS(SELECT FROM appointments other WHERE other.psychologist_id=ap.psychologist_id AND other.professional_id=ap.professional_id
           AND other.id<>ap.id AND other.status<>'cancelled' AND other.starts_at<ap.ends_at+make_interval(mins=>av.gap)
           AND other.ends_at>ap.starts_at-make_interval(mins=>av.gap)) THEN 'Intervalo insuficiente entre consultas.' END) END AS review,
-       ap.id,ap.patient_id,p.name AS patient,ap.mode,ap.status,ap.revision,ap.request_status,${scope.coordinator ? '' : 'ap.request_note,'}
+       ${paged ? "ap.starts_at AS page_instant,to_char(ap.starts_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS page_time," : ''}ap.id,ap.patient_id,p.name AS patient,ap.mode,ap.status,ap.revision,ap.request_status,${scope.coordinator ? '' : 'ap.request_note,'}
        CASE WHEN $8::boolean THEN ${callAccess} ELSE 'unavailable' END AS call_access,
        CASE WHEN NOT $8::boolean THEN 'none' WHEN ap.manual_meet_url IS NOT NULL THEN 'manual'
         WHEN e.state='ready' THEN 'ready'
@@ -268,11 +260,29 @@ export async function appointmentRoutes(
         AND ap.starts_at < ((date_trunc('week',$3::timestamptz AT TIME ZONE $2)+interval '7 days') AT TIME ZONE $2)
           + CASE WHEN unique_local(date_trunc('week',$3::timestamptz AT TIME ZONE $2)+interval '7 days',$2)
             THEN interval '0' ELSE interval '36 hours' END
-      )))
-     SELECT * FROM agenda WHERE NOT $6::boolean OR this_week ORDER BY date,time,id`,
+      )) ${pageWhere})
+     SELECT * FROM agenda WHERE (NOT $6::boolean OR this_week) ${pageReview}
+     ${paged ? 'ORDER BY page_instant ' + direction + ',id ' + direction + ' LIMIT $14' : 'ORDER BY date,time,id' + (week ? '' : ' LIMIT 101')}`
+  }
+  function list(week: boolean) {
+    return async (req: FastifyRequest, reply: FastifyReply) => {
+      const scope = await authorize(req, reply)
+      if (!scope) return
+      const owner = scope.org
+      const now = clock()
+      const localZone = (
+        await db.query('SELECT coalesce(calendar_zone,$2) AS zone FROM organizations WHERE id=$1', [
+          owner,
+          zone,
+        ])
+      ).rows[0].zone
+      const { rows } = await db.query<Appointment>(
+        agendaSql(scope, week),
         [owner, localZone, now, ...window, week, scope.professional, scope.self, scope.coordinator],
       )
       await revalidateCare(db, scope, req)
+      if (!week && rows.length > 100)
+        return reply.code(409).send({ message: 'A agenda possui mais de 100 consultas. Atualize a página para usar a lista paginada completa.' })
       return {
         today: new Intl.DateTimeFormat('sv-SE', { timeZone: localZone }).format(now),
         zone: localZone,
@@ -282,15 +292,86 @@ export async function appointmentRoutes(
   }
   app.get(path, list(false))
   app.get(path + '/week', list(true))
+
+  app.post(path + '/page', async (req, reply) => {
+    const scope = await authorize(req, reply, true)
+    if (!scope) return
+    const input = agendaPageInput.parse(req.body)
+    if (scope.coordinator && (input.filter === 'completed' || input.filter === 'cancelled'))
+      return reply.code(403).send({ message: 'Acesso restrito.' })
+    const now = clock()
+    const localZone = (await db.query('SELECT coalesce(calendar_zone,$2) AS zone FROM organizations WHERE id=$1', [scope.org, zone])).rows[0].zone as string
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: localZone }).format(now)
+    const direction = ['today','upcoming'].includes(input.filter) ? 'ASC' : 'DESC'
+    const compare = direction === 'ASC' ? '>' : '<'
+    const dayStart = "date_trunc('day',$3::timestamptz AT TIME ZONE $2)"
+    const nextDay = "(" + dayStart + " + interval '1 day')"
+    // A faixa indexável conserva o predicado civil exato; em uma fronteira
+    // ambígua ou inexistente ampliar somente essa borda e deixar o filtro civil decidir.
+    const low = `(${dayStart} AT TIME ZONE $2) - CASE WHEN unique_local(${dayStart},$2) THEN interval '0' ELSE interval '36 hours' END`
+    const high = `(${nextDay} AT TIME ZONE $2) + CASE WHEN unique_local(${nextDay},$2) THEN interval '0' ELSE interval '36 hours' END`
+    const day = "(ap.starts_at AT TIME ZONE $2)::date"
+    const local = "($3::timestamptz AT TIME ZONE $2)::date"
+    const predicates: Record<AgendaFilter,string> = {
+      today: `ap.status='scheduled' AND ap.starts_at >= ${low} AND ap.starts_at < ${high} AND ${day}=${local}`,
+      upcoming: `ap.status='scheduled' AND ap.starts_at >= ((${nextDay}) AT TIME ZONE $2) - CASE WHEN unique_local(${nextDay},$2) THEN interval '0' ELSE interval '36 hours' END AND ${day}>${local}`,
+      past: `ap.status='scheduled' AND ap.starts_at < ((${dayStart}) AT TIME ZONE $2) + CASE WHEN unique_local(${dayStart},$2) THEN interval '0' ELSE interval '36 hours' END AND ${day}<${local}`,
+      completed: "ap.status='completed'",
+      cancelled: "ap.status='cancelled'",
+      requests: "ap.request_status='pending'",
+      review: "ap.status='scheduled' AND ap.ends_at>$3",
+    }
+    const context = { purpose: 'agenda', org: scope.org, professional: scope.professional, role: scope.role, filter: input.filter, search: input.search, patient: input.patient_id ?? null, zone: localZone, day: today, limit: input.limit }
+    let cursor: ReturnType<typeof readCursor>
+    try { cursor = readCursor(req.cookies.psique!, context, input.cursor) }
+    catch { return reply.code(400).send({ message: 'Cursor inválido ou desatualizado. Atualize a lista.' }) }
+    if (cursor && !z.iso.datetime().safeParse(cursor.order).success)
+      return reply.code(400).send({ message: 'Cursor inválido. Atualize a lista.' })
+    const conditions = `AND ${predicates[input.filter]}
+      AND ($10::uuid IS NULL OR ap.patient_id=$10)
+      AND ($10::uuid IS NOT NULL OR $11::text='' OR ${patientMatch('$11::text')})
+      AND ($12::timestamptz IS NULL OR (ap.starts_at,ap.id) ${compare} ($12::timestamptz,$13::uuid))`
+    const { rows } = await db.query<Appointment & { page_time: string; page_instant: Date }>(
+      agendaSql(scope,false,true,conditions,input.filter === 'review' ? 'AND review IS NOT NULL' : '',direction),
+      [scope.org,localZone,now,...window,false,scope.professional,scope.self,scope.coordinator,input.patient_id ?? null,input.search,cursor?.order ?? null,cursor?.id ?? null,input.limit+1],
+    )
+    await revalidateCare(db,scope,req)
+    const items=rows.slice(0,input.limit)
+    const last=items.at(-1)
+    return { today, zone: localZone, items: items.map(({page_time,page_instant,...item})=>item),
+      next_cursor: last && rows.length>input.limit ? pageCursor(req.cookies.psique!,context,{order:last.page_time,id:last.id}) : null }
+  })
+  app.post(path + '/patients/page', async (req, reply) => {
+    const scope = await authorize(req,reply,true)
+    if(!scope) return
+    const input=patientPageInput.parse(req.body)
+    const context={purpose:'patients',org:scope.org,professional:scope.professional,role:scope.role,search:input.search,active:input.active_only,limit:input.limit}
+    let cursor: ReturnType<typeof readCursor>
+    try { cursor=readCursor(req.cookies.psique!,context,input.cursor) }
+    catch { return reply.code(400).send({message:'Cursor inválido. Atualize a busca.'}) }
+    const {rows}=await db.query<PatientChoice>(
+      `SELECT p.id,p.name,p.email FROM patients p WHERE p.psychologist_id=$1 AND p.professional_id=$2
+       AND (NOT $3::boolean OR p.portal_password IS NOT NULL)
+       AND ($4::text='' OR ${patientMatch('$4::text')})
+       AND ($5::text IS NULL OR (p.name COLLATE "C",p.id)>($5::text COLLATE "C",$6::uuid))
+       ORDER BY p.name COLLATE "C",p.id LIMIT $7`,
+       [scope.org,scope.professional,input.active_only,input.search,cursor?.order ?? null,cursor?.id ?? null,input.limit+1],
+    )
+    await revalidateCare(db,scope,req)
+    const items=rows.slice(0,input.limit)
+    const last=items.at(-1)
+    return {items,next_cursor:last&&rows.length>input.limit ? pageCursor(req.cookies.psique!,context,{order:last.name,id:last.id}) : null}
+  })
   app.get(path + '/patients', async (req, reply) => {
     const scope = await authorize(req, reply)
     if (!scope) return
     const { rows } = await db.query(
       `SELECT id, name, email FROM patients WHERE psychologist_id=$1 AND professional_id=$2
-       AND portal_password IS NOT NULL ORDER BY name,id`,
+       AND portal_password IS NOT NULL ORDER BY name,id LIMIT 101`,
       [scope.org, scope.professional],
     )
     await revalidateCare(db, scope, req)
+    if(rows.length>100)return reply.code(409).send({message:'Atualize a página para buscar na lista completa de pacientes.'})
     return rows
   })
   app.post(path + '/slots', async (req, reply) => {

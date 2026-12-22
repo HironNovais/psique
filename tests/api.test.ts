@@ -802,7 +802,7 @@ test('Primeiro acesso administrativo sem senha do operador, ativação e suspens
   const first = await adminActivationLetter(db, outbox, data.email),
     token = first.path.split('#')[1]
   assert.equal((await send('professionals')).json().length, 0)
-  assert.ok((await send('admin/psychologists', undefined, root)).json()[0].activation_pending)
+  assert.ok((await send('admin/psychologists', undefined, root)).json().items[0].activation_pending)
   const pair = await Promise.all([
     send('password/reset', { token, password }),
     send('password/reset', { token, password }),

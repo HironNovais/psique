@@ -90,6 +90,7 @@ export function RuntimeHealthPanel() {
                   registros que aguardam configuração ou conexão. Os totais de
                   revisão, falha e indisponibilidade podem se sobrepor.
                 </p>
+                {data.pool && <p className="runtimeHealthNote">Conexões PostgreSQL deste processo: {data.pool.total} totais · {data.pool.idle} livres · {data.pool.waiting} aguardando.</p>}
                 <div className="runtimeHealthGrid">
                   {data.workers.map((worker) => {
                     const queue = data.queues.find(

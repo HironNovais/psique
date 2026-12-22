@@ -121,15 +121,16 @@ function validSchema(schema: string | null | undefined): schema is string {
 }
 async function state(tx: PoolClient, plan: Migration[]): Promise<State> {
   const scopeProbe = {
-    text: "SELECT current_schema() AS schema, (SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname=$1) AS kind",
+    text: "SELECT current_schema() AS schema, current_setting('server_encoding') AS encoding, (SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname=$1) AS kind",
     values: [relation],
     query_timeout: 2000,
   };
   const {
     rows: [scope],
-  } = await tx.query<{ schema: string | null; kind: string | null }>(
+  } = await tx.query<{ schema: string | null; kind: string | null; encoding:string }>(
     scopeProbe,
   );
+  if (scope?.encoding !== "UTF8") throw new Error("O Psique exige PostgreSQL com codificação UTF8. Preserve o backup e confira a instalação.");
   if (!validSchema(scope?.schema)) throw error();
   if (!scope.kind) return { schema: scope.schema, installed: null };
   if (scope.kind !== "r") throw error();

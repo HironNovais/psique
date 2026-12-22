@@ -18,7 +18,7 @@ export type Scope = {
   coordinator: boolean
   owner: boolean
 }
-export type AuthorizeCare = (req: FastifyRequest, reply: FastifyReply) => Promise<Scope | undefined>
+export type AuthorizeCare = (req: FastifyRequest, reply: FastifyReply, readOnly?: boolean) => Promise<Scope | undefined>
 const denied = () => Object.assign(new Error('Escopo clínico indisponível'), { statusCode: 403 })
 const directory = `SELECT p.account_id AS id,p.display_name AS name,
  (m.active AND a.active AND m.role IN ('owner','professional')) AS active,
@@ -66,7 +66,7 @@ export function careAccess(
       zone: office.calendar_zone ?? zone,
     }
   })
-  return async (req, reply) => {
+  return async (req, reply, readOnly = false) => {
     const actor = await profile(req, reply)
     if (!actor) return
     const role = actor.membership_role,
@@ -83,7 +83,7 @@ export function careAccess(
       role,
       target === 'self' ? null : target,
     ])
-    if (!row || (!row.active && (role !== 'owner' || req.method !== 'GET'))) throw denied()
+    if (!row || (!row.active && (role !== 'owner' || (req.method !== 'GET' && !readOnly)))) throw denied()
     return {
       org,
       professional: row.id,

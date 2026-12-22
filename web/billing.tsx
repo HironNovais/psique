@@ -1,7 +1,8 @@
+import { useListPage, ListControls, ListNavigation } from './admin-list-page.tsx'
 import { useToast } from './toast.tsx'
 import { useEffect, useState } from 'react'
 import { CreditCard, ExternalLink, RefreshCw } from 'lucide-react'
-import type { BillingPolicy, Membership, Bill, Finance } from '../contracts.ts'
+import type { BillingPolicy, Membership, Bill, Finance, BillingInvoicePage } from '../contracts.ts'
 import { api, Feedback, Load, message, Modal, useData, useForm } from './common.tsx'
 import { validTaxId } from '../server/tax-id.ts'
 import { formatCnpj, formatCpf, maskDocument } from './document-mask.ts'
@@ -842,7 +843,7 @@ function OrderStatus({
 }) {
   const expired = ['EXPIRED', 'CANCELED'].includes(a.checkout_state ?? '')
   const current = a.invoices.filter((i) => !i.previous)
-  const pending = current.find((i) => i.initial && canPay(i))
+  const pending = a.initial_invoice && canPay(a.initial_invoice) ? a.initial_invoice : current.find((i) => i.initial && canPay(i))
   return (
     <div className="offerInfo">
       {a.method && <p>Forma de pagamento · {methods[a.method]}</p>}
@@ -878,7 +879,7 @@ function OrderStatus({
         <a className="button primary" href={invoicePath(pending)}>
           Pagar no Asaas <ExternalLink />
         </a>
-      ) : current.some((i) => i.state === 'other') ? (
+      ) : (a.current_has_other ?? current.some((i) => i.state === 'other')) ? (
         <p>
           Pagamento sem confirmação vigente. Confira o histórico e solicite revisão antes de
           prosseguir.
@@ -959,14 +960,12 @@ function SummaryCard({ title, value, tone = '' }: { title: string; value: string
     </div>
   )
 }
-function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean }) {
-  const [filter, choose] = useState<'all' | Bill['state']>('all')
-  const bills = accounts
-    .flatMap((a) => a.invoices.map((i) => ({ ...i, person: a.name, crp: a.crp })))
-    .sort((a, b) => b.due.localeCompare(a.due))
-  const shown = bills.filter((i) => filter === 'all' || filter === i.state)
-  const sum = (state: Bill['state']) =>
-    money(bills.reduce((total, i) => total + (i.state === state ? i.cents : 0), 0))
+function Invoices({ admin, revision }: { admin:boolean; revision:number }) {
+  const list=useListPage<'all'|Bill['state']>('all')
+  const [search,searchFor]=useState('')
+  const {data,error}=useData<BillingInvoicePage>('subscription/history?'+list.query,revision,true)
+  const shown=data?.items??[]
+  const sum=(state:Bill['state'])=>money(data?.totals[state]??0)
   return (
     <>
       <div className="row billHead">
@@ -975,13 +974,16 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
           <p>Histórico de mensalidades do Psique.</p>
         </div>
         <div className="agendaTabs" role="group" aria-label="Filtrar faturas">
-          {(['all', 'paid', 'open', 'late'] as const).map((key, index) => (
-            <button key={key} aria-pressed={filter === key} onClick={() => choose(key)}>
-              {['Todas', 'Recebidas', 'Pendentes', 'Vencidas'][index]}
-            </button>
-          ))}
+          {([['all','Todas'],['paid','Recebidas'],['open','Pendentes'],['late','Vencidas'],['review','Em revisão'],['removed','Canceladas'],['other','Outras']] as const).map(([key,text])=>(
+          <button key={key} aria-pressed={list.filter===key} onClick={()=>list.apply(list.search,key)}>{text}</button>))}
         </div>
       </div>
+      {admin&&<form className="adminListControls" onSubmit={e=>{e.preventDefault();list.apply(search,list.filter)}}>
+        <label className="field">Buscar consultório nas faturas<input type="search" value={search} maxLength={254} onChange={e=>searchFor(e.target.value)} placeholder="Nome, e-mail ou CRP"/></label>
+        <button className="secondary">Buscar faturas</button>
+      </form>}
+      {!data ? <Load error={error}/> : <>
+      <p>Totais de todo o histórico, independentemente do filtro e da página. Recebidas: {data.counts.paid} · Pendentes: {data.counts.open} · Vencidas: {data.counts.late} · Em revisão: {data.counts.review} · Canceladas: {data.counts.removed} · Outras: {data.counts.other}.</p>
       <div className="indicators billTotals">
         <SummaryCard title="Recebido" value={sum('paid')} tone="paid" />
         <SummaryCard title="Pendente" value={sum('open')} tone="pending" />
@@ -990,7 +992,7 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
       <section className="card billTable">
         {!shown.length ? (
           <p className="empty">
-            Nenhuma fatura {filter === 'all' ? 'até o momento' : 'neste filtro'}.
+            Nenhuma fatura {list.filter === 'all' ? 'até o momento' : 'neste filtro'}.
           </p>
         ) : (
           <table aria-label="Faturas da plataforma">
@@ -1068,6 +1070,7 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
           </table>
         )}
       </section>
+      <ListNavigation page={list.page} cursor={data.next_cursor} next={list.next} previous={list.previous}/></>}
     </>
   )
 }
@@ -1082,7 +1085,8 @@ export function Billing({
   onAccount?: (a: Membership) => void
 }) {
   const [version, reload] = useState(0)
-  const { data, setData, error } = useData<Finance>('subscription', version, true)
+  const list=useListPage<'all'|'active'|'inactive'|'restricted'>('all')
+  const { data, setData, error } = useData<Finance>(admin?'subscription?'+list.query:'subscription', version, true)
   useEffect(() => {
     if (data?.accounts[0] && !admin) {
       onAccount?.(data.accounts[0])
@@ -1108,7 +1112,7 @@ export function Billing({
       setPayment(undefined)
       return
     }
-    const first = account.invoices.find((i) => i.initial && !i.previous)
+    const first = account.initial_invoice ?? account.invoices.find((i) => i.initial && !i.previous)
     if (first && (canPay(first) || first.state !== 'open')) {
       setPayment(undefined)
       if (canPay(first)) window.location.assign(invoicePath(first))
@@ -1213,18 +1217,11 @@ export function Billing({
             <SummaryCard title="MRR" value={money(data.mrr ?? 0)} />
             <SummaryCard
               title="Assinaturas ativas"
-              value={String(
-                data.accounts.filter(
-                  (a) =>
-                    a.status === 'ACTIVE' &&
-                    a.stop_kind !== 'subscription' &&
-                    (!a.method || a.converted),
-                ).length,
-              )}
+              value={String(data.totals?.active??0)}
             />
             <SummaryCard
               title="Com restrições"
-              value={String(data.accounts.filter((a) => a.billing_blocked).length)}
+              value={String(data.totals?.restricted??0)}
             />
           </div>
           <PlanEditor
@@ -1279,6 +1276,7 @@ export function Billing({
                 primeira mensalidade confirmada.
               </p>
             </div>
+            <ListControls list={list} label="consultório na assinatura" filters={ [['all','Todas'],['active','Ativas'],['inactive','Sem assinatura ativa'],['restricted','Com restrições']] }/>
             {data.accounts.length === 0 ? (
               <p className="empty">As assinaturas dos consultórios aparecerão aqui.</p>
             ) : (
@@ -1358,6 +1356,7 @@ export function Billing({
                 </tbody>
               </table>
             )}
+            <ListNavigation page={list.page} cursor={data.accounts_cursor} next={list.next} previous={list.previous}/>
           </section>
         </>
       ) : (
@@ -1449,7 +1448,7 @@ export function Billing({
           </>
         )
       )}
-      <Invoices accounts={data.accounts} admin={admin} />
+      <Invoices admin={admin} revision={version} />
     </>
   )
 }

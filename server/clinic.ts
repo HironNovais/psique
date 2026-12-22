@@ -1,3 +1,5 @@
+import { patientListInput, pageCursor, readCursor, patientMatch } from './paging.ts'
+import type { Patient } from '../contracts.ts'
 import { mayCreate } from './db.ts'
 import {mayAdmit,reviewMessage} from './verification.ts'
 import { contactCount } from './leads.ts'
@@ -25,12 +27,12 @@ function validZone(zone: string) {
     return false
   }
 }
-function fields(scope: Scope) {
+function fields(scope: Scope, table = 'patients') {
   if (scope.coordinator) return 'id,name,email'
   const basic = "id,name,email,frequency,registration ? 'mobile' AS has_mobile"
   if (!scope.owner) return basic
   return `${basic}, fee_cents, CASE WHEN portal_password IS NOT NULL THEN 'active' WHEN link_hash IS NULL THEN 'inactive'
- WHEN link_clinic_version IS DISTINCT FROM (SELECT a.portal_version FROM clinics a WHERE a.psychologist_id=patients.psychologist_id) THEN 'revoked'
+ WHEN link_clinic_version IS DISTINCT FROM (SELECT a.portal_version FROM clinics a WHERE a.psychologist_id=${table}.psychologist_id) THEN 'revoked'
  WHEN link_expires_at<=clock_timestamp() THEN 'expired' ELSE 'invited' END AS access`
 }
 const schedule = (scope: Scope) =>
@@ -62,7 +64,11 @@ export async function clinicRoutes(
                WHERE (c.source=$3 OR ($3='manual' AND c.source='asaas' AND EXISTS(
  SELECT FROM receiver_orders o JOIN receiver_accounts r USING(organization_id,environment,wallet)
  WHERE o.organization_id=c.psychologist_id AND o.charge_id=c.id AND o.environment=$4 AND r.state='connected'))) AND c.psychologist_id=$1 AND c.state IN ('open','late') AND ap.status<>'cancelled') AS outstanding,
-             (${contactCount}) AS contacts,`
+             (${contactCount}) AS contacts,
+             (SELECT count(*)::int FROM patients p JOIN clinics a ON a.psychologist_id=p.psychologist_id
+              WHERE p.psychologist_id=$1 AND p.professional_id=$2 AND p.portal_password IS NULL
+                AND p.link_hash IS NOT NULL AND p.link_expires_at>clock_timestamp()
+                AND p.link_clinic_version=a.portal_version) AS pending_invites,`
       : ''
     const summary = (
       await db.query(
@@ -164,11 +170,42 @@ export async function clinicRoutes(
     const scope = await authorize(req, reply)
     if (!scope) return
     const { rows } = await db.query(
-        `SELECT ${fields(scope)} FROM patients WHERE psychologist_id=$1 AND professional_id=$2 ORDER BY name,id`,
+        `SELECT ${fields(scope)} FROM patients WHERE psychologist_id=$1 AND professional_id=$2 ORDER BY name,id LIMIT 101`,
         [scope.org, scope.professional],
       )
     await revalidateCare(db, scope, req)
+    if(rows.length>100)return reply.code(409).send({message:'Atualize a página para usar a lista paginada completa de pacientes.'})
     return rows
+  })
+
+  app.post('/api/patients/page',async(req,reply)=>{
+    const scope=await authorize(req,reply,true)
+    if(!scope)return
+    const input=patientListInput.parse(req.body)
+    // A situação de acesso ao portal pertence ao titular.
+    if(!scope.owner && input.filter!=='all')return denied(reply)
+    const context={purpose:'patient-list',org:scope.org,professional:scope.professional,role:scope.role,search:input.search,filter:input.filter,limit:input.limit}
+    let cursor: ReturnType<typeof readCursor>
+    try{cursor=readCursor(req.cookies.psique!,context,input.cursor)}
+    catch{return reply.code(400).send({message:'Cursor inválido. Atualize a lista.'})}
+    const matching=`($3::text='' OR ${patientMatch('$3::text')}) AND
+     ($4::text='all' OR ($4='active' AND p.portal_password IS NOT NULL)
+      OR ($4='pending' AND p.portal_password IS NULL AND p.link_hash IS NOT NULL))`
+    const {rows:[result]}=await db.query<{total:number;matching:number;items:Patient[]}>(
+      `WITH counts AS (
+        SELECT count(*)::int AS total,count(*) FILTER(WHERE ${matching})::int AS matching FROM patients p WHERE p.psychologist_id=$1 AND p.professional_id=$2
+      ), page AS (
+        SELECT ${fields(scope,'p')} FROM patients p WHERE p.psychologist_id=$1 AND p.professional_id=$2 AND ${matching}
+         AND ($5::text IS NULL OR (p.name COLLATE "C",p.id)>($5::text COLLATE "C",$6::uuid))
+         ORDER BY p.name COLLATE "C",p.id LIMIT $7
+      )
+      SELECT counts.*,coalesce((SELECT json_agg(page ORDER BY page.name COLLATE "C",page.id) FROM page),'[]'::json) AS items FROM counts`,
+      [scope.org,scope.professional,input.search,input.filter,cursor?.order??null,cursor?.id??null,input.limit+1],
+    )
+    await revalidateCare(db,scope,req)
+    const items=result.items.slice(0,input.limit),last=items.at(-1)
+    return {total:result.total,matching:result.matching,items,
+      next_cursor:last&&result.items.length>input.limit?pageCursor(req.cookies.psique!,context,{order:last.name,id:last.id}):null}
   })
   const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
   app.post('/api/patients', recordOptions, async (req, reply) => {

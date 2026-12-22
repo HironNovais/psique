@@ -416,7 +416,7 @@ test('Equipe com escopo mínimo, duas organizações, tentativas de troca de con
   assert.equal((await status(true)).statusCode, 200)
   assert.equal((await call('me', renewed)).statusCode, 401)
   assert.equal((await call('me', await login(manager))).json().organization_id, org)
-  assert.equal((await call('admin/psychologists', root)).json().length, 2)
+  assert.equal((await call('admin/psychologists', root)).json().items.length, 2)
 })
 
 test('Revogação confirmada enquanto a revisão espera o vínculo impede o arquivamento', async (t) => {

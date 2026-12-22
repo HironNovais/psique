@@ -228,6 +228,8 @@ test('Cobranças ficam fechadas por padrão e com Asaas de produção', async (t
       items: [],
       choices: [],
       today: '2032-03-02',
+      next_cursor:null,choices_next_cursor:null,
+      totals:{paid:{count:0,cents:0},open:{count:0,cents:0},late:{count:0,cents:0}},
     })
     assert.equal((await get('summary')).json().outstanding, 0)
     for (const path of [

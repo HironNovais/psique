@@ -1,3 +1,5 @@
+import { usePages } from './paging.ts'
+import type { Page } from '../contracts.ts'
 import { useToast } from './toast.tsx'
 import { useEffect, useState } from 'react'
 import { ShieldCheck, ArrowRight, MailCheck } from 'lucide-react'
@@ -244,8 +246,8 @@ const reasons = {
   document: 'Avaliação anterior do responsável',
 }
 export function SignupReviews() {
-  const [revision, refresh] = useState(0)
-  const { data, error } = useData<SignupReview[]>('admin/signup-reviews', revision, true)
+  const queue = usePages<SignupReview,Page<SignupReview>>('admin/signup-reviews/page',{limit:50},0,true)
+  const data = queue.data?.items ?? []
   const [selection, choose] = useState<{
     item: SignupReview
     decision: 'closed' | 'without_trial'
@@ -254,21 +256,22 @@ export function SignupReviews() {
   const form = useForm(
     'admin/signup-reviews/' + selection?.item.id,
     () => {
+      if(selection)queue.mutate(previous=>({...previous,items:previous.items.filter(item=>item.id!==selection.item.id)}))
       choose(undefined)
       notify('Decisão registrada. Nenhum acesso foi criado.')
-      refresh((n) => n + 1)
     },
     'POST',
     { decision: selection?.decision },
   )
-  if (error) return <Feedback error={error} />
   return (
     <>
-      {!!data?.length && (
+      {(data.length > 0 || queue.data?.next_cursor || queue.error) && (
         <section className="card">
           <div className="sectionTitle">
             <h2>Cadastros em revisão</h2>
             <p>Verifique a identidade antes de decidir. Nenhum cadastro será mesclado.</p>
+            <button className="secondary" type="button" disabled={queue.pending || !!selection} onClick={queue.refresh}>Atualizar análises</button>
+            <Feedback error={queue.error} />
           </div>
           {data.map((item) => (
             <div className="reviewCase" key={item.id}>
@@ -278,16 +281,16 @@ export function SignupReviews() {
                 </strong>
                 <small>{item.email}</small>
                 <small>
-                  {reasons[item.reason]} · {new Date(item.verified_at).toLocaleDateString('pt-BR')}
+                  {reasons[item.reason]} · {item.verified_at ? new Date(item.verified_at).toLocaleDateString('pt-BR') : 'Data não registrada'}
                 </small>
               </div>
               <div className="actions">
-                <button onClick={() => choose({ item, decision: 'closed' })}>
+                <button disabled={queue.pending || !!selection} onClick={() => choose({ item, decision: 'closed' })}>
                   Encerrar análise
                 </button>
                 {item.reason === 'document' && (
                   <button
-                    className="secondary"
+                    className="secondary" disabled={queue.pending || !!selection}
                     onClick={() => choose({ item, decision: 'without_trial' })}
                   >
                     Autorizar sem avaliação
@@ -296,6 +299,8 @@ export function SignupReviews() {
               </div>
             </div>
           ))}
+          {!data.length && queue.data?.next_cursor && <p className="empty">Nenhuma análise carregada. Consulte os próximos cadastros.</p>}
+          {queue.data?.next_cursor && <button type="button" className="secondary" disabled={queue.pending || !!selection} onClick={queue.next}>{queue.pending ? 'Carregando…' : 'Mais cadastros'}</button>}
         </section>
       )}
       {selection && (

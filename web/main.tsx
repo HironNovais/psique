@@ -1,5 +1,5 @@
 import { ReportProfile } from './verification.tsx'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ToastProvider, useToast } from './toast.tsx'
 import {
@@ -22,10 +22,8 @@ import type { Appearance, Professional, SignupInfo } from '../contracts.ts'
 import { Brand, Feedback, Load, useData, useForm, localMail } from './common.tsx'
 import { PortalLogin, PortalLink } from './portal-access.tsx'
 import { GoogleReturn } from './google.tsx'
-import { Portal } from './portal.tsx'
 import { AcceptTeam } from './team.tsx'
 import { ConfirmEmail } from './profile.tsx'
-import { Panel } from './panel.tsx'
 import '@fontsource/plus-jakarta-sans/latin-400.css'
 import '@fontsource/plus-jakarta-sans/latin-500.css'
 import '@fontsource/plus-jakarta-sans/latin-600.css'
@@ -424,6 +422,9 @@ function Recovery({ reset = false }: { reset?: boolean }) {
   )
 }
 
+// Carregar somente o painel da jornada solicitada; nenhum módulo depende de CDN.
+const Panel = lazy(() => import('./panel.tsx').then(m=>({default:m.Panel})))
+const Portal = lazy(() => import('./portal.tsx').then(m=>({default:m.Portal})))
 const pages: Record<string, React.ReactNode> = {
   '/': <Landing />,
   '/cadastro': <Signup />,
@@ -456,5 +457,5 @@ const pages: Record<string, React.ReactNode> = {
   '/painel/disponibilidade': <Panel />,
 }
 createRoot(document.getElementById('root')!).render(
-  <ToastProvider>{pages[location.pathname]}</ToastProvider>,
+  <ToastProvider><Suspense fallback={<main className="public" role="status"><p>Carregando…</p></main>}>{pages[location.pathname]}</Suspense></ToastProvider>,
 )

@@ -12,7 +12,7 @@ import {
   Users,
 } from 'lucide-react'
 import { educationLabels, maritalLabels } from '../server/patient-options.ts'
-import type { Contact, Patient, PatientRecord, PortalData } from '../contracts.ts'
+import type { Contact, Patient, PatientRecord, PortalSummary } from '../contracts.ts'
 import { Feedback, Load, Modal, useData, useForm } from './common.tsx'
 import { useToast } from './toast.tsx'
 import { formatCpf, maskDocument } from './document-mask.ts'
@@ -27,7 +27,7 @@ type DialogProps = {
   close: () => void
 }
 type PortalProps = {
-  data: PortalData
+  data: PortalSummary
   update: (name: string) => void
 }
 const sections = [
@@ -108,7 +108,7 @@ type EditorProps = {
     close: () => void
     saved: () => void
   }
-  portal?: PortalData
+  portal?: PortalSummary
   updated?: (record: PatientRecord) => void
   wait?: (busy: boolean) => void
 }
