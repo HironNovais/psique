@@ -1822,3 +1822,61 @@ END $$;
 -- Instrumentos recusados ou em revisão não são tratados como novas dívidas.
 CREATE UNIQUE INDEX IF NOT EXISTS platform_verified_competence
  ON platform_invoices(subscription_id,due) WHERE financial_verified AND status NOT IN ('REFUNDED','DELETED');
+
+-- B: uma negativa de validação com referência comprovadamente inexistente
+-- encerra a autorização antiga, não altera a referência nem autoriza novo POST.
+ALTER TABLE receiver_customers ADD COLUMN IF NOT EXISTS refused_at timestamptz;
+ALTER TABLE receiver_orders ADD COLUMN IF NOT EXISTS payment_refused_at timestamptz;
+-- Valor devolvido comprovado é separado do preço bruto da consulta. A
+-- observação anterior não é apagada por uma resposta incompleta posterior.
+ALTER TABLE receiver_orders ADD COLUMN IF NOT EXISTS refunded_cents integer NOT NULL DEFAULT 0 CHECK(refunded_cents>=0);
+ALTER TABLE receiver_history ADD COLUMN IF NOT EXISTS refunded_cents integer CHECK(refunded_cents>=0);
+ALTER TABLE receiver_orders ADD COLUMN IF NOT EXISTS refund_pending boolean NOT NULL DEFAULT false;
+ALTER TABLE receiver_history ADD COLUMN IF NOT EXISTS refund_pending boolean;
+DO $$ DECLARE rule record; BEGIN
+ FOR rule IN SELECT conname FROM pg_constraint WHERE conrelid='receiver_customers'::regclass AND contype='u'
+  AND pg_get_constraintdef(oid)='UNIQUE (organization_id, environment, wallet, identity_tag)'
+ LOOP EXECUTE format('ALTER TABLE receiver_customers DROP CONSTRAINT %I',rule.conname); END LOOP;
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='receiver_customers'::regclass AND conname='receiver_customer_refusal_proof') THEN
+  ALTER TABLE receiver_customers ADD CONSTRAINT receiver_customer_refusal_proof
+   CHECK(refused_at IS NULL OR (post_reserved_at IS NOT NULL AND customer_id IS NULL));
+ END IF;
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='receiver_orders'::regclass AND conname='receiver_payment_refusal_proof') THEN
+  ALTER TABLE receiver_orders ADD CONSTRAINT receiver_payment_refusal_proof
+   CHECK(payment_refused_at IS NULL OR (issuing_at IS NOT NULL AND stop_at IS NOT NULL));
+ END IF;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS receiver_live_customer_identity
+ ON receiver_customers(organization_id,environment,wallet,identity_tag) WHERE refused_at IS NULL;
+CREATE OR REPLACE FUNCTION protect_customer_binding() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF (to_jsonb(OLD)-'customer_id'-'post_reserved_at'-'poster_charge_id'-'refused_at') IS DISTINCT FROM (to_jsonb(NEW)-'customer_id'-'post_reserved_at'-'poster_charge_id'-'refused_at')
+ OR (OLD.customer_id IS NOT NULL AND OLD.customer_id IS DISTINCT FROM NEW.customer_id)
+ OR (OLD.post_reserved_at IS NOT NULL AND (OLD.post_reserved_at,OLD.poster_charge_id) IS DISTINCT FROM (NEW.post_reserved_at,NEW.poster_charge_id))
+ OR (OLD.refused_at IS NOT NULL AND OLD.refused_at IS DISTINCT FROM NEW.refused_at)
+ OR (NEW.refused_at IS NOT NULL AND OLD.refused_at IS NULL AND (OLD.customer_id IS NOT NULL OR OLD.post_reserved_at IS NULL))
+ THEN RAISE EXCEPTION 'Vínculo de cliente imutável'; END IF; RETURN NEW;
+END $$;
+CREATE OR REPLACE FUNCTION protect_charge_source() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF OLD.source<>NEW.source OR (OLD.source='asaas' AND
+ to_jsonb(OLD)-'state'-'sent'-'retired_at'<>to_jsonb(NEW)-'state'-'sent'-'retired_at'
+ OR OLD.source='asaas' AND OLD.retired_at IS DISTINCT FROM NEW.retired_at AND
+ (OLD.retired_at IS NOT NULL OR NEW.state<>'cancelled' OR NOT EXISTS (
+ SELECT FROM receiver_orders o WHERE o.charge_id=OLD.id AND o.organization_id=OLD.psychologist_id
+ AND ((o.issuing_at IS NULL AND o.stop_at IS NOT NULL) OR o.remote_state='DELETED'
+      OR (o.payment_refused_at IS NOT NULL AND o.payment_id IS NULL AND o.stop_at IS NOT NULL))))) OR (OLD.source='manual' AND (OLD.state<>'open' OR NEW.state<>'paid'
+ OR to_jsonb(OLD)-'state'<>to_jsonb(NEW)-'state')) THEN
+ RAISE EXCEPTION 'Origem ou dados da cobrança imutáveis';
+ END IF;
+ RETURN NEW;
+END $$;
+
+CREATE OR REPLACE FUNCTION protect_order_customer_binding() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF OLD.customer_binding_id IS DISTINCT FROM NEW.customer_binding_id OR (OLD.settlement_method IS NOT NULL AND OLD.settlement_method IS DISTINCT FROM NEW.settlement_method)
+ OR (OLD.payment_refused_at IS NOT NULL AND OLD.payment_refused_at IS DISTINCT FROM NEW.payment_refused_at)
+ OR (NEW.payment_refused_at IS NOT NULL AND OLD.payment_refused_at IS NULL AND (OLD.payment_id IS NOT NULL OR OLD.issuing_at IS NULL OR NEW.payment_id IS NOT NULL))
+ OR NEW.refunded_cents<OLD.refunded_cents
+ OR (NEW.refunded_cents<>OLD.refunded_cents AND NOT EXISTS(SELECT FROM patient_charges c
+    WHERE c.id=NEW.charge_id AND c.psychologist_id=NEW.organization_id AND NEW.refunded_cents<=c.cents))
+ THEN RAISE EXCEPTION 'Identidade ou método liquidado imutável'; END IF; RETURN NEW;
+END $$;

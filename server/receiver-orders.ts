@@ -9,10 +9,13 @@ import { queueCharge, type Mail } from './mail.ts'
 import { payerTag, payerIdentityTag, receiverClient, type Receiving } from './receiver.ts'
 import {
   applyInvoiceProbe,
+  CreationRefused,
   confirmPayer,
   inspectInvoice,
   readOrder,
   readInvoiceWithoutLocks,
+  retiredInvoiceProof,
+  sameRetiredProof,
   type InvoiceProbe,
   type Payer,
 } from './receiver-invoice.ts'
@@ -26,6 +29,7 @@ type Outcome = {
   state?: string
   pending?: boolean
   missing?: boolean
+  refused?: boolean
 }
 
 export const readyReceiver = `SELECT a.version,a.environment,a.wallet FROM receiver_accounts a
@@ -39,10 +43,12 @@ async function audit(
   state: string,
   now: Date,
   actor?: string,
+  refundedCents?: number,
+  refundPending?: boolean,
 ) {
   await tx.query(
-    'INSERT INTO receiver_history(charge_id,action,state,recorded_at,actor) VALUES($1,$2,$3,$4,$5)',
-    [id, action, state, now, actor],
+    'INSERT INTO receiver_history(charge_id,action,state,recorded_at,actor,refunded_cents,refund_pending) VALUES($1,$2,$3,$4,$5,$6,$7)',
+    [id, action, state, now, actor, refundedCents, refundPending],
   )
 }
 
@@ -65,27 +71,17 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
     try {
       const verified = await receiverClient(tx, b, org, account.wallet, input.version)
       await requireHook(tx, b, org, verified)
-      const history = (
-        await tx.query<{ id: string }>(
-          `SELECT id FROM patient_charges WHERE psychologist_id=$1 AND patient_id=$2
- AND appointment_id=$3 AND retired_at IS NOT NULL ORDER BY id`,
-          [org, input.patient_id, input.appointment_id],
-        )
-      ).rows
-      // Antes de substituir, confirmar novamente que nenhum instrumento
-      // anterior foi reativado ou recebeu pagamento fora do Psique.
-      for (const item of history) {
-        const previous = await readOrder(tx, org, item.id, b, clock, zone, false)
-        if (!previous || previous.wallet !== account.wallet || previous.state !== 'cancelled')
-          return
-        if (!previous.issuing_at && previous.stop_at) continue
-        await confirmPayer(verified, b, previous)
-        if (
-          (await inspectInvoice(verified, previous, false, undefined, clock)).state !== 'cancelled'
-        )
-          return
-      }
-      return { wallet: account.wallet as string, history: history.map((x) => x.id) }
+      const history = await retiredInvoiceProof(
+        tx,
+        b,
+        org,
+        input.patient_id,
+        input.appointment_id,
+        clock,
+        zone,
+        { wallet: account.wallet, client: verified },
+      )
+      return history === undefined ? undefined : { wallet: account.wallet as string, history }
     } catch {
       return
     }
@@ -96,6 +92,8 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
       .rows[0]
     if (!account || account.version !== input.version || account.wallet !== proof.wallet) return
     await requireOwner(tx, org, req)
+    if (!(await sameRetiredProof(tx, org, input.patient_id, input.appointment_id, proof.history)))
+      return
     const ref = 'psique-b-' + randomUUID()
     const chargeId = randomUUID()
     const identity = payerIdentityTag(
@@ -108,7 +106,7 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
     const args = [org, input.environment, account.wallet, identity]
     const fresh = (
       await tx.query<{ id: string }>(
-        'INSERT INTO receiver_customers(organization_id,environment,wallet,identity_tag,reference,creator_charge_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(organization_id,environment,wallet,identity_tag) DO NOTHING RETURNING id',
+        'INSERT INTO receiver_customers(organization_id,environment,wallet,identity_tag,reference,creator_charge_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(organization_id,environment,wallet,identity_tag) WHERE refused_at IS NULL DO NOTHING RETURNING id',
         [...args, 'psique-b-payer-' + randomUUID(), chargeId, clock()],
       )
     ).rows[0]
@@ -116,7 +114,7 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
       fresh ??
       (
         await tx.query<{ id: string }>(
-          'SELECT id FROM receiver_customers WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND identity_tag=$4',
+          'SELECT id FROM receiver_customers WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND identity_tag=$4 AND refused_at IS NULL',
           args,
         )
       ).rows[0]
@@ -129,13 +127,13 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
  AND ap.patient_id=$2 AND ap.id=$3 AND ap.revision=$4 AND ap.status<>'cancelled'
  AND NOT EXISTS (SELECT FROM patient_charges prior WHERE prior.psychologist_id=$1
  AND prior.appointment_id=ap.id AND prior.retired_at IS NOT NULL
- AND (prior.state<>'cancelled' OR NOT prior.id=ANY($17::uuid[])))
+ AND prior.state<>'cancelled')
  AND $7::date>=($9::timestamptz AT TIME ZONE coalesce(a.calendar_zone,$10))::date FOR SHARE OF ap,p),
  saved AS (INSERT INTO patient_charges(id,psychologist_id,patient_id,appointment_id,cents,method,due,reference,source)
- SELECT $18,psychologist_id,patient_id,id,$5,$6,$7,$8,'asaas' FROM visit
+ SELECT $17,psychologist_id,patient_id,id,$5,$6,$7,$8,'asaas' FROM visit
  ON CONFLICT(psychologist_id,appointment_id) WHERE retired_at IS NULL DO NOTHING RETURNING id)
  INSERT INTO receiver_orders(organization_id,patient_id,charge_id,environment,wallet,version,reserved_at,retry_at,payer_tag,actor,starts_at,mode,customer_binding_id)
- SELECT $1,$2,saved.id,$11,$12,$13,$9,$9::timestamptz+interval '3 minutes',$14,$15,visit.starts_at,visit.mode,$19 FROM visit,saved RETURNING charge_id`,
+ SELECT $1,$2,saved.id,$11,$12,$13,$9,$9::timestamptz+interval '3 minutes',$14,$15,visit.starts_at,visit.mode,$18 FROM visit,saved RETURNING charge_id`,
         [
           org,
           input.patient_id,
@@ -153,7 +151,6 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
           payerTag(b.config.master, ref, input.payer, input.document),
           actor.id,
           input.contact_revision,
-          proof.history,
           chargeId,
           binding.id,
         ],
@@ -192,6 +189,7 @@ async function drive(
             row.stop_at ||
             row.customer_id ||
             row.binding_customer_id ||
+            row.binding_refused_at ||
             row.today > row.due
           )
             return false
@@ -199,7 +197,7 @@ async function drive(
           if (!account || account.version !== row.version || account.wallet !== row.wallet)
             return false
           const claimed = await tx.query(
-            'UPDATE receiver_customers SET post_reserved_at=$5,poster_charge_id=$6 WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND id=$4 AND customer_id IS NULL AND post_reserved_at IS NULL RETURNING id',
+            'UPDATE receiver_customers SET post_reserved_at=$5,poster_charge_id=$6 WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND id=$4 AND customer_id IS NULL AND post_reserved_at IS NULL AND refused_at IS NULL RETURNING id',
             [org, row.environment, row.wallet, row.customer_binding_id, clock(), row.id],
           )
           return !!claimed.rowCount
@@ -219,11 +217,18 @@ async function drive(
       if (step === 'resume' && row.issuing_at) return { missing: true }
       if (step === 'resend' && (!['open', 'late'].includes(row.state) || row.stop_at))
         return { missing: true }
-      const save = async (state: string, action: string, remote?: string, settlement?: string) => {
+      const save = async (
+        state: string,
+        action: string,
+        remote?: string,
+        settlement?: string,
+        refundedCents?: number,
+        refundPending?: boolean,
+      ) => {
         await tx.query(
           `UPDATE receiver_orders SET retry_at=$3::timestamptz+CASE WHEN $4 IN ('paid','cancelled','refunded') THEN interval '1 day'
- WHEN $4 IN ('open','late','confirmed') THEN interval '2 hours' ELSE interval '15 minutes' END,remote_state=coalesce($5,remote_state),settlement_method=coalesce(settlement_method,$6) WHERE organization_id=$1 AND charge_id=$2`,
-          [...keys, clock(), state, remote, settlement],
+ WHEN $4 IN ('open','late','confirmed') THEN interval '2 hours' ELSE interval '15 minutes' END,remote_state=coalesce($5,remote_state),settlement_method=coalesce(settlement_method,$6),refunded_cents=greatest(refunded_cents,coalesce($7,0)),refund_pending=coalesce($8,refund_pending) WHERE organization_id=$1 AND charge_id=$2`,
+          [...keys, clock(), state, remote, settlement, refundedCents, refundPending],
         )
         if (row.state !== state || (state === 'cancelled' && action !== 'unverified'))
           await tx.query(
@@ -231,9 +236,31 @@ async function drive(
  WHERE psychologist_id=$1 AND id=$2`,
             [...keys, state, state === 'cancelled' && action !== 'unverified', clock()],
           )
-        if (actor || row.state !== state || action === 'reserve-delete')
-          await audit(tx, id, action, state, clock(), actor?.id)
+        if (
+          actor ||
+          row.state !== state ||
+          action === 'reserve-delete' ||
+          (refundedCents ?? 0) > row.refunded_cents ||
+          (refundPending !== undefined && refundPending !== row.refund_pending)
+        )
+          await audit(tx, id, action, state, clock(), actor?.id, refundedCents, refundPending)
       }
+      const retireRefused = async (action: string) => {
+        await tx.query(
+          'UPDATE receiver_orders SET stop_at=coalesce(stop_at,$3) WHERE organization_id=$1 AND charge_id=$2',
+          [...keys, clock()],
+        )
+        await save('cancelled', action)
+        // Não existe pagamento remoto a conciliar nesta tentativa. Um webhook
+        // posterior ainda pode disparar nova conferência da referência antiga.
+        await tx.query(
+          "UPDATE receiver_orders SET retry_at='infinity' WHERE organization_id=$1 AND charge_id=$2",
+          keys,
+        )
+        return { state: 'cancelled', refused: true } as const
+      }
+      if (row.binding_refused_at && !row.issuing_at && !row.customer_id)
+        return retireRefused('customer-refused')
       if (row.stop_at && !row.issuing_at) {
         await save('cancelled', 'stop-before-issue')
         return { state: 'cancelled' }
@@ -252,7 +279,7 @@ async function drive(
       const pin = (column: 'customer_id' | 'payment_id') => async (value: string) => {
         if (column === 'customer_id') {
           const pinned = await tx.query(
-            'UPDATE receiver_customers SET customer_id=$5 WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND id=$4 AND (customer_id IS NULL OR customer_id=$5)',
+            'UPDATE receiver_customers SET customer_id=$5 WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND id=$4 AND refused_at IS NULL AND (customer_id IS NULL OR customer_id=$5)',
             [org, row.environment, row.wallet, row.customer_binding_id, value],
           )
           if (!pinned.rowCount) throw new Error('Cliente remoto divergente')
@@ -283,7 +310,22 @@ async function drive(
               : undefined,
             pin('customer_id'),
           )
-        } catch {
+        } catch (error) {
+          if (
+            error instanceof CreationRefused &&
+            error.kind === 'customers' &&
+            step === 'customer' &&
+            allowCustomerPost &&
+            row.binding_poster === row.id &&
+            !row.customer_id &&
+            !row.issuing_at
+          ) {
+            const refusal = await tx.query(
+              'UPDATE receiver_customers SET refused_at=$5 WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND id=$4 AND customer_id IS NULL AND refused_at IS NULL AND poster_charge_id=$6',
+              [org, row.environment, row.wallet, row.customer_binding_id, clock(), row.id],
+            )
+            if (refusal.rowCount) return retireRefused('customer-refused')
+          }
           return failure()
         }
       if (!row.issuing_at && client && customer) {
@@ -330,10 +372,25 @@ async function drive(
             result = await inspectInvoice(client, row, false, undefined, clock)
           }
         }
-      } catch {
+      } catch (error) {
+        if (
+          error instanceof CreationRefused &&
+          error.kind === 'payments' &&
+          step === 'issue' &&
+          row.issuing_at &&
+          !row.payment_id &&
+          !row.stop_at &&
+          !row.payment_refused_at
+        ) {
+          const refusal = await tx.query(
+            'UPDATE receiver_orders SET payment_refused_at=$3,stop_at=$3 WHERE organization_id=$1 AND charge_id=$2 AND payment_id IS NULL AND issuing_at IS NOT NULL AND payment_refused_at IS NULL AND stop_at IS NULL',
+            [...keys, clock()],
+          )
+          if (refusal.rowCount) return retireRefused('payment-refused')
+        }
         return failure()
       }
-      const { state, remove, url, remote, settlement } = result
+      const { state, remove, url, remote, settlement, refundedCents, refundPending } = result
       if (remove)
         await tx.query(
           'UPDATE receiver_orders SET delete_at=$3 WHERE organization_id=$1 AND charge_id=$2',
@@ -344,6 +401,8 @@ async function drive(
         remove ? 'reserve-delete' : step,
         state === 'review' ? undefined : remote,
         settlement,
+        refundedCents,
+        refundPending,
       )
       const message =
         url &&
@@ -414,6 +473,13 @@ export function receivingRoutes(app: FastifyInstance, ctx: Context, owner: Owner
         })
     const result = await drive(ctx, org, reservation.id, 'customer', req, reservation.input)
     await mail.flush(result.message)
+    if (result.refused)
+      return reply
+        .code(422)
+        .send({
+          message:
+            'O Asaas recusou os dados informados e não criou pagamento. Confira os campos e confirme outra emissão. A tentativa anterior foi preservada.',
+        })
     return reply
       .code(result.pending ? 202 : 201)
       .send({

@@ -10,6 +10,25 @@ export const money = z
   .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 0.000001)
   .transform((v) => Math.round(v * 100))
   .pipe(z.int().max(2147483647))
+// https://docs.asaas.com/docs/estornos — somente DONE comprova devolução.
+// Não copiar descrição, comprovante ou identificadores privados. Valor bruto
+// permanece imutável; item desconhecido/total inconsistente requer revisão.
+const refundsShape = z.array(z.object({
+  status: z.enum(['PENDING','CANCELLED','DONE']),
+  value: money,
+}))
+export function refundEvidence(items: unknown[] | null | undefined, gross: number) {
+  const present = !!items?.length
+  const parsed = refundsShape.safeParse(items ?? [])
+  if (!parsed.success) return { present, done:0, pending:false, cancelled:false, invalid:true }
+  const done=parsed.data.filter(i=>i.status==='DONE').reduce((sum,i)=>sum+i.value,0)
+  const pending=parsed.data.filter(i=>i.status==='PENDING')
+  const cancelled=parsed.data.some(i=>i.status==='CANCELLED')
+  const total=done+pending.reduce((sum,i)=>sum+i.value,0)
+  if(!Number.isSafeInteger(total)||total>gross)
+    return {present,done:0,pending:false,cancelled:false,invalid:true}
+  return {present,done,pending:pending.length>0,cancelled,invalid:false}
+}
 const client = z.object({ id: customerId, externalReference: z.string() })
 const subscription = z.object({
   id: subscriptionId,

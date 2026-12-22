@@ -322,6 +322,7 @@ export async function createApp(
       localSecret === process.env.ASAAS_PLATFORM_WEBHOOK_TOKEN
       ? undefined
       : localSecret,
+    receiving,
   )
   notificationRoutes(
     app,

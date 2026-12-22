@@ -1,5 +1,5 @@
 import { readyReceiver } from './receiver-orders.ts'
-import { transaction, ownerWrite } from './owner-access.ts'
+import { transaction, ownerWrite, holdActiveOffice, requireOwner } from './owner-access.ts'
 import { timingSafeEqual, randomUUID } from 'node:crypto'
 import { queueCharge, type Mail } from './mail.ts'
 import { z } from 'zod'
@@ -8,6 +8,8 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import { chargeOrder, manualCharge, type Charge } from '../contracts.ts'
 import { tokenHash } from './auth.ts'
 import { portalToken, viewer, type Owner } from './portal-access.ts'
+import { retiredInvoiceProof, sameRetiredProof } from './receiver-invoice.ts'
+import type { Receiving } from './receiver.ts'
 import type { ChargeProvider, ChargeRequest } from './charge-provider.ts'
 
 export const chargeHook = '/api/webhooks/local/charges'
@@ -117,6 +119,7 @@ export function chargeRoutes(
   clock: () => Date,
   zone: string,
   secret?: string,
+  receiving: Receiving | null = null,
 ) {
   const missing = (reply: FastifyReply) =>
     reply.code(404).send({ message: 'Cobrança indisponível.' })
@@ -219,6 +222,30 @@ export function chargeRoutes(
       empty.parse(req.query)
       const input = mail.simulation ? chargeOrder.parse(req.body) : manualCharge.parse(req.body)
       const manual = 'state' in input
+      let proof: string | undefined
+      try {
+        proof = await transaction(db, async (tx) => {
+          if (!(await holdActiveOffice(tx, owner))) return
+          await requireOwner(tx, owner, req)
+          return retiredInvoiceProof(
+            tx,
+            receiving,
+            owner,
+            input.patient_id,
+            input.appointment_id,
+            clock,
+            zone,
+          )
+        })
+      } catch (error) {
+        if ((error as { statusCode?: number }).statusCode === 403) throw error
+      }
+      if (proof === undefined)
+        return reply
+          .code(409)
+          .send({
+            message: 'Confira a retirada anterior no Asaas antes de registrar outra cobrança.',
+          })
       const row = await ownerWrite(db, owner, req, async (tx, actor) => {
         if (!manual) {
           const local = (
@@ -229,6 +256,8 @@ export function chargeRoutes(
           }).format(clock())
           if (input.due < today) return 'past'
         }
+        if (!(await sameRetiredProof(tx, owner, input.patient_id, input.appointment_id, proof!)))
+          return
         const {
           rows: [saved],
         } = await tx.query<ChargeRequest & { id: string }>(

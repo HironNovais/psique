@@ -331,6 +331,25 @@ export function receiverRoutes(
 }
 
 export type Receiving = { config: ReceiverConfig; platform: Platform }
+
+// Recusa inequívoca de criação, não uma autorização para repetir POST.
+// A referência ainda precisa ser consultada de forma completa pelo chamador.
+export class ReceiverValidationRefusal extends Error {}
+const validationRefusal = z.object({
+  errors: z
+    .array(
+      z.object({
+        code: z.enum([
+          'invalid_value',
+          'invalid_dueDate',
+          'invalid_billingType',
+          'invalid_cpfCnpj',
+          'invalid_name',
+        ]),
+      }),
+    )
+    .nonempty(),
+})
 export function payerTag(master: Buffer, reference: string, name: string, document: string) {
   return tag(
     master,
@@ -413,6 +432,10 @@ export async function receiverClient(
       redirect: 'error',
       signal: AbortSignal.timeout(8000),
     })
+    if (res.status === 400 && method === 'POST' && (path === 'customers' || path === 'payments')) {
+      const data = await res.json().catch(() => null)
+      if (validationRefusal.safeParse(data).success) throw new ReceiverValidationRefusal()
+    }
     if (!res.ok) throw new Error('Operação não confirmada')
     return res.json()
   }

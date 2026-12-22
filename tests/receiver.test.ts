@@ -1069,3 +1069,392 @@ test('B • boleto pago por Pix somente após leitura canônica compatível, mé
   assert.equal((await f.via(item.id)).statusCode, 404)
   assert.equal(f.settings.posts.filter((x) => x === 'payments').length, 1)
 })
+
+for (const kind of ['customers', 'payments'] as const) {
+  test('B • recusa de validação comprovada libera nova emissão explícita · ' + kind, async (t) => {
+    const f = await billing(t)
+    const input = await f.create()
+    const transport = f.receiver.http
+    let refused = 0
+    f.receiver.http = async (url, init) => {
+      if (init?.method === 'POST' && new URL(String(url)).pathname === '/v3/' + kind) {
+        refused++
+        return Response.json({ errors: [{ code: 'invalid_value' }] }, { status: 400 })
+      }
+      return transport(url, init)
+    }
+    const first = await f.emit(input)
+    assert.equal(first.statusCode, 422, first.body)
+    assert.match(first.json().message, /recusou|recusa/i)
+    const rows = await f.items()
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].state, 'cancelled')
+    assert.equal((await f.via(rows[0].id)).statusCode, 404)
+    assert.equal(refused, 1)
+    f.receiver.http = transport
+    assert.equal((await f.emit(input)).statusCode, 201)
+    const persisted = (
+      await f.db.query(`SELECT c.state,c.retired_at,o.issuing_at,o.payment_id,o.payment_refused_at,
+        r.id AS binding,r.refused_at AS customer_refused_at
+        FROM patient_charges c JOIN receiver_orders o ON o.charge_id=c.id
+        JOIN receiver_customers r ON r.id=o.customer_binding_id ORDER BY c.retired_at NULLS LAST`)
+    ).rows
+    assert.equal(persisted.length, 2)
+    assert.equal(persisted[0].state, 'cancelled')
+    assert.ok(persisted[0].retired_at)
+    assert.equal(persisted[0].payment_id, null)
+    assert.ok(persisted[0][kind === 'customers' ? 'customer_refused_at' : 'payment_refused_at'])
+    assert.equal(persisted[1].state, 'open')
+    assert.ok(persisted[1].payment_id)
+    assert.equal(persisted[0].binding === persisted[1].binding, kind === 'payments')
+    assert.equal(f.settings.posts.filter((x) => x === 'payments').length, 1)
+    const snapshot = JSON.stringify(persisted)
+    await initialize(f.db)
+    await initialize(f.db)
+    assert.equal(
+      JSON.stringify(
+        (
+          await f.db
+            .query(`SELECT c.state,c.retired_at,o.issuing_at,o.payment_id,o.payment_refused_at,
+        r.id AS binding,r.refused_at AS customer_refused_at
+        FROM patient_charges c JOIN receiver_orders o ON o.charge_id=c.id
+        JOIN receiver_customers r ON r.id=o.customer_binding_id ORDER BY c.retired_at NULLS LAST`)
+        ).rows,
+      ),
+      snapshot,
+    )
+  })
+}
+
+test('B • retirada antiga restaurada no Asaas não permite substituir por lançamento manual', async (t) => {
+  const f = await billing(t)
+  const input = await f.create()
+  assert.equal((await f.emit(input)).statusCode, 201)
+  const [charge] = await f.items()
+  assert.equal(
+    (await f.call('receiver/charges/' + charge.id + '/withdraw', { confirm: 'withdraw' }))
+      .statusCode,
+    200,
+  )
+  const payment = f.resource()
+  payment.deleted = false
+  payment.status = 'PENDING'
+  assert.equal((await f.emit(input)).statusCode, 409)
+  const { appointment_id, patient_id, revision, amount, due } = input
+  const manual = {
+    appointment_id,
+    patient_id,
+    revision,
+    amount,
+    due,
+    method: 'Dinheiro',
+    state: 'open',
+  }
+  assert.equal((await f.call('charges/manual', manual)).statusCode, 409)
+  assert.equal((await f.db.query('SELECT FROM patient_charges')).rowCount, 1)
+  payment.deleted = true
+  assert.equal((await f.call('charges/manual', manual)).statusCode, 201)
+  const rows = (
+    await f.db.query('SELECT source,state FROM patient_charges ORDER BY retired_at NULLS LAST')
+  ).rows
+  assert.deepEqual(rows, [
+    { source: 'asaas', state: 'cancelled' },
+    { source: 'manual', state: 'open' },
+  ])
+})
+
+test('B • estorno parcial indicado pelo Asaas não reabre nem comprova baixa integral', async (t) => {
+  const f = await billing(t)
+  assert.equal((await f.emit(await f.create())).statusCode, 201)
+  const [item] = await f.items()
+  const p = f.resource()
+  p.status = 'RECEIVED'
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'paid')
+  p.status = 'PARTIALLY_REFUNDED'
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'dispute')
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  p.status = 'RECEIVED'
+  p.refunds = [{ status: 'DONE', value: 10.0 }]
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'dispute')
+  p.status = 'PENDING'
+  delete p.refunds
+  await f.action(item.id)
+  assert.ok(['review', 'dispute'].includes((await f.items())[0].state))
+  assert.equal((await f.via(item.id)).statusCode, 404)
+})
+
+test('B • estornos DONE persistem em centavos; CANCELLED não devolve valor e ausência não apaga pendência', async (t) => {
+  const f = await billing(t)
+  assert.equal((await f.emit(await f.create())).statusCode, 201)
+  const [item] = await f.items(),
+    p = f.resource()
+  p.status = 'RECEIVED'
+  p.refunds = [{ status: 'CANCELLED', value: 157.4 }]
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'paid')
+  p.refunds = [{ status: 'PENDING', value: 10 }]
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'dispute')
+  delete p.refunds
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'dispute')
+  p.refunds = [{ status: 'CANCELLED', value: 10 }]
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'paid')
+  p.refunds = [
+    { status: 'DONE', value: 10 },
+    { status: 'DONE', value: 12.34 },
+    { status: 'CANCELLED', value: 80 },
+  ]
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'dispute')
+  const read = async () =>
+    (
+      await f.db.query(
+        'SELECT c.cents,o.refunded_cents,o.refund_pending FROM receiver_orders o JOIN patient_charges c ON c.id=o.charge_id WHERE c.id=$1',
+        [item.id],
+      )
+    ).rows[0]
+  assert.deepEqual(await read(), { cents: 15740, refunded_cents: 2234, refund_pending: false })
+  delete p.refunds
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'dispute')
+  assert.deepEqual(await read(), { cents: 15740, refunded_cents: 2234, refund_pending: false })
+  p.status = 'REFUNDED'
+  p.refunds = [{ status: 'DONE', value: 10 }]
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'dispute')
+  assert.deepEqual(await read(), { cents: 15740, refunded_cents: 2234, refund_pending: false })
+  p.refunds = [
+    { status: 'DONE', value: 10 },
+    { status: 'DONE', value: 12.34 },
+    { status: 'DONE', value: 135.06 },
+  ]
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'refunded')
+  assert.deepEqual(await read(), { cents: 15740, refunded_cents: 15740, refund_pending: false })
+  await assert.rejects(
+    f.db.query('UPDATE receiver_orders SET refunded_cents=0 WHERE charge_id=$1', [item.id]),
+  )
+  await assert.rejects(
+    f.db.query('UPDATE receiver_orders SET refunded_cents=999999 WHERE charge_id=$1', [item.id]),
+  )
+  assert.equal((await f.via(item.id)).statusCode, 404)
+})
+
+for (const kind of ['customers', 'payments'] as const) {
+  test('B • 429/500 e ausência inconclusiva não autorizam novo POST · ' + kind, async (t) => {
+    const f = await billing(t)
+    const transport = f.receiver.http
+    for (const [n, status, code, unavailableList] of [
+      [0, 429, 'invalid_value', false],
+      [1, 500, 'invalid_value', false],
+      [2, 400, 'reference_conflict', false],
+      [3, 400, 'invalid_value', true],
+    ] as const) {
+      const { document: _doc, ...order } = await f.create(n === 0 ? 'a' : 'case' + n)
+      // Documentos válidos distintos garantem que cada consulta de clientes
+      // exercite uma reserva inédita (o remoto de pagamentos reusa normalmente).
+      const docs = ['12345678909', '52998224725', '11144477735', '39053344705']
+      const input = { ...order, document: docs[n] }
+      let posts = 0
+      f.receiver.http = async (url, init) => {
+        if (new URL(String(url)).pathname === '/v3/' + kind) {
+          if (init?.method === 'POST') {
+            posts++
+            return Response.json({ errors: [{ code }] }, { status })
+          }
+          if (unavailableList && init?.method === 'GET') return new Response(null, { status: 503 })
+        }
+        return transport(url, init)
+      }
+      assert.equal((await f.emit(input)).statusCode, 202)
+      const old = (
+        await f.db.query(
+          'SELECT c.id,c.retired_at,o.payment_refused_at,r.refused_at FROM patient_charges c JOIN receiver_orders o ON o.charge_id=c.id JOIN receiver_customers r ON r.id=o.customer_binding_id WHERE c.appointment_id=$1',
+          [input.appointment_id],
+        )
+      ).rows[0]
+      assert.equal(old.retired_at, null)
+      assert.equal(old.payment_refused_at, null)
+      assert.equal(old.refused_at, null)
+      assert.equal(posts, 1)
+      f.receiver.http = transport
+      const withdrawal = await f.call('receiver/charges/' + old.id + '/withdraw', {
+        confirm: 'withdraw',
+      })
+      if (kind === 'customers') {
+        assert.equal(withdrawal.statusCode, 200)
+        const before = f.settings.posts.filter((x) => x === kind).length
+        assert.equal((await f.emit(input)).statusCode, 202)
+        assert.equal(f.settings.posts.filter((x) => x === kind).length, before)
+      } else {
+        assert.equal(withdrawal.statusCode, 202)
+        assert.equal((await f.emit(input)).statusCode, 409)
+      }
+    }
+  })
+}
+
+test(
+  'B • recusa de cliente compartilhado libera outra consulta sem repetir a autorização antiga',
+  { timeout: 15000 },
+  async (t) => {
+    const f = await billing(t)
+    const a = await f.create(),
+      b = await f.create('q')
+    const transport = f.receiver.http
+    let enter!: () => void, release!: () => void
+    const arrived = new Promise<void>((r) => (enter = r)),
+      gate = new Promise<void>((r) => (release = r))
+    let attempts = 0
+    f.receiver.http = async (url, init) => {
+      if (init?.method === 'POST' && new URL(String(url)).pathname === '/v3/customers') {
+        attempts++
+        enter()
+        await gate
+        return Response.json({ errors: [{ code: 'invalid_value' }] }, { status: 400 })
+      }
+      return transport(url, init)
+    }
+    const first = f.emit(a)
+    try {
+      await arrived
+      assert.equal((await f.emit(b)).statusCode, 202)
+    } finally {
+      release()
+    }
+    assert.equal((await first).statusCode, 422)
+    assert.equal(attempts, 1)
+    const second = (
+      await f.db.query('SELECT id FROM patient_charges WHERE appointment_id=$1', [b.appointment_id])
+    ).rows[0]
+    assert.equal((await f.action(second.id, 'resume')).statusCode, 200)
+    assert.equal(
+      (await f.db.query('SELECT state FROM patient_charges WHERE id=$1', [second.id])).rows[0]
+        .state,
+      'cancelled',
+    )
+    f.receiver.http = transport
+    assert.equal((await f.emit(b)).statusCode, 201)
+    assert.equal(f.settings.posts.filter((x) => x === 'customers').length, 1)
+    assert.equal(f.settings.posts.filter((x) => x === 'payments').length, 1)
+    assert.equal((await f.db.query('SELECT FROM receiver_customers')).rowCount, 2)
+  },
+)
+
+test(
+  'B • evento concorrente da retirada invalida prova de substituição manual',
+  { timeout: 15000 },
+  async (t) => {
+    const f = await billing(t)
+    const input = await f.create()
+    assert.equal((await f.emit(input)).statusCode, 201)
+    const [charge] = await f.items()
+    assert.equal(
+      (await f.call('receiver/charges/' + charge.id + '/withdraw', { confirm: 'withdraw' }))
+        .statusCode,
+      200,
+    )
+    const payment = f.resource()
+    const transport = f.receiver.http
+    let enter!: () => void, release!: () => void
+    const arrived = new Promise<void>((r) => (enter = r)),
+      gate = new Promise<void>((r) => (release = r))
+    f.receiver.http = async (url, init) => {
+      if (
+        init?.method === 'GET' &&
+        new URL(String(url)).pathname === '/v3/payments/' + payment.id
+      ) {
+        enter()
+        await gate
+      }
+      return transport(url, init)
+    }
+    const { appointment_id, patient_id, revision, amount, due } = input
+    const manual = {
+      appointment_id,
+      patient_id,
+      revision,
+      amount,
+      due,
+      method: 'Dinheiro',
+      state: 'open',
+    }
+    const operation = f.call('charges/manual', manual)
+    try {
+      await arrived
+      assert.equal((await f.hook('RESTORED')).statusCode, 200)
+    } finally {
+      release()
+    }
+    assert.equal((await operation).statusCode, 409)
+    assert.equal((await f.db.query('SELECT FROM patient_charges')).rowCount, 1)
+    f.receiver.http = transport
+    // O evento por si só não restaura a cobrança. Nova leitura canônica confirma retirada.
+    assert.equal((await f.call('charges/manual', manual)).statusCode, 201)
+  },
+)
+
+test(
+  'B • retirada em andamento não transforma conflito de reserva em substituição manual',
+  { timeout: 15000 },
+  async (t) => {
+    const f = await billing(t)
+    const input = await f.create()
+    assert.equal((await f.emit(input)).statusCode, 201)
+    const [charge] = await f.items()
+    // Bloquear após a atualização da linha e antes do COMMIT: um INSERT
+    // concorrente pode esperar o índice liberar, apesar da prova inicial vazia.
+    const barrier = await f.db.connect()
+    const key = '876543210'
+    await barrier.query('SELECT pg_advisory_lock($1::bigint)', [key])
+    await f.db.query(`CREATE FUNCTION test_gate_retirement() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN PERFORM pg_advisory_xact_lock(${key}); RETURN NEW; END $$;
+    CREATE TRIGGER test_gate_retirement AFTER UPDATE OF retired_at ON patient_charges
+    FOR EACH ROW WHEN (OLD.retired_at IS NULL AND NEW.retired_at IS NOT NULL)
+    EXECUTE FUNCTION test_gate_retirement()`)
+    const waitLock = async (pattern: string) => {
+      const until = Date.now() + 3000
+      while (Date.now() < until) {
+        const result = await f.db.query(
+          "SELECT FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE $1",
+          [pattern],
+        )
+        if (result.rowCount) return
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      throw new Error('Espera não observada: ' + pattern)
+    }
+    const withdrawal = f.call('receiver/charges/' + charge.id + '/withdraw', {
+      confirm: 'withdraw',
+    })
+    const { appointment_id, patient_id, revision, amount, due } = input
+    const manual = {
+      appointment_id,
+      patient_id,
+      revision,
+      amount,
+      due,
+      method: 'Dinheiro',
+      state: 'open',
+    }
+    let replacement: ReturnType<typeof f.call> | undefined
+    try {
+      await waitLock('%UPDATE patient_charges SET state=%')
+      replacement = f.call('charges/manual', manual)
+      await waitLock('%patient_charges%retired_at IS NULL%')
+    } finally {
+      await barrier.query('SELECT pg_advisory_unlock($1::bigint)', [key])
+      barrier.release()
+    }
+    assert.equal((await withdrawal).statusCode, 200)
+    assert.ok(replacement)
+    assert.equal((await replacement).statusCode, 409)
+    assert.equal((await f.db.query('SELECT FROM patient_charges')).rowCount, 1)
+    assert.equal((await f.call('charges/manual', manual)).statusCode, 201)
+  },
+)

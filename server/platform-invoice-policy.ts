@@ -3,13 +3,12 @@ import type { InvoiceReview } from '../contracts.ts'
 export type { InvoiceReview } from '../contracts.ts'
 
 // O status remoto é informação externa, não um estado de autorização local.
-export const settledInvoice = (state: string) => ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH'].includes(state)
-export const payableInvoice = (state: string) => ['PENDING', 'OVERDUE'].includes(state)
-export const terminalInvoice = (state: string) => ['REFUNDED', 'DELETED'].includes(state)
-export const reversingInvoice = (state: string) => [
-  'REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'PARTIALLY_REFUNDED',
-  'CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL',
-].includes(state)
+import {
+  settledInvoice, payableInvoice, terminalInvoice, reversingInvoice,
+} from './asaas-invoice-state.ts'
+export {
+  settledInvoice, payableInvoice, terminalInvoice, reversingInvoice, stateConflict,
+} from './asaas-invoice-state.ts'
 export const remoteInvoiceState = (item: Invoice) => item.deleted ? 'DELETED' : item.status
 export type KnownInvoice = {
   payment_id: string
@@ -39,20 +38,6 @@ export function anchored(first: string, due: string) {
   const last = month===2 ? (leap?29:28) : [4,6,9,11].includes(month)?30:31
   const expected = Math.min(Number(first.slice(8, 10)), last)
   return Number(due.slice(8, 10)) === expected
-}
-
-export function stateConflict(old: string, next: string) {
-  if (old === next) return false
-  // Exclusão/estorno completo não reabre automaticamente um instrumento.
-  if (terminalInvoice(old)) return true
-  if (settledInvoice(old) && payableInvoice(next)) return true
-  if (reversingInvoice(old)) {
-    if (payableInvoice(next)) return true
-    // A única recuperação automática documentada sem voltar a cobrar:
-    // disputa ganha já observada aguardando crédito e releitura canônica da baixa.
-    if (settledInvoice(next) && old !== 'AWAITING_CHARGEBACK_REVERSAL') return true
-  }
-  return false
 }
 
 export function knownState(state: string) {
