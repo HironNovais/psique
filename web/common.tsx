@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type SubmitEvent, type ReactNode } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type SubmitEvent,
+  type ReactNode,
+} from 'react'
 import type { Appearance } from '../contracts.ts'
 import { Leaf, X } from 'lucide-react'
 
@@ -26,6 +33,7 @@ class RequestError extends Error {
 // Mantido apenas em memória, separado entre painel e portal.
 export const scopedPage = [
   '/painel/pacientes',
+  '/painel/contatos',
   '/painel/agenda',
   '/painel/disponibilidade',
 ].includes(location.pathname)
@@ -70,6 +78,8 @@ async function request(
   if (
     response.status === 401 &&
     (path === 'portal/me' ||
+      path === 'portal/profile' ||
+      path === 'portal/password' ||
       path === 'portal/reminders' ||
       path === 'portal/export' ||
       path.startsWith('portal/appointments/') ||
@@ -200,7 +210,12 @@ export function useForm<T>(
       choices?: ReactNode
       required?: boolean
       min?: string
+      max?: string
+      maxLength?: number
+      readOnly?: boolean
       defaultValue?: string | number
+      value?: string
+      onChange?: (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void
       inputMode?: 'decimal' | 'numeric'
     } = {},
   ) {
@@ -231,7 +246,14 @@ export function useForm<T>(
       </div>
     )
   }
-  return { submit, field, pending, error, errors }
+  function clearFieldError(name: string) {
+    if (!errors[name]) return
+    const remaining = { ...errors }
+    delete remaining[name]
+    setErrors(remaining)
+    if (!Object.keys(remaining).length) setError('')
+  }
+  return { submit, field, pending, error, errors, clearFieldError }
 }
 
 export function Brand({

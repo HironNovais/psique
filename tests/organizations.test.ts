@@ -121,7 +121,13 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
   }
   const before = await snapshot(tables)
   for (const { record } of before[tables.indexOf('patient_charges')]) record.source = 'simulation'
-  for (const { record } of before[tables.indexOf('patients')]) record.contact_revision = 1
+  for (const { record } of before[tables.indexOf('patients')])
+    Object.assign(record, {
+      contact_revision: 1,
+      profile_revision: 1,
+      registration: {},
+      source_lead_id: null,
+    })
   // As novas colunas não podem atestar publicação ou conciliação retroativas.
   for (const { record } of before[tables.indexOf('mail_outbox')]) {
     Object.assign(record, {
@@ -305,6 +311,8 @@ test('Equipe com escopo mínimo, duas organizações, tentativas de troca de con
     assert.equal(profile.simulation, false)
     const inbox = await call('leads', token)
     assert.equal(inbox.json().length, 2)
+    assert.deepEqual((await call('leads?count=1', token)).json(), { contacts: 2 })
+    assert.equal((await call('leads?count=1&organization_id=' + other, token)).statusCode, 400)
     assert.doesNotMatch(inbox.body, /Segundo/)
     assert.equal((await call('leads?organization_id=' + other, token)).statusCode, 400)
     for (const path of [

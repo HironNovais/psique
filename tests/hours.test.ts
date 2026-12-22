@@ -73,6 +73,60 @@ async function setup(t: TestContext) {
   }
   return { db, mail, outbox, office, change: (value: string) => (now = new Date(value)) }
 }
+test('Horários livres por semana, duração, pausas, exceções, série e reagendamento', async (t) => {
+  const { office, change } = await setup(t)
+  const a = await office(1)
+  const b = await office(2)
+  const date = '2032-03-01'
+  const special = { from: '2032-03-03', to: '2032-03-03', windows: [monday[0]] }
+  const closed = { from: '2032-03-08', to: '2032-03-08', windows: [] }
+  const settings = await a.save({ exceptions: [special, closed] })
+  const query = {
+    date,
+    duration: 50,
+    expected_zone: zone,
+    rules_version: settings.json().rules_version,
+  }
+  const slots = async (extra: object = {}) => {
+    const result = await a.call('appointments/slots', { ...query, ...extra })
+    assert.equal(result.statusCode, 200, result.body)
+    return result.json() as { date: string; time: string }[]
+  }
+  const times = async (extra?: object) =>
+    (await slots(extra)).filter((s) => s.date === date).map((s) => s.time)
+  await b.save()
+  const other = await b.book()
+  assert.equal(
+    (await a.call('appointments/slots', { ...query, appointment_id: other.json().id })).statusCode,
+    409,
+  )
+  assert.deepEqual(await times(), [
+    '08:00',
+    '09:00',
+    '10:00',
+    '11:00',
+    '14:00',
+    '15:00',
+    '16:00',
+    '17:00',
+  ])
+  assert.equal((await slots()).filter((s) => s.date === special.from).length, 4)
+  assert.deepEqual(await times({ repeat: { weeks: 1, count: 2 } }), [])
+  assert.deepEqual(await slots({ date: closed.from }), [])
+  const booking = await a.book({ time: '09:20' })
+  assert.equal(booking.statusCode, 201)
+  assert.deepEqual(await times(), ['08:00', '10:20', '11:00', '14:00', '15:00', '16:00', '17:00'])
+  assert.ok((await times({ appointment_id: booking.json().id })).includes('09:00'))
+  assert.ok(!(await times({ duration: 85 })).includes('08:00'))
+  assert.equal((await a.book({ date: '2032-03-15', time: '14:20' })).statusCode, 201)
+  const fortnight = await times({ repeat: { weeks: 2, count: 2 } })
+  assert.ok(!fortnight.includes('15:00'))
+  assert.ok(fortnight.includes('15:20'))
+  change('2032-03-01T15:00Z')
+  assert.deepEqual(await times(), ['14:00', '15:00', '16:00', '17:00'])
+  assert.equal((await a.call('appointments/slots', { ...query, rules_version: 0 })).statusCode, 409)
+})
+
 test('Períodos, pausas, exceções, revisão e concorrência de configuração e de séries', async (t) => {
   const { db, office } = await setup(t)
   const a = await office(1),

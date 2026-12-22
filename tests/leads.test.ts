@@ -48,6 +48,45 @@ async function setup(t: TestContext) {
   }
 }
 
+test('Conversão preserva o contato, exige escopo e cria um único paciente sem ativar o portal', async (t) => {
+  const { db, call, received, a, b, advance } = await setup(t)
+  await received({ phone })
+  const [lead] = (await call('leads', a.token)).json()
+  const input = {
+    name: lead.name,
+    email,
+    mobile: phone,
+    frequency: 'Semanal',
+    fee: '',
+    source_contact: { id: lead.id, last_contact_at: first },
+  }
+  assert.equal((await call('patients', b.token, input)).statusCode, 409)
+  advance()
+  await received({ phone, email })
+  assert.equal((await call('patients', a.token, input)).statusCode, 409)
+  input.source_contact.last_contact_at = last
+  const attempts = await Promise.all(
+    [email, 'alternativo@example.test'].map((address) =>
+      call('patients', a.token, { ...input, email: address }),
+    ),
+  )
+  assert.deepEqual(attempts.map((r) => r.statusCode).sort(), [201, 409])
+  const patients = await db.query(
+    'SELECT name,registration,link_hash,portal_password FROM patients',
+  )
+  assert.deepEqual(patients.rows, [
+    { name: lead.name, registration: { mobile: phone }, link_hash: null, portal_password: null },
+  ])
+  await received({ phone, name: 'Novo envio' })
+  const [converted] = (await call('leads', a.token)).json()
+  assert.equal(converted.id, lead.id)
+  assert.equal(converted.converted, true)
+  assert.equal((await call('patients', a.token)).json()[0].name, lead.name)
+  assert.equal((await call('summary', a.token)).json().contacts, 1)
+  await initialize(db)
+  assert.equal((await call('leads', a.token)).json()[0].converted, true)
+})
+
 test('Captação valida todos os canais informados, sem preencher DDI ou DDD', async (t) => {
   const { a, send, received, call } = await setup(t)
   for (const payload of [
@@ -83,6 +122,27 @@ test('Captação valida todos os canais informados, sem preencher DDI ou DDD', a
   )
 })
 
+test('Contato mostra só a última mensagem preenchida e mantém os envios no consultório correto', async (t) => {
+  const { call, send, received, a, b, advance } = await setup(t)
+  const inbox = async (token: string) => (await call('leads', token)).json()
+  for (const message of [42, 'x'.repeat(501), 'texto\0inválido'])
+    assert.equal((await send({ email, message })).statusCode, 400)
+  assert.equal((await send({ message: 'Sem canal' })).statusCode, 400)
+  const initial = 'a'.repeat(500)
+  await received({ email, message: initial })
+  assert.equal((await inbox(a.token))[0].message, initial)
+  await received({ email, message: 'Outro consultório' }, b.id)
+  await received({ email, message: '  Boa tarde!\nHá horários?  ' })
+  advance()
+  await received({ email, message: '   ' })
+  const rows = await inbox(a.token)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].message, 'Boa tarde!\nHá horários?')
+  assert.equal(rows[0].last_contact_at, last)
+  assert.equal((await inbox(b.token))[0].message, 'Outro consultório')
+  assert.deepEqual((await call('leads?count=1', a.token)).json(), { contacts: 1 })
+})
+
 test('Envios simultâneos por e-mail ou telefone mantêm identidade, datas e isolamento dos pacientes e consultórios', async (t) => {
   const { db, call, received, a, b, advance } = await setup(t)
   await db.query(
@@ -111,7 +171,9 @@ test('Envios simultâneos por e-mail ou telefone mantêm identidade, datas e iso
   assert.deepEqual((await call('leads', a.token)).json(), [
     {
       id: original.id,
+      converted: false,
       name: 'Último nome',
+      message: null,
       email: next,
       phone,
       created_at: first,
@@ -179,13 +241,21 @@ test('Colisão preserva as pessoas, agrupa repetições e exige revisão do pró
   assert.notEqual(remaining[0].id, reviews[0].id)
   assert.equal((await call(path + '/' + remaining[0].id, a.token, {})).statusCode, 200)
   assert.deepEqual((await call(path, a.token)).json(), [])
+  await received({ email, phone, message: 'Primeira dúvida' })
+  await received({ email, phone, message: 'Segunda dúvida' })
+  const distinct = (await call(path, a.token)).json()
+  assert.equal(distinct.length, 2)
+  assert.equal(distinct[0].message, 'Segunda dúvida')
+  assert.equal((await call(path + '/' + distinct[0].id, a.token, {})).statusCode, 200)
+  assert.deepEqual((await call(path, a.token)).json(), [distinct[1]])
   assert.deepEqual((await call('leads', a.token)).json(), before)
 })
 
 test('Migração preserva origem, datas, consultórios e casos ambíguos ao reaplicar o esquema', async (t) => {
   const { db, app } = await fixture(t)
   // Apenas as duas tabelas vazias no esquema descartável e exclusivo deste teste.
-  await db.query(`DROP TABLE lead_events,leads;
+  await db.query(`ALTER TABLE patients DROP CONSTRAINT patient_contact;
+ DROP TABLE lead_events,leads;
  CREATE TABLE leads(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),psychologist_id uuid NOT NULL REFERENCES organizations(id),name text NOT NULL,email text NOT NULL,created_at timestamptz NOT NULL DEFAULT now())`)
   const a = await office(db, 100)
   const b = await office(db, 101)
@@ -219,7 +289,9 @@ test('Migração preserva origem, datas, consultórios e casos ambíguos ao reap
     inbox.find((c: { id: string }) => c.id === old[0].id),
     {
       id: old[0].id,
+      converted: false,
       name: 'PRIMEIRO',
+      message: null,
       email,
       phone: null,
       legacy_review: false,

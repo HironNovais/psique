@@ -1,3 +1,4 @@
+import { useToast } from './toast.tsx'
 import { Notifications, type Inbox as NotificationFeed } from './notifications.tsx'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -6,6 +7,7 @@ import {
   Settings2,
   LogOut,
   Menu,
+  MessageCircle,
   ShieldCheck,
   UserPlus,
   Users,
@@ -15,7 +17,6 @@ import {
   Wallet,
   CreditCard,
   Plug,
-  Search,
   Plus,
   CalendarDays,
 } from 'lucide-react'
@@ -43,7 +44,9 @@ import { Team } from './team.tsx'
 import { Integrations, MeetingDialog } from './google.tsx'
 import { Preferences } from './preferences.tsx'
 import { Settings } from './settings.tsx'
-import { Overview, PatientDialog, Patients } from './clinic.tsx'
+import { Overview, Patients } from './clinic.tsx'
+import { PatientDialog } from './patient-record.tsx'
+import { PatientSearch, usePatientSearch } from './patient-search.tsx'
 import { Agenda, BookingDialog, type ScheduleAction, type Filter } from './agenda.tsx'
 import type { Patient, Summary, CalendarData, ChargeList } from '../contracts.ts'
 
@@ -74,7 +77,14 @@ function accessible(profile: Profile, title: string) {
   )
 }
 function scopedPath(profile: Profile, path: string) {
-  if (!['/painel/pacientes', '/painel/agenda', '/painel/disponibilidade'].includes(path))
+  if (
+    ![
+      '/painel/pacientes',
+      '/painel/agenda',
+      '/painel/disponibilidade',
+      '/painel/contatos',
+    ].includes(path)
+  )
     return path
   if (profile.membership_role === 'professional') return path + '?professional_id=self'
   return path + scopeSuffix
@@ -93,6 +103,7 @@ const accountsPath = 'admin/psychologists'
 function Sidebar({
   profile,
   count,
+  contacts,
   outstanding,
   unread,
   sessions,
@@ -100,6 +111,7 @@ function Sidebar({
 }: {
   profile: Profile
   count?: number
+  contacts?: number
   unread?: number
   outstanding?: number
   sessions?: number
@@ -184,6 +196,11 @@ function Sidebar({
                   )}
                   {title === 'Pacientes' && count !== undefined && (
                     <span className="counter">{count}</span>
+                  )}
+                  {title === 'Contatos' && contacts !== undefined && (
+                    <span title="Contatos recebidos" className="counter">
+                      {contacts}
+                    </span>
                   )}
                 </a>
               ))}
@@ -331,6 +348,27 @@ function Channels({ person }: { person: Pick<Contact, 'email' | 'phone'> }) {
   )
 }
 
+function ContactMessage({ text }: { text: string }) {
+  const [expanded, expand] = useState(false)
+  const preview = Array.from(text.split('\n', 4).join('\n')).slice(0, 100).join('')
+  const long = preview !== text
+  return (
+    <>
+      <bdi className="contactMessage">{long && !expanded ? preview + '…' : text}</bdi>
+      {long && (
+        <button
+          type="button"
+          className="messageToggle"
+          aria-expanded={expanded}
+          onClick={() => expand(!expanded)}
+        >
+          {expanded ? 'Ver menos' : 'Ver mais'}
+        </button>
+      )}
+    </>
+  )
+}
+
 function ReviewDialog({
   review,
   close,
@@ -355,6 +393,7 @@ function ReviewDialog({
             <bdi>{review.name}</bdi>
           </strong>
           <Channels person={review} />
+          {review.message && <bdi className="contactMessage">{review.message}</bdi>}
         </div>
         <div>
           <h3>Contatos encontrados</h3>
@@ -377,22 +416,25 @@ function ReviewDialog({
   )
 }
 
-function Contacts({ readOnly = false }: { readOnly?: boolean }) {
+function Contacts({
+  feed: { data, error },
+  readOnly = false,
+  convert,
+  disabled,
+}: {
+  feed: ReturnType<typeof useData<Contact[]>>
+  readOnly?: boolean
+  convert?: (contact: Contact) => void
+  disabled?: boolean
+}) {
   const [revision, refresh] = useState(0)
-  const { data, error } = useData<Contact[]>('leads', revision, true)
   const reviews = useData<LeadReview[]>(readOnly ? null : 'leads/reviews', revision, true)
   const [active, select] = useState<LeadReview>()
-  const [notice, setNotice] = useState('')
+  const notify = useToast()
   if (!data || (!readOnly && !reviews.data)) return <Load error={error || reviews.error} />
   return (
     <>
       <Feedback error={error || reviews.error} />
-      {notice && (
-        <p role="status" className="notice">
-          <ShieldCheck />
-          {notice}
-        </p>
-      )}
       {!readOnly && reviews.data && reviews.data.length > 0 && (
         <section className="card">
           <div className="sectionTitle">
@@ -412,10 +454,7 @@ function Contacts({ readOnly = false }: { readOnly?: boolean }) {
               <button
                 className="secondary"
                 aria-describedby={'review-' + r.id}
-                onClick={() => {
-                  setNotice('')
-                  select(r)
-                }}
+                onClick={() => select(r)}
               >
                 Revisar
               </button>
@@ -425,7 +464,7 @@ function Contacts({ readOnly = false }: { readOnly?: boolean }) {
       )}
       <Records
         title="Contatos recebidos"
-        columns={['Nome', 'E-mail e telefone', 'Primeiro contato', 'Último contato']}
+        columns={['Nome', 'E-mail e telefone', 'Mensagem', 'Último contato', 'Ações']}
       >
         {data.length > 0 &&
           data.map((c) => (
@@ -443,11 +482,43 @@ function Contacts({ readOnly = false }: { readOnly?: boolean }) {
               <td className="contactChannels">
                 <Channels person={c} />
               </td>
-              <td data-label="Primeiro contato">
-                <ContactTime value={c.created_at} />
+              <td data-label="Mensagem">
+                {c.message ? <ContactMessage key={c.message} text={c.message} /> : '—'}
               </td>
               <td data-label="Último contato">
                 <ContactTime value={c.last_contact_at} />
+              </td>
+              <td>
+                <div className="contactActions">
+                  {c.phone && /^\+[1-9]\d{1,14}$/.test(c.phone) ? (
+                    <a
+                      className="button whatsapp"
+                      href={'https://wa.me/' + c.phone.slice(1)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={'Abrir WhatsApp de ' + c.name}
+                    >
+                      <MessageCircle />
+                      WhatsApp
+                    </a>
+                  ) : (
+                    <small>Sem telefone</small>
+                  )}
+                  {convert &&
+                    (c.converted ? (
+                      <span className="badge">Paciente cadastrado</span>
+                    ) : (
+                      <button
+                        className="secondary"
+                        disabled={disabled}
+                        onClick={() => convert(c)}
+                        aria-label={'Converter ' + c.name + ' em paciente'}
+                      >
+                        <UserPlus />
+                        Criar paciente
+                      </button>
+                    ))}
+                </div>
               </td>
             </tr>
           ))}
@@ -458,7 +529,7 @@ function Contacts({ readOnly = false }: { readOnly?: boolean }) {
           close={() => select(undefined)}
           saved={() => {
             select(undefined)
-            setNotice('Revisão registrada. Os contatos continuam separados.')
+            notify('Revisão registrada. Os contatos continuam separados.')
             refresh((n) => n + 1)
           }}
         />
@@ -469,18 +540,17 @@ function Contacts({ readOnly = false }: { readOnly?: boolean }) {
 
 function Admin({ creating, close }: { creating: boolean; close: () => void }) {
   const { data, setData, error } = useData<Account[]>(accountsPath)
-  const [notice, setNotice] = useState('')
+  const notify = useToast()
   const [failure, setFailure] = useState('')
   const [pending, setPending] = useState('')
   function saved(account: Account) {
     setData((items) => [account, ...(items ?? [])])
     close()
     setFailure('')
-    setNotice('Cadastro de ' + account.name + ' confirmado.')
+    notify('Cadastro de ' + account.name + ' confirmado.')
   }
   async function toggle(account: Account) {
     setPending(account.psychologist_id)
-    setNotice('')
     setFailure('')
     try {
       const updated = await api<Account>(
@@ -491,7 +561,7 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
       setData((items) =>
         items?.map((item) => (item.psychologist_id === updated.psychologist_id ? updated : item)),
       )
-      setNotice('Conta de ' + updated.name + (updated.active ? ' ativada.' : ' suspensa.'))
+      notify('Conta de ' + updated.name + (updated.active ? ' ativada.' : ' suspensa.'))
     } catch (e) {
       setFailure(message(e))
     } finally {
@@ -502,11 +572,6 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
   return (
     <>
       {creating && <NewAccount close={close} save={saved} />}
-      {notice && (
-        <p className="notice" role="status">
-          {notice}
-        </p>
-      )}
       <Feedback error={failure} />
       <SignupReviews />
       <Records
@@ -565,29 +630,53 @@ export function Panel() {
   const staff = profile?.role === 'staff'
   const coordinator = staff && profile.membership_role !== 'professional'
   const clinical =
-    !!profile && profile.role !== 'admin' && scopedPage && accessible(profile, section.title)
+    !!profile &&
+    profile.role !== 'admin' &&
+    scopedPage &&
+    accessible(profile, section.title) &&
+    !(staff && section.title === 'Contatos')
   useEffect(() => {
     if (clinical && staff && !coordinator && !selected)
       location.replace(section.path + '?professional_id=self')
   }, [clinical, staff, coordinator])
-  const directory = useData<Directory>(clinical ? 'care' : null, 0, true)
+  const staffPage = staff && accessible(profile, section.title) && section.title !== 'Contatos'
+  const staffContactsPage = staff && !staffPage
+  const directory = useData<Directory>(
+    clinical || (staffContactsPage && !coordinator) ? 'care' : null,
+    0,
+    true,
+  )
   const selectedProfessional = directory.data?.choices.find((p) =>
-    selected && selected !== 'self' ? p.id === selected : p.self && !coordinator,
+    !staffContactsPage && selected && selected !== 'self'
+      ? p.id === selected
+      : p.self && !coordinator,
   )
   const readOnly = clinical && !selectedProfessional?.active
   const restricted = profile?.billing_blocked || !!directory.data?.restricted
-  const staffPage = staff && accessible(profile, section.title) && section.title !== 'Contatos'
   const professional = clinical
     ? !!selectedProfessional && (!staff || !!selected)
     : profile?.role === 'psychologist'
-  const summary = useData<Summary>(professional ? 'summary' : null)
-  const [query, setQuery] = useState('')
+  const onContacts = staff
+    ? !staffPage
+    : profile?.role === 'psychologist' && section.title === 'Contatos'
+  const summary = useData<Summary>(professional ? 'summary' : null, 0, !staff && !onContacts)
+  const leads = useData<Contact[]>(onContacts ? 'leads' : null, 0, true)
+  const staffContacts = useData<Pick<Summary, 'contacts'>>(
+    staffPage ? 'leads?count=1' : null,
+    0,
+    true,
+  )
+  const contacts = leads.data?.length ?? staffContacts.data?.contacts ?? summary.data?.contacts
   const onAgenda = section.path === '/painel/agenda'
   const [action, open] = useState<ScheduleAction>()
   const [filter, setFilter] = useState<Filter>('Hoje')
   const [revision, refresh] = useState(0)
   const [chargeRevision, refreshCharges] = useState(0)
   const onCharges = section.title === 'Cobranças'
+  const search = usePatientSearch(
+    professional ? (onCharges ? 'charges/patients' : onAgenda ? 'patients' : null) : null,
+  )
+  const { query } = search
   const charges = useData<ChargeList>(
     professional && (onCharges || section.title === 'Visão Geral') ? 'charges' : null,
     revision + chargeRevision,
@@ -606,7 +695,8 @@ export function Panel() {
     section.title === 'Pacientes' || (!onCharges && !onAgenda && query.trim() !== '')
   const listing = useData<Patient[]>(professional && showPatients ? 'patients' : null, 0, true)
   const [editing, setEditing] = useState<Patient>()
-  const [notice, setNotice] = useState('')
+  const [contact, convert] = useState<Contact>()
+  const notify = useToast()
   const drawer = useRef<HTMLDialogElement>(null)
   const add = useRef<HTMLButtonElement>(null)
   const [creating, setCreating] = useState(false)
@@ -695,9 +785,15 @@ export function Panel() {
         ].sort((a, b) => a.name.localeCompare(b.name)),
     )
     if (!staff) summary.setData((old) => old && { ...old, patients: old.patients + delta })
+    if (contact) {
+      leads.setData((list) =>
+        list?.map((c) => (c.id === contact.id ? { ...c, converted: true } : c)),
+      )
+      convert(undefined)
+    }
     if (action === 'update') refresh((n) => n + 1)
-    setQuery('')
-    setNotice(
+    search.change('')
+    notify(
       { create: 'Cadastro confirmado', update: 'Dados atualizados', delete: 'Cadastro excluído' }[
         action
       ] +
@@ -713,6 +809,7 @@ export function Panel() {
         <Sidebar
           profile={profile}
           count={summary.data?.patients}
+          contacts={contacts}
           sessions={sessions}
           outstanding={outstanding}
           unread={inbox.data?.unread}
@@ -729,6 +826,7 @@ export function Panel() {
         <Sidebar
           profile={profile}
           count={summary.data?.patients}
+          contacts={contacts}
           sessions={sessions}
           outstanding={outstanding}
           unread={inbox.data?.unread}
@@ -767,16 +865,7 @@ export function Panel() {
             ) : (
               <div className="clinicalActions">
                 {(title === 'Visão Geral' || title === 'Pacientes' || onCharges || onAgenda) && (
-                  <div className="search">
-                    <Search size={16} />
-                    <input
-                      type="search"
-                      value={query}
-                      aria-label="Buscar paciente"
-                      placeholder="Buscar paciente…"
-                      onChange={(event) => setQuery(event.target.value)}
-                    />
-                  </div>
+                  <PatientSearch search={search} />
                 )}
                 {!coordinator && (
                   <button
@@ -801,9 +890,14 @@ export function Panel() {
             )}
           </div>
         </header>
-        <main onChange={() => setNotice('')}>
+        <main>
           {staff && !staffPage ? (
-            <Contacts readOnly={profile.membership_role === 'professional'} />
+            <Contacts
+              feed={leads}
+              readOnly={profile.membership_role === 'professional'}
+              convert={coordinator ? undefined : convert}
+              disabled={restricted || !selectedProfessional?.active}
+            />
           ) : admin && finance ? (
             <Billing admin />
           ) : admin ? (
@@ -900,11 +994,6 @@ export function Panel() {
                   </div>
                 </div>
               )}
-              {notice && (
-                <p role="status" className="notice">
-                  {notice}
-                </p>
-              )}
               {schedule.data && schedule.error && (
                 <Feedback error={'Não foi possível atualizar a agenda. ' + schedule.error} />
               )}
@@ -930,7 +1019,7 @@ export function Panel() {
               ) : title === 'Cobranças' ? (
                 <Charges
                   feed={charges}
-                  query={query}
+                  search={search}
                   refresh={() => refreshCharges((n) => n + 1)}
                 />
               ) : title === 'Configurações' ? (
@@ -942,7 +1031,11 @@ export function Panel() {
               ) : title === 'Equipe' ? (
                 <Team />
               ) : title === 'Contatos' ? (
-                <Contacts />
+                <Contacts
+                  feed={leads}
+                  convert={convert}
+                  disabled={restricted || readOnly || !summary.data}
+                />
               ) : clinical && !directory.data ? (
                 <Load error={directory.error} />
               ) : clinical && !selectedProfessional ? (
@@ -962,7 +1055,7 @@ export function Panel() {
                       listing.setData((items) =>
                         items?.map((p) => (p.id === person.id ? { ...p, access: 'invited' } : p)),
                       )
-                      setNotice(
+                      notify(
                         (person.access !== 'inactive' ? 'Convite substituído' : 'Convite gerado') +
                           ' para ' +
                           person.email +
@@ -992,7 +1085,7 @@ export function Panel() {
                       directory.setData((d) => d && { ...d, zone })
                       refresh((n) => n + 1)
                       summary.setData((s) => s && { ...s, availability })
-                      setNotice('Disponibilidade salva.')
+                      notify('Disponibilidade salva.')
                     }}
                   />
                 )
@@ -1008,7 +1101,7 @@ export function Panel() {
                   open={open}
                   filter={filter}
                   setFilter={setFilter}
-                  query={query}
+                  search={search}
                 />
               ) : (
                 <Overview
@@ -1024,7 +1117,7 @@ export function Panel() {
                   close={() => open(undefined)}
                   saved={(text) => {
                     open(undefined)
-                    setNotice(text)
+                    notify(text)
                     refresh((n) => n + 1)
                   }}
                 />
@@ -1042,27 +1135,29 @@ export function Panel() {
                     saved={(message, target) => {
                       open(undefined)
                       setFilter(target)
-                      setQuery('')
-                      setNotice(message)
+                      search.change('')
+                      notify(message)
                       refresh((n) => n + 1)
                     }}
                   />
                 )
               )}
-              {(creating || editing) && (
-                <PatientDialog
-                  limited={staff}
-                  responsible={selectedProfessional?.name}
-                  person={editing}
-                  defaultFee={summary.data?.availability?.fee_cents}
-                  close={() => {
-                    setEditing(undefined)
-                    setCreating(false)
-                  }}
-                  saved={(person) => changed(person, editing ? 'update' : 'create')}
-                />
-              )}
             </>
+          )}
+          {!admin && (creating || editing || contact) && (
+            <PatientDialog
+              contact={contact}
+              limited={staff}
+              responsible={selectedProfessional?.name}
+              person={editing}
+              defaultFee={summary.data?.availability?.fee_cents}
+              close={() => {
+                convert(undefined)
+                setEditing(undefined)
+                setCreating(false)
+              }}
+              saved={(person) => changed(person, editing ? 'update' : 'create')}
+            />
           )}
         </main>
       </div>

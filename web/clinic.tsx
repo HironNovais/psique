@@ -1,24 +1,32 @@
 import { useState } from 'react'
+import { matchesPatient } from './patient-search.tsx'
 import { ExportButton } from './export.tsx'
 import {
   CalendarCheck,
+  MessageCircle,
   Users,
   Clock,
   Wallet,
   UserPlus,
   Pencil,
   Trash2,
-  ShieldCheck,
   ArrowRight,
 } from 'lucide-react'
 import type { Patient, Summary, CalendarData } from '../contracts.ts'
-import { api, message, Feedback, useForm, initials, Modal, localMail } from './common.tsx'
+import {
+  api,
+  message,
+  Feedback,
+  useForm,
+  initials,
+  Modal,
+  localMail,
+  scopeSuffix,
+} from './common.tsx'
 
 import { SessionCard, type ScheduleAction } from './agenda.tsx'
 
 import { money, unpaid, total, type ChargeFeed } from './charges.tsx'
-const inputFee = (cents?: number | null) =>
-  cents == null ? '' : (cents / 100).toFixed(2).replace('.', ',')
 
 export function Overview({
   data,
@@ -138,78 +146,6 @@ export function Overview({
   )
 }
 
-export function PatientDialog({
-  person,
-  defaultFee,
-  limited,
-  responsible,
-  saved,
-  close,
-}: {
-  person?: Patient
-  limited?: boolean
-  responsible?: string
-  defaultFee?: number | null
-  saved: (person: Patient) => void
-  close: () => void
-}) {
-  const { field, submit, pending, error } = useForm<Patient>(
-    person ? 'patients/' + person.id : 'patients',
-    saved,
-    person ? 'PUT' : 'POST',
-  )
-  return (
-    <Modal
-      title={person ? 'Editar paciente' : 'Novo paciente'}
-      subtitle={responsible ? 'Profissional · ' + responsible : 'Cadastro interno do consultório'}
-      close={close}
-      pending={pending}
-    >
-      <form noValidate autoComplete="off" onSubmit={submit}>
-        {field('name', 'Nome completo', { defaultValue: person?.name })}
-        {(!person || !limited) &&
-          field('email', 'E-mail', { type: 'email', defaultValue: person?.email })}
-        <div className="pair">
-          {!limited &&
-            field('fee', 'Valor da sessão (R$)', {
-              inputMode: 'decimal',
-              placeholder: 'Opcional',
-              required: false,
-              defaultValue: inputFee(person ? person.fee_cents : defaultFee),
-            })}
-          {field('frequency', 'Frequência', {
-            defaultValue: person?.frequency,
-            choices: (
-              <>
-                <option>Semanal</option>
-                <option>Quinzenal</option>
-                <option>Avulsa</option>
-              </>
-            ),
-          })}
-        </div>
-        <div className="notice">
-          <ShieldCheck />
-          {limited
-            ? 'O titular gerencia o e-mail e o acesso ao portal.'
-            : person
-              ? 'Alterar o e-mail encerra o acesso ao portal e exige um novo convite.'
-              : 'Depois de cadastrar, envie o convite pela lista de pacientes.'}
-        </div>
-        <Feedback error={error} />
-        <div className="actions">
-          <button type="button" disabled={pending} onClick={close}>
-            Cancelar
-          </button>
-          <button className="primary" disabled={pending}>
-            {pending ? 'Salvando…' : person ? 'Salvar alterações' : 'Cadastrar'}
-          </button>
-        </div>
-      </form>
-    </Modal>
-  )
-}
-
 function DeletePatient({
   person,
   close,
@@ -308,13 +244,30 @@ export function Patients({
             : 'Enviar convite'}
       </button>
     )
+  const whatsapp = (person: Patient, label = false) =>
+    !coordinator &&
+    !readOnly &&
+    person.has_mobile && (
+      <a
+        className="button whatsapp"
+        title="Abrir WhatsApp"
+        aria-label={'Abrir WhatsApp de ' + person.name}
+        href={'/api/patients/' + person.id + '/whatsapp' + scopeSuffix}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <MessageCircle />
+        {label && 'WhatsApp'}
+      </a>
+    )
+  const matches = matchesPatient(query)
   const rows = items.filter(
     (person) =>
       (access === 'Todos' ||
         (access === 'Ativo'
           ? person.access === 'active'
           : person.access !== 'active' && person.access !== 'inactive')) &&
-      (person.name + ' ' + person.email).toLowerCase().includes(query.trim().toLowerCase()),
+      matches(person),
   )
   return (
     <>
@@ -390,6 +343,7 @@ export function Patients({
                       <div>
                         <strong>{person.name}</strong>
                         <small>{person.email}</small>
+                        {whatsapp(person, true)}
                         {inviteButton(person)}
                       </div>
                     </div>
@@ -423,6 +377,7 @@ export function Patients({
                   {!coordinator && (
                     <td>
                       <div className="actions">
+                        {whatsapp(person)}
                         <ExportButton person={person} limited={limited} />
                         {!readOnly && (
                           <button

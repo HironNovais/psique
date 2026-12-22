@@ -1,7 +1,10 @@
+import { useToast } from './toast.tsx'
 import { useEffect, useState } from 'react'
 import { CreditCard, ExternalLink, RefreshCw } from 'lucide-react'
 import type { BillingPolicy, Membership, Bill, Finance } from '../contracts.ts'
 import { api, Feedback, Load, message, Modal, useData, useForm } from './common.tsx'
+import { validTaxId } from '../server/tax-id.ts'
+import { formatCnpj, formatCpf, maskDocument } from './document-mask.ts'
 
 const money = (amount: number) =>
   (amount / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -16,6 +19,8 @@ const label = {
 }
 const status = { ACTIVE: 'Ativa', INACTIVE: 'Inativa', DELETED: 'Removida', EXPIRED: 'Expirada' }
 const resource = (person: Membership) => 'admin/subscriptions/' + person.psychologist_id
+const invoicePath = (bill: Bill) => '/api/subscription/invoices/' + bill.id
+const canPay = (bill: Bill) => bill.payable && (bill.state === 'open' || bill.state === 'late')
 
 function PolicyDialog({
   rule,
@@ -436,10 +441,17 @@ function Order({
 }: {
   offer: Finance
   close: () => void
-  finish: () => void
+  finish: (result: { confirmed: boolean; rejected?: boolean; ticket?: string }) => void
 }) {
-  const [method, choose] = useState<keyof typeof methods>('PIX')
+  const [method, choose] = useState<keyof typeof methods>(offer.directPix ? 'PIX' : 'BOLETO')
   const [accepted, accept] = useState(false)
+  const [cnpj, setCnpj] = useState(false)
+  const [documentValue, setDocumentValue] = useState('')
+  const [touched, setTouched] = useState(false)
+  const size = cnpj ? 14 : 11
+  const complete = documentValue.length === size
+  const valid = complete && validTaxId(documentValue)
+  const kind = cnpj ? 'CNPJ' : 'CPF'
   const form = useForm('subscription/order', finish, 'POST', {
     ...offer.price,
     previous: offer.accounts[0].ticket ?? undefined,
@@ -454,7 +466,17 @@ function Order({
       close={close}
       pending={form.pending}
     >
-      <form autoComplete="off" onSubmit={form.submit}>
+      <form
+        autoComplete="off"
+        onSubmit={(event) => {
+          if (!valid) {
+            event.preventDefault()
+            setTouched(true)
+            return
+          }
+          return form.submit(event)
+        }}
+      >
         <div className="billPlan">
           <div>
             <small>Mensalidade</small>
@@ -475,8 +497,8 @@ function Order({
               accept(false)
             }}
           >
-            <option value="PIX">Pix</option>
-            <option value="BOLETO">Boleto</option>
+            {offer.directPix && <option value="PIX">Pix</option>}
+            <option value="BOLETO">{offer.directPix ? 'Boleto' : 'Boleto com opção de Pix'}</option>
             {offer.card && <option value="CREDIT_CARD">Cartão de crédito</option>}
           </select>
         </label>
@@ -485,20 +507,78 @@ function Order({
             Informe o cartão somente no checkout do Asaas. A primeira cobrança pode ocorrer ao
             concluir o checkout. As próximas tentativas de pagamento serão automáticas.
           </p>
+        ) : method === 'BOLETO' && !offer.directPix ? (
+          <p>
+            Ao confirmar, você irá para a fatura do Asaas. Pague por boleto ou Pix, se disponível.
+            Não há débito automático.
+          </p>
         ) : (
           <p>
-            Abra a fatura do Asaas para pagar cada mensalidade por {methods[method]}. O pagamento
-            exige sua ação a cada mês.
+            Ao confirmar, você irá para a fatura do Asaas. Pague por {methods[method]} a cada mês.
           </p>
         )}
-        {form.field('document', 'CPF ou CNPJ do titular', {
-          autoComplete: 'off',
-          placeholder: 'Ex. 12.ABC.345/01DE-35',
-        })}
+        <div className="orderDocument">
+          <div>
+            <label htmlFor="document-kind">Tipo</label>
+            <select
+              id="document-kind"
+              disabled={form.pending}
+              value={kind}
+              onChange={(event) => {
+                setCnpj(event.target.value === 'CNPJ')
+                setDocumentValue('')
+                setTouched(false)
+                form.clearFieldError('document')
+              }}
+            >
+              <option>CPF</option>
+              <option>CNPJ</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="document">{kind} do titular</label>
+            <input
+              key={kind}
+              name="document"
+              id="document"
+              required
+              disabled={form.pending}
+              autoComplete="off"
+              inputMode={cnpj ? 'text' : 'numeric'}
+              maxLength={cnpj ? 18 : 14}
+              placeholder={cnpj ? '00.000.000/0000-00' : '000.000.000-00'}
+              aria-invalid={(!valid && (complete || touched)) || !!form.errors.document}
+              aria-describedby="document-error"
+              onChange={(event) => {
+                const input = event.currentTarget
+                maskDocument(input, event.nativeEvent, cnpj ? formatCnpj : formatCpf)
+                setDocumentValue(input.value.replace(/[.\/-]/g, ''))
+                form.clearFieldError('document')
+              }}
+              onBlur={() => setTouched(true)}
+            />
+            <small id="document-error" className="error" aria-live="polite">
+              {form.errors.document?.[0] ??
+                (!valid &&
+                  (complete || touched) &&
+                  (complete
+                    ? 'Confira os dígitos do ' + kind + '.'
+                    : cnpj
+                      ? 'Informe os 14 caracteres do CNPJ.'
+                      : 'Informe os 11 números do CPF.'))}
+            </small>
+          </div>
+        </div>
         <p>
           O documento é enviado ao Asaas para criar o cadastro de cobrança. O Psique não guarda o
           número.
         </p>
+        {offer.accounts[0].trial?.state === 'active' && (
+          <p className="notice">
+            A confirmação do primeiro pagamento encerra a avaliação gratuita. Os dias restantes não
+            são somados ao plano.
+          </p>
+        )}
         <label className="teamConsent">
           <input
             required
@@ -515,7 +595,7 @@ function Order({
           <button type="button" disabled={form.pending} onClick={close}>
             Cancelar
           </button>
-          <button className="primary" disabled={!accepted || form.pending}>
+          <button className="primary" disabled={!valid || !accepted || form.pending}>
             {form.pending ? 'Solicitando…' : 'Confirmar contratação'}
           </button>
         </div>
@@ -539,14 +619,14 @@ function Offer({ data, open }: { data: Finance; open: () => void }) {
           </p>
         </>
       )}
-      {active && (
-        <p>
-          Você poderá contratar ao término da avaliação. Nenhuma cobrança será criada durante o
-          período gratuito.
-        </p>
-      )}
-      {!active && data.price && data.enabled && (
+      {data.price && data.enabled && (
         <>
+          {active && (
+            <p>
+              Você pode contratar agora. A avaliação termina quando o primeiro pagamento for
+              confirmado.
+            </p>
+          )}
           <p>
             Primeiro vencimento em {date(data.today)}. Pix e boleto exigem pagamento a cada mês.{' '}
             {data.card
@@ -739,6 +819,8 @@ function OrderStatus({
   enabled: boolean
 }) {
   const expired = ['EXPIRED', 'CANCELED'].includes(a.checkout_state ?? '')
+  const current = a.invoices.filter((i) => !i.previous)
+  const pending = current.find((i) => i.initial && canPay(i))
   return (
     <div className="offerInfo">
       {a.method && <p>Forma de pagamento · {methods[a.method]}</p>}
@@ -760,12 +842,21 @@ function OrderStatus({
           </a>
         </>
       ) : a.phase === 'rejected' ? (
-        <p>A solicitação foi recusada. Confira o preço e os dados antes de contratar novamente.</p>
+        <p>
+          O Asaas cadastrou o pagador, mas recusou a contratação. Nenhuma fatura foi gerada.
+          {a.method === 'PIX'
+            ? ' Na nova contratação, escolha boleto e confira se a fatura oferece Pix.'
+            : ' Consulte o suporte antes de tentar novamente.'}
+        </p>
       ) : a.status && a.status !== 'ACTIVE' ? (
         <p>Recorrência encerrada ou inativa. Confira as pendências abaixo.</p>
       ) : a.converted ? (
         <p>Primeira mensalidade confirmada.</p>
-      ) : a.invoices.some((i) => i.state === 'other') ? (
+      ) : pending && !a.failed ? (
+        <a className="button primary" href={invoicePath(pending)}>
+          Pagar no Asaas <ExternalLink />
+        </a>
+      ) : current.some((i) => i.state === 'other') ? (
         <p>
           Pagamento sem confirmação vigente. Confira o histórico e solicite revisão antes de
           prosseguir.
@@ -782,9 +873,7 @@ function OrderStatus({
               ? 'A solicitação aguarda conciliação. Não repita a contratação.'
               : a.method === 'CREDIT_CARD'
                 ? 'Aguardando confirmação da assinatura e do pagamento pelo Asaas.'
-                : a.invoices.length
-                  ? 'Use a fatura abaixo para pagar. A ativação depende da conciliação.'
-                  : 'Aguardando a fatura do Asaas.'}
+                : 'Aguardando a primeira fatura do Asaas. Atualize a situação em alguns instantes.'}
           </p>
         )
       )}
@@ -833,7 +922,7 @@ function State({ account: a }: { account: Membership }) {
       {a.failed && (
         <small role="alert">
           {a.phase === 'rejected'
-            ? 'Confira os dados do plano.'
+            ? 'Contratação recusada pelo Asaas.'
             : 'Conciliação pendente. Confira o Asaas antes de prosseguir.'}
         </small>
       )}
@@ -914,15 +1003,25 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
                   </td>
                   {!admin && (
                     <td>
-                      {i.payable ? (
+                      {canPay(i) ? (
                         <a
                           className="button secondary"
                           target="_blank"
                           rel="noreferrer"
-                          href={'/api/subscription/invoices/' + i.id}
+                          href={invoicePath(i)}
                         >
                           <ExternalLink />
                           Abrir fatura
+                        </a>
+                      ) : i.state === 'paid' && i.viewable ? (
+                        <a
+                          className="button secondary"
+                          target="_blank"
+                          rel="noreferrer"
+                          href={invoicePath(i) + '/paid'}
+                        >
+                          <ExternalLink />
+                          Ver fatura paga
                         </a>
                       ) : i.state === 'open' || i.state === 'late' ? (
                         <small>Link indisponível</small>
@@ -949,7 +1048,7 @@ export function Billing({
   onAccount?: (a: Membership) => void
 }) {
   const [version, reload] = useState(0)
-  const { data, error } = useData<Finance>('subscription', version, true)
+  const { data, setData, error } = useData<Finance>('subscription', version, true)
   useEffect(() => {
     if (data?.accounts[0] && !admin) {
       onAccount?.(data.accounts[0])
@@ -959,9 +1058,46 @@ export function Billing({
   const [editingPolicy, editPolicy] = useState<BillingPolicy>()
   const [decision, decide] = useState<Decision>()
   const [order, select] = useState<Finance>()
+  const [payment, setPayment] = useState<{ ticket: string; until: number }>()
+  // Só o aceite nesta tela inicia a navegação. Voltar do Asaas não reabre a fatura.
+  useEffect(() => {
+    const account = data?.accounts[0]
+    if (!payment || !account || account.ticket !== payment.ticket) return
+    if (
+      account.failed ||
+      account.stopping ||
+      account.status !== 'ACTIVE' ||
+      account.method === 'CREDIT_CARD' ||
+      Date.now() >= payment.until ||
+      document.hidden
+    ) {
+      setPayment(undefined)
+      return
+    }
+    const first = account.invoices.find((i) => i.initial && !i.previous)
+    if (first && (canPay(first) || first.state !== 'open')) {
+      setPayment(undefined)
+      if (canPay(first)) window.location.assign(invoicePath(first))
+      return
+    }
+    // A emissão pode chegar pelo webhook depois da assinatura. Só releia o painel.
+    let active = true
+    const timer = window.setTimeout(async () => {
+      try {
+        const updated = await api<Finance>('subscription')
+        if (active) setData(updated)
+      } catch {
+        if (active) setPayment(undefined)
+      }
+    }, 2000)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [payment, data, setData])
   const [working, busy] = useState(false)
   const [failure, fail] = useState('')
-  const [notice, notify] = useState('')
+  const notify = useToast()
   function finish(confirmed: boolean) {
     select(undefined)
     fail('')
@@ -969,12 +1105,12 @@ export function Billing({
       confirmed
         ? 'Assinatura conciliada com o Asaas.'
         : 'Confira a situação da assinatura antes de prosseguir.',
+      confirmed ? 'success' : 'info',
     )
     reload((v) => v + 1)
   }
   async function sync(a: Membership) {
     busy(true)
-    notify('')
     fail('')
     try {
       const result = await api<{ confirmed: boolean }>(
@@ -983,7 +1119,8 @@ export function Billing({
       )
       if (admin) finish(result.confirmed)
       else {
-        notify(result.confirmed ? 'Situação atualizada.' : 'Aguardando conciliação do Asaas.')
+        if (result.confirmed) notify('Situação atualizada.')
+        else notify('Aguardando conciliação do Asaas.', 'info')
         reload((v) => v + 1)
       }
     } catch (e) {
@@ -1015,17 +1152,17 @@ export function Billing({
         <Order
           offer={order}
           close={() => select(undefined)}
-          finish={() => {
+          finish={({ confirmed, rejected, ticket }) => {
             select(undefined)
-            notify('Solicitação registrada. Confira a situação e o próximo passo abaixo.')
+            if (rejected)
+              notify('Contratação recusada pelo Asaas. Nenhuma fatura foi gerada.', 'info')
+            else if (confirmed && ticket) {
+              setPayment({ ticket, until: Date.now() + 12000 })
+              notify('Assinatura criada. Aguardando a fatura do Asaas.', 'info')
+            } else notify('Aguardando confirmação do Asaas. Confira a situação abaixo.', 'info')
             reload((v) => v + 1)
           }}
         />
-      )}
-      {notice && (
-        <p role="status" className="notice">
-          {notice}
-        </p>
       )}
       <Feedback error={failure || error} />
       {data.sandbox && (
@@ -1219,7 +1356,7 @@ export function Billing({
                       <small>Mensalidade</small>
                       <strong>{money(a.cents!)}</strong>
                     </div>
-                    {!a.stopping && a.next_due && (
+                    {!a.stopping && a.phase !== 'rejected' && a.next_due && (
                       <div>
                         <small>Vencimento do plano</small>
                         <strong>{date(a.next_due)}</strong>

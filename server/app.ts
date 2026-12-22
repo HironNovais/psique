@@ -7,7 +7,7 @@ import { careAccess } from './care.ts'
 import { type SignupSettings, signupRoutes, signupReviewRoutes } from './signup.ts'
 import { teamRoutes } from './team.ts'
 import { allowed, type Permission, registerPractice, directoryFields } from './organizations.ts'
-import { receiveLead, pendingReviews, keepSeparate } from './leads.ts'
+import { contactCount, receiveLead, pendingReviews, keepSeparate } from './leads.ts'
 import { withCreationAccess } from './db.ts'
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify'
 import cookie from '@fastify/cookie'
@@ -145,6 +145,10 @@ export async function createApp(
           .code(400)
           .send({ message: 'Revise os campos.', fields: z.flattenError(error).fieldErrors })
       }
+      if (error.constraint === 'patient_cpf_locked')
+        return reply.code(409).send({ message: 'O CPF já foi registrado e não pode ser alterado.' })
+      if (error.constraint === 'patient_source_lead')
+        return reply.code(409).send({ message: 'Este contato já foi convertido em paciente.' })
       if (
         error.code === '23505' &&
         ['accounts_email_key', 'professional_profiles_crp_key', 'unique_patient_email'].includes(
@@ -266,6 +270,7 @@ export async function createApp(
     async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
     mail,
     clock,
+    today,
   )
   receiverRoutes(
     app,
@@ -346,12 +351,19 @@ export async function createApp(
   app.get('/api/leads', async (req, reply) => {
     const user = await authorize(req, reply, 'contacts')
     if (!user) return
-    z.strictObject({}).parse(req.query)
+    const { count } = z.strictObject({ count: z.literal('1').optional() }).parse(req.query)
+    if (count) return (await db.query(contactCount, [user.organization_id])).rows[0]
     return (
       await db.query(
-        `SELECT id,name,email,phone,created_at,last_contact_at,legacy_review FROM leads
-         WHERE psychologist_id=$1 AND merged_into IS NULL ORDER BY last_contact_at DESC,id`,
-        [user.organization_id],
+        `SELECT l.id,l.name,l.email,l.phone,l.created_at,l.last_contact_at,l.legacy_review,
+           (SELECT e.message FROM lead_events e WHERE e.psychologist_id=l.psychologist_id
+             AND e.lead_id=l.id AND e.message IS NOT NULL ORDER BY e.sequence DESC LIMIT 1) AS message,
+           EXISTS (SELECT FROM patients p WHERE p.psychologist_id=l.psychologist_id
+             AND p.source_lead_id=l.id AND ($2='owner' OR ($2='professional' AND
+               p.professional_id=(SELECT account_id FROM sessions WHERE token_hash=$3)))) AS converted
+         FROM leads l WHERE l.psychologist_id=$1 AND l.merged_into IS NULL
+         ORDER BY l.last_contact_at DESC,l.id`,
+        [user.organization_id, user.membership_role, tokenHash(req.cookies.psique!)],
       )
     ).rows
   })

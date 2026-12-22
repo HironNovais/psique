@@ -96,7 +96,11 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
     call('patients' + self, p, { ...assigned, email: 'three@example.test' }),
     201,
   )
-  assert.deepEqual(Object.keys(z).sort(), ['email', 'frequency', 'id', 'name'])
+  assert.deepEqual(Object.keys(z).sort(), ['email', 'frequency', 'has_mobile', 'id', 'name'])
+  assert.equal(z.has_mobile, false)
+  const chat = 'patients/' + y.id + '/whatsapp'
+  await status(call(chat + self, p), 404)
+  for (const actor of [s, m]) await status(call(chat + target, actor), 403)
   await status(call('patients/' + x.id + self, p), 404)
   await status(call('patients/' + y.id, a), 404)
   await status(call('patients/' + y.id + self, p, assigned, 'PUT'), 400)
@@ -114,6 +118,23 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   await status(call('appointments' + target, a, book(x.id)), 400)
   await status(call('appointments' + self, p, book(x.id)), 400)
   await status(call('appointments', a, book(y.id)), 400)
+  await status(call('appointments' + target, s, book(y.id)), 409)
+  assert.deepEqual(await status(call('appointments/patients' + target, s), 200), [])
+  await status(call('patients/' + y.id + '/invite', a, {}), 409)
+  await status(call('patients/' + y.id + '/invite' + target, a, {}), 202)
+  const letter = JSON.parse(await readFile(join(outbox, (await readdir(outbox))[0]), 'utf8'))
+  assert.equal(letter.professional, 'Equipe de teste')
+  const password = secret()
+  await status(
+    call('portal/activate', '', {
+      token: letter.path.split('#')[1],
+      password,
+      confirmation: password,
+    }),
+    200,
+  )
+  await db.query("UPDATE patients SET portal_password='fixture' WHERE id IN ($1,$2)", [x.id, z.id])
+  assert.equal((await status(call('appointments/patients' + target, s), 200)).length, 2)
   const connect = async (actor: string, subject: string, code = 200) => {
     control.subject = subject
     const route = (await status(call('google/start' + self, actor, {}), 200)).url
@@ -158,25 +179,114 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   assert.deepEqual(choices.map((c: { fee_cents: number }) => c.fee_cents).sort(), [1000, 2500])
   for (const actor of [s, m, p]) {
     await status(call('charges', actor), 403)
+    await status(call('charges/patients', actor), 403)
     await status(call('patients/' + y.id + '/invite' + target, actor, {}), 403)
   }
-  await status(call('patients/' + y.id + '/invite', a, {}), 409)
-  await status(call('patients/' + y.id + '/invite' + target, a, {}), 202)
-  const letter = JSON.parse(await readFile(join(outbox, (await readdir(outbox))[0]), 'utf8'))
-  assert.equal(letter.professional, 'Equipe de teste')
-  const password = secret()
-  await status(
-    call('portal/activate', '', {
-      token: letter.path.split('#')[1],
-      password,
-      confirmation: password,
-    }),
-    200,
-  )
   const portal = (
     await call('portal/login', '', { email: assigned.email, password, psychologist_id: org })
   ).cookies[0].value
   const me = await status(call('portal/me', portal), 200)
+  const profile = 'portal/profile'
+  const detail = 'patients/' + y.id
+  const firstProfile = await status(call(profile, portal), 200)
+  const personal = { name: assigned.name, profile_revision: firstProfile.profile_revision }
+  for (const bad of [
+    { fee: '8' },
+    { frequency: 'Avulsa' },
+    { email: 'outro@example.test' },
+    { patient_id: x.id },
+    { birth_date: '2032-03-02' },
+    { birth_date: '2001-02-29' },
+    { cpf: '1234567890' },
+    { cpf: '123456789012' },
+    { cpf: '1234567890a' },
+    { photo: 'data:image/jpeg;base64,AAAA' },
+    { emergency_name: 'Sem telefone' },
+    { mobile: '0000' },
+  ])
+    await status(call(profile, portal, { ...personal, ...bad }, 'PUT'), 400)
+  await status(call(profile, secret()), 401)
+  await status(call(profile + '?patient_id=' + x.id, portal), 400)
+  const record = await status(
+    call(
+      profile,
+      portal,
+      {
+        ...personal,
+        cpf: '000.000.000-00',
+        mobile: '(11) 98888-1234',
+        birth_date: '2000-02-29',
+        address: 'Rua de Teste, 23',
+        emergency_name: 'Contato fictício',
+        emergency_phone: '(11) 98765-4321',
+      },
+      'PUT',
+    ),
+    200,
+  )
+  assert.equal(record.registration.cpf, '00000000000')
+  assert.equal((await call(chat + self, p)).headers.location, 'https://wa.me/5511988881234')
+  assert.equal((await call(chat + target, a)).statusCode, 302)
+  await status(call(chat, b), 404)
+  await status(call(chat, a), 404)
+  const patientsList = await call('patients' + self, p)
+  assert.doesNotMatch(patientsList.body, /988881234/)
+  assert.equal(patientsList.json().find((r: { id: string }) => r.id === y.id).has_mobile, true)
+  assert.equal(record.registration.emergency_phone, '+5511987654321')
+  assert.equal(record.profile_revision, personal.profile_revision + 1)
+  await status(call(profile, portal, { ...personal, address: 'Outro endereço' }, 'PUT'), 409)
+  await status(call(detail + target, a, { ...assigned, fee: '', ...personal }, 'PUT'), 409)
+  await status(
+    call(
+      profile,
+      portal,
+      { ...personal, profile_revision: record.profile_revision, cpf: '' },
+      'PUT',
+    ),
+    409,
+  )
+  await status(call(detail, b), 404)
+  for (const actor of [s, m]) {
+    assert.equal('registration' in (await status(call(detail + target, actor), 200)), false)
+  }
+  assert.equal('registration' in me, false)
+  assert.ok(!(await call('patients' + target, a)).body.includes('Contato fictício'))
+  assert.deepEqual((await status(call(detail + self, p), 200)).registration, record.registration)
+  await status(
+    call(
+      detail + self,
+      p,
+      {
+        name: assigned.name,
+        frequency: 'Semanal',
+        profile_revision: record.profile_revision,
+        occupation: 'Exemplo',
+      },
+      'PUT',
+    ),
+    200,
+  )
+  const edited = await status(call(profile, portal), 200)
+  assert.equal(edited.registration.occupation, 'Exemplo')
+  assert.equal(edited.registration.address, record.registration.address)
+  const prior = (
+    await call('portal/login', '', { email: assigned.email, password, psychologist_id: org })
+  ).cookies[0].value
+  const fresh = secret()
+  const change = { current: password, password: fresh, confirmation: fresh }
+  await status(call('portal/password', portal, { ...change, current: 'inválida' }, 'PUT'), 400)
+  await status(call('portal/password', portal, { ...change, confirmation: 'outra' }, 'PUT'), 400)
+  await status(call('portal/password', portal, change, 'PUT'), 200)
+  await status(call(profile, prior), 401)
+  await status(call(profile, portal), 200)
+  await status(
+    call('portal/login', '', { email: assigned.email, password, psychologist_id: org }),
+    401,
+  )
+  await status(
+    call('portal/login', '', { email: assigned.email, password: fresh, psychologist_id: org }),
+    200,
+  )
   assert.equal(me.professional_active, true)
   assert.equal(me.professional, 'Equipe de teste')
   assert.ok(!JSON.stringify(me).includes(automated))

@@ -9,6 +9,8 @@ import { z } from 'zod'
 import { sessionRequest } from '../contracts.ts'
 import { accessRoutes, portalToken, viewer } from './portal-access.ts'
 import type { AuthorizeCare } from './care.ts'
+import { personalRecord, recordOptions, registrationPatch, staleRecord } from './patient-record.ts'
+import { transaction } from './owner-access.ts'
 
 const expired = { message: 'Entre novamente no portal.' }
 export async function portalRoutes(
@@ -20,6 +22,49 @@ export async function portalRoutes(
   owner: AuthorizeCare,
 ) {
   await accessRoutes(app, db, mail, owner)
+  app.get('/api/portal/profile', async (req, reply) => {
+    z.strictObject({}).parse(req.query)
+    const {
+      rows: [record],
+    } = await db.query(
+      `WITH v AS (${viewer})
+       SELECT v.name,v.email,v.frequency,p.registration,p.profile_revision FROM v
+       JOIN patients p ON p.psychologist_id=v.psychologist_id AND p.id=v.id`,
+      [portalToken(req)],
+    )
+    return record ?? reply.code(401).send(expired)
+  })
+  app.put('/api/portal/profile', recordOptions, async (req, reply) => {
+    z.strictObject({}).parse(req.query)
+    const input = personalRecord.parse(req.body)
+    const token = portalToken(req)
+    const {
+      rows: [session],
+    } = await db.query(viewer, [token])
+    if (!session) return reply.code(401).send(expired)
+    const today = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: session.calendar_zone ?? zone,
+    }).format(clock())
+    const patch = await registrationPatch(input, today, true)
+    const record = await transaction(db, async (tx) => {
+      const {
+        rows: [who],
+      } = await tx.query(viewer + ' FOR SHARE OF a,s FOR UPDATE OF p', [token])
+      if (!who) return null
+      const {
+        rows: [saved],
+      } = await tx.query(
+        `UPDATE patients SET name=$3, registration=jsonb_strip_nulls(registration || $4::jsonb)
+         WHERE psychologist_id=$1 AND id=$2 AND profile_revision=$5
+         RETURNING name,email,frequency,registration,profile_revision`,
+        [who.psychologist_id, who.id, input.name, patch, input.profile_revision],
+      )
+      return saved ?? 'stale'
+    })
+    if (!record) return reply.code(401).send(expired)
+    if (record === 'stale') return reply.code(409).send(staleRecord)
+    return record
+  })
   const [before, after] = callWindow()
   app.get('/api/portal/appointments/:id/call', async (req, reply) => {
     z.strictObject({}).parse(req.query)

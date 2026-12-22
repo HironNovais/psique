@@ -91,6 +91,7 @@ button,
 button,
 .button,
 input,
+#contato textarea,
 select {
   border-radius: 12px;
   font: inherit;
@@ -320,14 +321,24 @@ label {
   margin-bottom: 6px;
 }
 input,
+#contato textarea,
 select {
   width: 100%;
   min-width: 0;
 }
+#contato textarea {
+  display: block;
+  resize: vertical;
+}
+#message-help {
+  margin-top: 8px;
+}
+#contato textarea::placeholder,
 input::placeholder {
   color: var(--muted);
 }
 input:focus,
+#contato textarea:focus,
 select:focus {
   border-color: var(--primary);
   box-shadow: 0 0 0 3px #7c5cfa26;
@@ -341,13 +352,54 @@ select:focus {
   padding: 12px;
   color: var(--muted);
 }
-.notice svg,
-.success svg {
+.notice svg {
   color: var(--dark);
 }
-.success {
-  display: grid;
-  gap: 12px;
+.toast {
+  --toast-offset: -8px;
+  position: fixed;
+  z-index: 10;
+  top: calc(16px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(440px, calc(100% - 24px));
+  width: max-content;
+}
+.toast:has(button) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 16px;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 8px 28px #37257b24, var(--shadow);
+  font-size: 13px;
+  font-weight: 600;
+}
+.toast > svg {
+  color: var(--action);
+}
+.toast button {
+  color: var(--muted);
+}
+@media (max-width: 1023px) {
+  .toast {
+    --toast-offset: 8px;
+    top: auto;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .toast:has(button) {
+    animation: toast-in 180ms ease-out;
+  }
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, var(--toast-offset));
+    }
+  }
 }
 .error {
   color: #a51439;
@@ -604,6 +656,7 @@ dialog form {
     padding: 28px;
   }
   input,
+  #contato textarea,
   select {
     font-size: 16px;
   }
@@ -750,6 +803,37 @@ nav .button[aria-current] {
   width: 224px;
   max-width: 100%;
   background: #f7f5ff;
+}
+.patientOptions {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 2;
+  width: min(320px, 100vw - 2 * var(--pad));
+  min-width: 100%;
+  max-height: min(310px, 42dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: white;
+  box-shadow: 0 8px 24px #1e1b2e1a;
+}
+.patientOptions button,
+.patientOptions p {
+  display: block;
+  width: 100%;
+  padding: 9px 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.patientOptions button {
+  color: inherit;
+}
+.patientOptions button[aria-selected='true'] {
+  background: var(--soft);
+  color: var(--dark);
 }
 .patientTable {
   overflow-x: auto;
@@ -1041,6 +1125,119 @@ nav .button[aria-current] {
   display: grid;
   gap: 16px;
   padding: 24px;
+}
+dialog:has(.bookingForm) {
+  width: min(802px, 100% - 32px);
+}
+.bookingLayout,
+.bookingFields,
+.bookingTimes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 14px;
+}
+.bookingLayout {
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 1.1fr);
+  gap: 24px;
+}
+.bookingFields .pair label {
+  margin-bottom: 0;
+}
+.bookingFields label > :is(input, select) {
+  margin-top: 6px;
+}
+.bookingTimes {
+  padding: 16px;
+  background: #faf9ff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  gap: 12px;
+}
+.weekBrowse {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.weekBrowse strong::first-letter {
+  text-transform: uppercase;
+}
+.weekBrowse button {
+  background: transparent;
+  color: var(--dark);
+}
+.weekDays,
+.freeTimes {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.freeTimes {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  max-height: 194px;
+  overflow-y: auto;
+  padding: 5px;
+  margin: -5px;
+}
+.weekDays button,
+.freeTimes button {
+  padding: 6px 0;
+  min-width: 0;
+  border: 1px solid var(--border);
+  color: var(--dark);
+  border-radius: 10px;
+}
+.weekDays button {
+  flex-direction: column;
+  gap: 2px;
+}
+.weekDays span {
+  font-size: 11px;
+}
+.freeTimes button {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.bookingTimes button:enabled:hover {
+  background: var(--soft);
+}
+.bookingTimes button[aria-pressed='true']:enabled {
+  background: var(--action);
+  color: white;
+  border-color: var(--action);
+}
+.bookingTimes button:disabled {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+  cursor: default;
+}
+@media (max-width: 749px) {
+  dialog:has(.bookingForm) {
+    width: min(460px, 100% - 16px);
+  }
+  .bookingForm {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+  .bookingLayout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .bookingFields {
+    gap: 10px;
+  }
+  .bookingTimes {
+    padding: 10px;
+    gap: 6px;
+  }
+  .weekDays {
+    gap: 3px;
+  }
+  .bookingForm .actions button {
+    padding-inline: 10px;
+  }
 }
 @media (max-width: 639px) {
   .session,
@@ -1365,12 +1562,70 @@ nav .button[aria-current] {
   padding: 10px 0;
 }
 
-@media (min-width: 840px) {
+.contactMessage {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.leadSnapshot .contactMessage {
+  display: block;
+  margin-top: 8px;
+}
+.messageToggle {
+  min-height: 32px;
+  padding: 0 2px;
+  color: var(--dark);
+  font-size: 12px;
+}
+.contactActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.button.whatsapp {
+  background: #ecfdf5;
+  color: #06634a;
+  border-color: #a7f3d0;
+}
+.button.whatsapp:hover {
+  background: #d1fae5;
+}
+td:last-child .contactActions button,
+.contactActions .button {
+  padding-inline: 10px;
+  margin: 0;
+  font-size: 12px;
+  width: auto;
+}
+@media (min-width: 801px) {
+  table:has(.contactChannels) :is(td, th) {
+    padding-inline: 12px;
+  }
   table:has(.contactChannels) th:first-child {
-    width: 22%;
+    width: 15%;
   }
   table:has(.contactChannels) th:nth-child(2) {
-    width: 34%;
+    width: 20%;
+  }
+  table:has(.contactChannels) th:nth-child(4) {
+    width: 15%;
+  }
+  table:has(.contactChannels) th:last-child {
+    width: 26%;
+  }
+}
+@media (max-width: 800px) {
+  td[data-label='Mensagem']::before {
+    display: block;
+    margin-bottom: 3px;
+  }
+  .contactActions {
+    justify-content: flex-start;
+    padding-top: 4px;
+  }
+  .contactActions :is(button, a) {
+    flex: auto;
   }
 }
 @media (max-width: 389px) {
@@ -1385,6 +1640,19 @@ nav .button[aria-current] {
   }
 }
 
+.orderDocument {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 12px;
+}
+.orderDocument small:empty {
+  display: none;
+}
+@media (max-width: 420px) {
+  .orderDocument {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .teamConsent {
   display: flex;
   align-items: center;
@@ -1411,6 +1679,41 @@ nav .button[aria-current] {
 }
 .teamTable .actions button {
   margin: 0;
+}
+.teamTable .teamProfileLink {
+  min-height: 32px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--dark);
+}
+dialog:has(.teamProfile) {
+  width: min(620px, 100% - 32px);
+}
+.teamProfile {
+  padding: 20px 24px;
+  overflow-wrap: anywhere;
+}
+.teamProfile img {
+  object-fit: cover;
+}
+.teamProfile dl {
+  margin: 16px 0 0;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  gap: 16px;
+}
+.teamProfile dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+.teamProfile dd {
+  margin: 4px 0 0;
+}
+@media (max-width: 599px) {
+  .teamProfile dl,
+  .recordForm .teamActivity {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 @media (max-width: 800px) {
   .teamTable .actions {
@@ -1489,6 +1792,32 @@ nav .button[aria-current] {
 }
 .patientTable.limitedPatients th:last-child {
   width: 144px;
+}
+@media (min-width: 901px) {
+  .patientTable:has(.whatsapp) th:last-child {
+    width: 242px;
+  }
+  .patientTable.limitedPatients:has(.whatsapp) th:last-child {
+    width: 194px;
+  }
+  .patientTable .actions .whatsapp {
+    width: 44px;
+    padding: 8px;
+  }
+  .patientTable .person .whatsapp {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  .patientTable .actions .whatsapp {
+    display: none;
+  }
+  .patientTable .person .whatsapp {
+    width: fit-content;
+    padding: 8px 12px;
+    font-size: 12px;
+    margin-top: 8px;
+  }
 }
 @media (max-width: 950px) {
   .patientTable.limitedPatients table {

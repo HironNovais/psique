@@ -1,5 +1,7 @@
 import { parsePhoneNumberFromString } from 'libphonenumber-js/max'
 import { z } from 'zod'
+import { educationLevels, maritalStatuses } from './server/patient-options.ts'
+import { validTaxId } from './server/tax-id.ts'
 
 const name = z.string().trim().min(2, 'Informe seu nome.').max(100, 'Use até 100 caracteres.')
 const email = z
@@ -46,6 +48,12 @@ export const lead = z
     name: name.refine((value) => !value.includes('\0'), 'Informe seu nome.'),
     email: z.preprocess(optionalChannel, email.optional()),
     phone: z.preprocess(optionalChannel, phone.optional()),
+    message: z
+      .string()
+      .trim()
+      .max(500, 'Use até 500 caracteres.')
+      .refine((value) => !value.includes('\0'), 'Confira a mensagem.')
+      .optional(),
     psychologist_id: z.uuid('Escolha um profissional.'),
   })
   .refine((v) => v.email || v.phone, {
@@ -79,11 +87,17 @@ export type Account = Professional & {
 }
 type ContactChannels = { id: string; name: string; email: string | null; phone: string | null }
 export type Contact = ContactChannels & {
+  message: string | null
+  converted: boolean
   created_at: string
   last_contact_at: string
   legacy_review: boolean
 }
-export type LeadReview = ContactChannels & { received_at: string; candidates: ContactChannels[] }
+export type LeadReview = ContactChannels & {
+  message: string | null
+  received_at: string
+  candidates: ContactChannels[]
+}
 
 export const requestReset = z.strictObject({ email })
 export const resetPassword = z.strictObject({
@@ -107,6 +121,7 @@ export const patient = z.strictObject({
 })
 export type Patient = Pick<z.output<typeof patient>, 'name' | 'email' | 'frequency'> & {
   id: string
+  has_mobile?: boolean
   access: 'inactive' | 'invited' | 'active' | 'expired' | 'revoked'
   fee_cents: number | null
 }
@@ -222,6 +237,7 @@ export const rescheduling = slot.extend({ revision })
 export const transition = z.strictObject({ status: z.enum(['completed', 'cancelled']), revision })
 export type Appointment = {
   id: string
+  patient_id: string
   patient: string
   date: string
   time: string
@@ -257,7 +273,7 @@ export const sessionRequest = slot.pick({ date: true, time: true, expected_zone:
 export const declineRequest = z.strictObject({ revision, status: z.literal('declined') })
 export type PortalSession = Omit<
   Appointment,
-  'patient' | 'this_week' | 'request_note' | 'conference'
+  'patient' | 'patient_id' | 'this_week' | 'request_note' | 'conference'
 > & {
   started: boolean
   end_time: string
@@ -291,21 +307,6 @@ export type CalendarState =
   'none' | 'manual' | 'queued' | 'pending' | 'failed' | 'expired' | 'ready'
 
 // CPF numérico ou CNPJ alfanumérico. No cadastro público, somente o HMAC é persistido.
-function validTaxId(value: string) {
-  if (!/^(?:[0-9]{11}|[A-Z0-9]{12}[0-9]{2})$/.test(value)) return false
-  const digits = Array.from(value, (char) => char.charCodeAt(0) - 48)
-  if (![11, 14].includes(digits.length) || new Set(digits).size === 1) return false
-  return [digits.length - 2, digits.length - 1].every((end) => {
-    const sum = digits
-      .slice(0, end)
-      .reduce(
-        (total, d, i) => total + d * (digits.length === 11 ? end + 1 - i : ((end - 1 - i) % 8) + 2),
-        0,
-      )
-    const mod = sum % 11
-    return digits[end] === (mod < 2 ? 0 : 11 - mod)
-  })
-}
 export const taxId = z
   .string()
   .trim()
@@ -313,6 +314,54 @@ export const taxId = z
   .regex(/^[A-Za-z0-9.\/-]+$/, 'Use números no CPF e letras ou números no CNPJ.')
   .transform((s) => s.replace(/[.\/-]/g, '').toUpperCase())
   .refine(validTaxId, 'Confira o CPF ou CNPJ.')
+
+const contactNumber = z
+  .string()
+  .trim()
+  .max(40)
+  .transform((value, ctx) => {
+    if (!value) return ''
+    const parsed = parsePhoneNumberFromString(value, { defaultCountry: 'BR', extract: false })
+    if (parsed?.isValid() && !parsed.ext) return parsed.number
+    ctx.addIssue({ code: 'custom', message: 'Confira o telefone com DDD.' })
+    return z.NEVER
+  })
+const detail = z.string().trim().max(120, 'Use até 120 caracteres.')
+export const patientDetails = z
+  .strictObject({
+    cpf: z
+      .string()
+      .trim()
+      .max(16)
+      .transform((v) => v.replace(/[.\s-]/g, ''))
+      // Na ficha do paciente, a conferência dos dígitos verificadores fica para uma etapa futura.
+      .refine((v) => !v || /^\d{11}$/.test(v), 'Informe os 11 números do CPF ou deixe em branco.'),
+    birth_date: z.union([z.literal(''), z.iso.date()], 'Informe uma data válida.'),
+    mobile: contactNumber,
+    landline: contactNumber,
+    address: z.string().trim().max(350, 'Use até 350 caracteres.'),
+    marital_status: z.enum(['', ...maritalStatuses], 'Escolha o estado civil.'),
+    partner: detail,
+    father: detail,
+    mother: detail,
+    education: z.enum(['', ...educationLevels], 'Escolha a escolaridade.'),
+    occupation: detail,
+    workplace: detail,
+    emergency_name: detail,
+    emergency_phone: contactNumber,
+    secondary_name: detail,
+    secondary_phone: contactNumber,
+    photo: z.string().max(700000, 'A foto é muito grande.'),
+  })
+  .partial()
+export type PatientDetails = z.output<typeof patientDetails>
+export type PatientRecord = {
+  name: string
+  email: string
+  frequency: Patient['frequency']
+  registration: PatientDetails
+  profile_revision: number
+}
 export const subscriptionOrder = z.strictObject({
   document: taxId,
   amount: fee.refine((c) => c > 0, 'Informe um valor maior que zero.'),
@@ -320,6 +369,8 @@ export const subscriptionOrder = z.strictObject({
 })
 export type Bill = {
   id: string
+  initial: boolean
+  viewable: boolean
   cents: number
   due: string
   previous: boolean
@@ -392,6 +443,7 @@ export type Membership = {
   invoices: Bill[]
 }
 export type Finance = {
+  directPix: boolean
   sandbox: boolean
   price: Price | null
   notices: PriceNotice[]
@@ -452,6 +504,7 @@ export type Charge = {
     | 'confirmed'
 }
 export type ClinicCharge = Charge & {
+  patient_id: string
   contact_revision: number
   resume?: boolean
   activated?: boolean
@@ -508,8 +561,21 @@ function validAssignment(
       message: 'O CRP é obrigatório somente para psicologia.',
     })
 }
+const teamDetails = patientDetails.omit({
+  emergency_name: true,
+  emergency_phone: true,
+  secondary_name: true,
+  secondary_phone: true,
+})
+export type TeamRegistration = z.output<typeof teamDetails> & {
+  fee_cents?: number
+  frequency?: Patient['frequency']
+}
 export const teamInvite = z
   .strictObject({
+    ...teamDetails.shape,
+    fee: patient.shape.fee.optional(),
+    frequency: z.union([z.literal(''), patient.shape.frequency]).optional(),
     name: name.refine((n) => !n.includes('\0'), 'Informe um nome válido.'),
     email,
     ...assignment,

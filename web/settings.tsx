@@ -1,10 +1,24 @@
 import { useState } from 'react'
-import { CalendarClock, Plus, Trash2 } from 'lucide-react'
+import { ArrowDown, CalendarClock, Plus, Trash2 } from 'lucide-react'
 import type { Period, Exception, Availability } from '../contracts.ts'
 import { useForm, Feedback, scopeSuffix } from './common.tsx'
 
 const weekdays = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo']
-function Periods({ periods, change }: { periods: Period[]; change: (p: Period[]) => void }) {
+const maxPeriods = 12
+type PeriodEdit = (target: Period[]) => Period[]
+
+function Periods({
+  periods,
+  change,
+  fullDay,
+}: {
+  periods: Period[]
+  change: (edit: PeriodEdit) => void
+  fullDay?: string
+}) {
+  // Dias já salvos podem ter menos períodos. Complete só as posições que faltam.
+  const align = (target: Period[], count: number) =>
+    target.concat(periods.slice(target.length, count))
   return (
     <>
       {periods.map((item, i) => (
@@ -16,9 +30,15 @@ function Periods({ periods, change }: { periods: Period[]; change: (p: Period[])
                 type="time"
                 required
                 value={item[side]}
-                onChange={(e) =>
-                  change(periods.map((p, j) => (i === j ? { ...p, [side]: e.target.value } : p)))
-                }
+                onChange={(e) => {
+                  const value = e.target.value
+                  change((target) =>
+                    align(target, i).toSpliced(i, 1, {
+                      ...(target[i] ?? item),
+                      [side]: value,
+                    }),
+                  )
+                }}
               />
             </label>
           ))}
@@ -26,21 +46,31 @@ function Periods({ periods, change }: { periods: Period[]; change: (p: Period[])
             type="button"
             className="secondary"
             aria-label={'Remover período ' + (i + 1)}
-            onClick={() => change(periods.filter((_, j) => i !== j))}
+            onClick={() => change((target) => target.toSpliced(i, 1))}
           >
             <Trash2 size={16} />
           </button>
         </div>
       ))}
-      {periods.length < 12 && (
-        <button
-          className="addPeriod"
-          type="button"
-          onClick={() => change([...periods, { start: '', end: '' }])}
-        >
-          <Plus size={15} />
-          {periods.length ? 'Adicionar período' : 'Abrir horário especial'}
-        </button>
+      {fullDay ? (
+        <p>
+          {fullDay} já tem {maxPeriods} períodos. Remova um antes de adicionar outro.
+        </p>
+      ) : (
+        periods.length < maxPeriods && (
+          <button
+            className="addPeriod"
+            type="button"
+            onClick={() =>
+              change((target) =>
+                align(target, periods.length).toSpliced(periods.length, 0, { start: '', end: '' }),
+              )
+            }
+          >
+            <Plus size={15} />
+            {periods.length ? 'Adicionar período' : 'Abrir horário especial'}
+          </button>
+        )
       )}
     </>
   )
@@ -74,7 +104,22 @@ export function Settings({
   )
   const update = (i: number, patch: Partial<Exception>) =>
     setExceptions(exceptions.map((v, j) => (i === j ? { ...v, ...patch } : v)))
-  const updateDay = (day: number, windows: Period[]) => setWeekly({ ...weekly, [day]: windows })
+  function toggleDay(day: number, checked: boolean) {
+    const previous = weekdays
+      .slice(0, day - 1)
+      .map((_, i) => weekly[i + 1])
+      .findLast((p) => p?.length)
+    setWeekly({ ...weekly, [day]: checked ? (previous ?? [{ start: '09:00', end: '15:00' }]) : [] })
+  }
+  function changeFrom(day: number, edit: PeriodEdit) {
+    setWeekly((current) => {
+      const next = { ...current }
+      for (let d = day; d <= weekdays.length; d++) {
+        if (current[d]?.length) next[d] = edit(current[d])
+      }
+      return next
+    })
+  }
   return (
     <section className="card schedule">
       <div className="sectionTitle">
@@ -133,16 +178,20 @@ export function Settings({
                 <input
                   type="checkbox"
                   checked={!!weekly[i + 1]?.length}
-                  onChange={(e) =>
-                    updateDay(i + 1, e.target.checked ? [{ start: '09:00', end: '15:00' }] : [])
-                  }
+                  onChange={(e) => toggleDay(i + 1, e.target.checked)}
                 />
                 {day}
               </label>
             ))}
           </div>
         </fieldset>
-        {!Object.values(weekly).some((w) => w.length > 0) && (
+        {Object.values(weekly).some((w) => w.length > 0) ? (
+          <p className="notice" id="weekly-help">
+            <ArrowDown size={18} aria-hidden="true" />
+            Preencha de cima para baixo. Ao editar um horário, adicionar ou excluir um período, a
+            mudança se repete nos dias marcados abaixo.
+          </p>
+        ) : (
           <p className="notice">
             <CalendarClock />
             Semana fechada. Só os horários especiais ficam disponíveis.
@@ -150,9 +199,13 @@ export function Settings({
         )}
         {weekdays.map((day, i) =>
           weekly[i + 1]?.length ? (
-            <fieldset key={day} className="dayPeriods">
+            <fieldset key={day} className="dayPeriods" aria-describedby="weekly-help">
               <legend>{day}</legend>
-              <Periods periods={weekly[i + 1]} change={(v) => updateDay(i + 1, v)} />
+              <Periods
+                periods={weekly[i + 1]}
+                fullDay={weekdays.find((_, j) => j >= i && weekly[j + 1]?.length === maxPeriods)}
+                change={(edit) => changeFrom(i + 1, edit)}
+              />
             </fieldset>
           ) : null,
         )}
@@ -184,7 +237,10 @@ export function Settings({
                   />
                 </label>
               </div>
-              <Periods periods={x.windows} change={(windows) => update(i, { windows })} />
+              <Periods
+                periods={x.windows}
+                change={(edit) => update(i, { windows: edit(x.windows) })}
+              />
               <button
                 type="button"
                 className="error"

@@ -59,6 +59,7 @@ function records(role: Actor['role'], simulation: boolean) {
   return `DECLARE data_copy NO SCROLL CURSOR WITH HOLD FOR
  WITH people AS MATERIALIZED (
  SELECT p.psychologist_id,p.id,p.professional_id,p.name,p.email,p.frequency,
+ ${individual ? "p.registration-'cpf'-'photo' AS details," : ''}
  ${role === 'owner' ? 'p.fee_cents,' : ''}
  pr.display_name,pr.crp,row_number() OVER (ORDER BY p.id) AS n
  FROM patients p JOIN professional_profiles pr ON pr.organization_id=p.psychologist_id AND pr.account_id=p.professional_id
@@ -67,6 +68,7 @@ function records(role: Actor['role'], simulation: boolean) {
  )
  SELECT json_build_object('tipo','cadastro','paciente',x.n,'nome',x.name,'email',x.email,
  'frequencia',x.frequency,'profissional',x.display_name,'crp',x.crp
+ ${individual ? ",'dados_complementares',x.details" : ''}
  ${role === 'owner' ? ",'valor_sessao_centavos',x.fee_cents" : ''}
  ${individual ? `,'lembretes',coalesce((SELECT reminders FROM patient_preferences WHERE psychologist_id=x.psychologist_id AND patient_id=x.id),true)` : ''}
  )::text AS item FROM people x

@@ -326,6 +326,8 @@ test('Agenda por consultório, simultaneidade, duração e histórico', async (t
   assert.equal((await read(a.token)).today, '2032-02-29')
   now = new Date('2032-03-01T11:00:00Z')
   assert.equal((await create()).statusCode, 409)
+  await db.query("UPDATE patients SET portal_password='fixture' WHERE id IN ($1,$2)", [a.patient, b.patient])
+  assert.equal((await create()).statusCode, 409)
   for (const actor of [a, b])
     assert.equal((await request('/api/availability', actor.token, settings, 'PUT')).statusCode, 200)
   for (const invalid of [
@@ -476,15 +478,10 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
       fee: '',
     }
     const id = (await call('patients', clinic.staff, data)).json().id
-    const booking = await call('appointments', clinic.staff, {
-      patient_id: id,
-      date: '2032-03-01',
-      time,
-      mode: 'Online',
-    })
-    assert.equal(booking.statusCode, 201)
     const creds = { email: data.email, psychologist_id: clinic.id, password: password() }
-    return { id, data, creds, clinic, appointment: booking.json().id }
+    const schedule = () =>
+      call('appointments', clinic.staff, { patient_id: id, date: '2032-03-01', time, mode: 'Online' })
+    return { id, data, creds, clinic, schedule, appointment: '' }
   }
   const x = await enroll(a, 1, '09:00'),
     y = await enroll(a, 2, '10:00'),
@@ -512,6 +509,8 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   }
   assert.equal((await invite(x, b.staff)).statusCode, 409)
   assert.equal((await invite(x, root)).statusCode, 403)
+  assert.equal((await x.schedule()).statusCode, 409)
+  assert.deepEqual((await call('appointments/patients', a.staff)).json(), [])
   await db.query('UPDATE clinics SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   const first = await getLink(x)
   const validity = await db.query(
@@ -543,6 +542,13 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   assert.equal((await invite(x)).statusCode, 409)
   for (const u of [y, z])
     assert.equal((await consume(await getLink(u), u.creds.password)).statusCode, 200)
+  await db.query('UPDATE clinics SET billing_blocked=false WHERE psychologist_id=$1', [a.id])
+  for (const u of [x, y, z]) {
+    const booking = await u.schedule()
+    assert.equal(booking.statusCode, 201, booking.body)
+    u.appointment = booking.json().id
+  }
+  await db.query('UPDATE clinics SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   const signIn = async (creds: typeof x.creds) => {
     const res = await call('portal/login', '', creds)
     assert.equal(res.statusCode, 200, res.body)
@@ -643,6 +649,8 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   await db.query('UPDATE clinics SET billing_blocked=false WHERE psychologist_id=$1', [a.id])
   const waiting = await enroll(a, 3, '14:00')
   const outstanding = await getLink(waiting)
+  assert.equal((await waiting.schedule()).statusCode, 409)
+  assert.equal((await call('appointments/patients', a.staff)).json().length, 2)
   const suspend = (active: boolean) =>
     call('admin/psychologists/' + a.id, root, { active }, 'PATCH')
   await suspend(false)
@@ -663,6 +671,8 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
     200,
   )
   assert.equal((await me(sz)).statusCode, 401)
+  assert.deepEqual((await call('appointments/patients', b.staff)).json(), [])
+  assert.match((await z.schedule()).body, /aceitar o convite/)
   assert.equal(
     (await call('portal/login', '', { ...z.creds, email: 'another@example.test' })).statusCode,
     401,

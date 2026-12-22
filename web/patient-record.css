@@ -1,0 +1,201 @@
+dialog:has(.patientEditor) {
+  width: min(872px, 100% - 32px);
+}
+dialog[open]:has(.patientEditor) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+dialog .patientEditor,
+dialog .recordForm {
+  min-height: 0;
+}
+dialog .recordForm {
+  grid-template-rows: minmax(8rem, 1fr);
+}
+/* Dados pessoais define a altura. As outras abas ocupam o mesmo espaço. */
+dialog .recordForm fieldset {
+  grid-area: 1 / 1;
+  min-height: 0;
+  align-content: start;
+  overflow-y: auto;
+  margin: -6px;
+  padding: 6px;
+}
+dialog .recordForm fieldset:not(:first-of-type) {
+  contain: size;
+}
+dialog .recordForm fieldset[hidden] {
+  display: grid;
+  visibility: hidden;
+}
+.patientEditor {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  border-radius: inherit;
+}
+.recordNav {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 20px 12px;
+  background: #faf9ff;
+  border-right: 1px solid var(--line);
+  border-radius: 14px 0 0 14px;
+}
+.recordNav button {
+  justify-content: flex-start;
+  background: transparent;
+  font-size: 13px;
+  text-align: left;
+  padding-inline: 12px;
+}
+.recordNav button:hover {
+  background: var(--soft);
+}
+.recordNav button[aria-pressed='true'] {
+  background: white;
+  border-color: var(--line);
+  color: var(--dark);
+  box-shadow: var(--shadow);
+}
+.recordForm,
+.recordPanel {
+  padding: 22px 24px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+}
+.recordForm[hidden],
+.recordForm fieldset[hidden] {
+  display: none;
+}
+.recordForm fieldset {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  gap: 14px;
+}
+.recordForm .field {
+  min-width: 0;
+}
+.recordForm input[readonly] {
+  background: #f7f6fa;
+  color: var(--muted);
+}
+.recordForm .actions {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.recordForm .cpfHint {
+  margin-top: -9px;
+  font-size: 11px;
+}
+.recordPhoto {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+.photoButton {
+  width: 66px;
+  height: 66px;
+  padding: 0;
+  flex: none;
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--dark);
+}
+.recordPhoto .photoButton img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+.photoButton span {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 26px;
+  height: 26px;
+  color: white;
+  background: var(--action);
+  border-radius: 50%;
+  border: 2px solid white;
+}
+.recordPhoto div button {
+  min-height: 30px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--dark);
+}
+.emergencyBlock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  background: #fff7f8;
+  border: 1px solid #f9dce4;
+  border-radius: 14px;
+  padding: 16px;
+}
+.emergencyBlock strong {
+  color: #943450;
+  font-size: 13px;
+}
+@media (max-width: 800px) {
+  .patientEditor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  dialog .patientEditor {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .recordNav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 10px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 14px 14px 0 0;
+  }
+  .recordNav button {
+    flex-direction: column;
+    gap: 4px;
+    text-align: center;
+    padding: 6px 2px;
+    font-size: 12px;
+  }
+  .recordNav:has(button:nth-child(2):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .recordForm,
+  .recordPanel {
+    padding: 16px;
+  }
+}
+@media (max-width: 599px) {
+  .recordForm .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .recordForm .actions button {
+    padding-inline: 10px;
+  }
+  .recordForm .actions {
+    flex-wrap: wrap-reverse;
+  }
+  .recordNav button {
+    font-size: 11px;
+  }
+  .recordForm .actions .primary {
+    flex: auto;
+  }
+  dialog:has(.patientEditor) {
+    width: calc(100% - 16px);
+  }
+}

@@ -1,10 +1,19 @@
 import { mayCreate } from './db.ts'
+import { contactCount } from './leads.ts'
 import { careWrite, type AuthorizeCare, type Scope } from './care.ts'
 import { appointmentRoutes } from './appointments.ts'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import { advancedHours, ownerHours, availability, workingHours, patient } from '../contracts.ts'
+import { advancedHours, ownerHours, availability, workingHours } from '../contracts.ts'
+import {
+  ownerRecord,
+  initialRecord,
+  professionalRecord,
+  recordOptions,
+  registrationPatch,
+  staleRecord,
+} from './patient-record.ts'
 
 function validZone(zone: string) {
   try {
@@ -16,8 +25,9 @@ function validZone(zone: string) {
 }
 function fields(scope: Scope) {
   if (scope.coordinator) return 'id,name,email'
-  if (!scope.owner) return 'id,name,email,frequency'
-  return `id, name, email, frequency, fee_cents, CASE WHEN portal_password IS NOT NULL THEN 'active' WHEN link_hash IS NULL THEN 'inactive'
+  const basic = "id,name,email,frequency,registration ? 'mobile' AS has_mobile"
+  if (!scope.owner) return basic
+  return `${basic}, fee_cents, CASE WHEN portal_password IS NOT NULL THEN 'active' WHEN link_hash IS NULL THEN 'inactive'
  WHEN link_clinic_version IS DISTINCT FROM (SELECT a.portal_version FROM clinics a WHERE a.psychologist_id=patients.psychologist_id) THEN 'revoked'
  WHEN link_expires_at<=clock_timestamp() THEN 'expired' ELSE 'invited' END AS access`
 }
@@ -49,7 +59,7 @@ export async function clinicRoutes(
                WHERE (c.source=$3 OR ($3='manual' AND c.source='asaas' AND EXISTS(
  SELECT FROM receiver_orders o JOIN receiver_accounts r USING(organization_id,environment,wallet)
  WHERE o.organization_id=c.psychologist_id AND o.charge_id=c.id AND o.environment=$4 AND r.state='connected'))) AND c.psychologist_id=$1 AND c.state IN ('open','late') AND ap.status<>'cancelled') AS outstanding,
-             (SELECT count(*)::int FROM leads WHERE psychologist_id=$1 AND merged_into IS NULL) AS contacts,`
+             (${contactCount}) AS contacts,`
       : ''
     return (
       await db.query(
@@ -155,13 +165,19 @@ export async function clinicRoutes(
       )
     ).rows
   })
-  app.post('/api/patients', async (req, reply) => {
+  const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
+  app.post('/api/patients', recordOptions, async (req, reply) => {
     const scope = await authorize(req, reply)
     if (!scope) return
     if (scope.coordinator) return denied(reply)
-    const input = scope.owner
-      ? patient.parse(req.body)
-      : patient.omit({ fee: true }).parse(req.body)
+    const input = (scope.owner ? ownerRecord : initialRecord)
+      .extend({
+        source_contact: z
+          .strictObject({ id: z.uuid(), last_contact_at: z.iso.datetime() })
+          .optional(),
+      })
+      .parse(req.body)
+    const details = await registrationPatch(input, today(), false)
     const result = await careWrite(db, scope, req, async (tx) => {
       const now = clock()
       if (
@@ -174,8 +190,12 @@ export async function clinicRoutes(
       )
         return null
       return tx.query(
-        `INSERT INTO patients(psychologist_id,professional_id,name,email,frequency,fee_cents)
-     VALUES($1,$2,$3,$4,$5,$6) RETURNING ${fields(scope)}`,
+        `INSERT INTO patients(psychologist_id,professional_id,name,email,frequency,fee_cents,registration,source_lead_id)
+     SELECT $1,$2,$3,$4,$5,$6,jsonb_strip_nulls($7::jsonb),$8
+     WHERE $8::uuid IS NULL OR EXISTS (
+       SELECT FROM leads WHERE psychologist_id=$1 AND id=$8 AND merged_into IS NULL
+         AND date_trunc('milliseconds',last_contact_at)=$9::timestamptz
+     ) RETURNING ${fields(scope)}`,
         [
           scope.org,
           scope.professional,
@@ -183,12 +203,32 @@ export async function clinicRoutes(
           input.email,
           input.frequency,
           'fee' in input ? input.fee : null,
+          details,
+          input.source_contact?.id,
+          input.source_contact?.last_contact_at,
         ],
       )
     })
     if (!result)
       return reply.code(403).send({ message: 'Regularize a assinatura para cadastrar pacientes.' })
+    if (!result.rowCount)
+      return reply.code(409).send({ message: 'Contato alterado ou indisponível. Reabra a ficha.' })
     return reply.code(201).send(result.rows[0])
+  })
+  app.get('/api/patients/:id/whatsapp', async (req, reply) => {
+    const scope = await authorize(req, reply)
+    if (!scope) return
+    if (scope.coordinator || !scope.active) return denied(reply)
+    const { id } = params.parse(req.params)
+    const { rows } = await db.query(
+      `SELECT registration->>'mobile' AS phone FROM patients
+       WHERE psychologist_id=$1 AND professional_id=$2 AND id=$3`,
+      [scope.org, scope.professional, id],
+    )
+    const phone = rows[0]?.phone
+    if (!phone || !/^\+[1-9]\d{1,14}$/.test(phone))
+      return reply.code(404).send({ message: 'Celular indisponível.' })
+    return reply.redirect('https://wa.me/' + phone.slice(1), 302)
   })
   app.get('/api/patients/:id', async (req, reply) => {
     const scope = await authorize(req, reply)
@@ -197,38 +237,52 @@ export async function clinicRoutes(
     return (
       (
         await db.query(
-          `SELECT ${fields(scope)} FROM patients WHERE psychologist_id=$1 AND professional_id=$2 AND id=$3`,
+          `SELECT ${fields(scope)}${scope.coordinator ? '' : ',registration,profile_revision'} FROM patients WHERE psychologist_id=$1 AND professional_id=$2 AND id=$3`,
           [scope.org, scope.professional, id],
         )
       ).rows[0] ?? missing(reply)
     )
   })
-  app.put('/api/patients/:id', async (req, reply) => {
+  app.put('/api/patients/:id', recordOptions, async (req, reply) => {
     const scope = await authorize(req, reply)
     if (!scope) return
     if (scope.coordinator) return denied(reply)
     const { id } = params.parse(req.params)
-    const result = await careWrite(db, scope, req, (tx) => {
-      if (!scope.owner) {
-        const input = patient.pick({ name: true, frequency: true }).parse(req.body)
-        return tx.query(
-          `UPDATE patients SET name=$4,frequency=$5 WHERE psychologist_id=$1 AND professional_id=$2 AND id=$3 RETURNING ${fields(scope)}`,
-          [scope.org, scope.professional, id, input.name, input.frequency],
-        )
-      }
-      const input = patient.parse(req.body)
+    const input = (scope.owner ? ownerRecord : professionalRecord).parse(req.body)
+    const details = await registrationPatch(input, today(), true)
+    const result = await careWrite(db, scope, req, async (tx) => {
+      const {
+        rows: [current],
+      } = await tx.query(
+        'SELECT email,fee_cents,profile_revision FROM patients WHERE psychologist_id=$1 AND id=$2 AND professional_id=$3 FOR UPDATE',
+        [scope.org, id, scope.professional],
+      )
+      if (!current) return null
+      if (input.profile_revision && input.profile_revision !== current.profile_revision)
+        return 'stale'
       return tx.query(
         `UPDATE patients SET name=$3,email=$4,frequency=$5,fee_cents=$6,
+       registration=jsonb_strip_nulls(registration || $8::jsonb),
        portal_password=CASE WHEN email=$4 THEN portal_password END,
        portal_version=portal_version+CASE WHEN email=$4 THEN 0 ELSE 1 END,
        link_hash=CASE WHEN email=$4 THEN link_hash END,
        link_clinic_version=CASE WHEN email=$4 THEN link_clinic_version END,
        link_expires_at=CASE WHEN email=$4 THEN link_expires_at END
       WHERE psychologist_id=$1 AND id=$2 AND professional_id=$7 RETURNING ${fields(scope)}`,
-        [scope.org, id, input.name, input.email, input.frequency, input.fee, scope.professional],
+        [
+          scope.org,
+          id,
+          input.name,
+          'email' in input ? input.email : current.email,
+          input.frequency,
+          'fee' in input ? input.fee : current.fee_cents,
+          scope.professional,
+          details,
+        ],
       )
     })
-    return result.rows[0] ?? missing(reply)
+    if (result === 'stale') return reply.code(409).send(staleRecord)
+    return result?.rows[0] ?? missing(reply)
   })
   app.delete('/api/patients/:id', async (req, reply) => {
     const scope = await authorize(req, reply)

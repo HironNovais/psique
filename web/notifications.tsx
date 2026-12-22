@@ -1,3 +1,4 @@
+import { useToast } from './toast.tsx'
 import { useState } from 'react'
 import { Bell, Check, Clock3, CreditCard, ArrowRight, CalendarClock } from 'lucide-react'
 import { api, Feedback, Load, message, useData } from './common.tsx'
@@ -17,12 +18,11 @@ export function Notifications({ feed }: { feed: ReturnType<typeof useData<Inbox>
   const [filter, select] = useState('Todas')
   const [busy, setBusy] = useState('')
   const [error, fail] = useState('')
-  const [notice, notify] = useState('')
+  const notify = useToast()
   async function read(id: string) {
     if (busy) return
     setBusy(id)
     fail('')
-    notify('')
     try {
       const result = await api<{ read: string }>('notifications/read', { id })
       feed.setData((previous) => {
@@ -46,14 +46,7 @@ export function Notifications({ feed }: { feed: ReturnType<typeof useData<Inbox>
       <div className="row billHead">
         <div className="agendaTabs" role="group" aria-label="Filtrar notificações">
           {['Todas', 'Não lidas', 'Lidas'].map((f) => (
-            <button
-              key={f}
-              aria-pressed={filter === f}
-              onClick={() => {
-                select(f)
-                notify('')
-              }}
-            >
+            <button key={f} aria-pressed={filter === f} onClick={() => select(f)}>
               {f}
             </button>
           ))}
@@ -64,11 +57,6 @@ export function Notifications({ feed }: { feed: ReturnType<typeof useData<Inbox>
         </a>
       </div>
       <Feedback error={error || feed.error} />
-      {notice && (
-        <p className="notice" role="status">
-          {notice}
-        </p>
-      )}
       <section className="card inbox" aria-label="Avisos da conta">
         {!list.length && (
           <p className="empty">

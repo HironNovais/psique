@@ -19,6 +19,7 @@ const unavailable = (reply: FastifyReply) =>
   reply.code(503).send({ message: 'Integração da plataforma indisponível.' })
 const settled = "('RECEIVED','CONFIRMED','RECEIVED_IN_CASH')"
 const payable = "('PENDING','OVERDUE')"
+const paidOnline = "('CONFIRMED','RECEIVED')"
 const envelope = z.object({
   id: z
     .string()
@@ -206,6 +207,9 @@ export async function billingRoutes(
  s.phase,s.status,s.cents,coalesce(s.next_due,CASE WHEN s.status IS NULL THEN s.first_due END)::text AS next_due,
  coalesce(s.failed,false) AS failed,s.synced_at,
  ARRAY(SELECT json_build_object('id',i.id,'cents',i.cents,'due',i.due::text,
+ 'initial',EXISTS(SELECT FROM platform_initial_invoices f WHERE f.reference=past.reference AND f.payment_id=i.payment_id),
+ 'viewable',NOT $1 AND i.status IN ${paidOnline} AND i.invoice_url IS NOT NULL AND coalesce(past.environment=$3,false)
+ AND po.reference IS NOT NULL AND po.method IN ('PIX','BOLETO') AND i.cents=contract_cents(past.reference,i.due,i.payment_id),
  'previous',past.retired_at IS NOT NULL,'state',CASE WHEN i.status='DELETED' THEN 'removed'
  WHEN po.reference IS NOT NULL AND i.status IN ('PENDING','OVERDUE','CONFIRMED','RECEIVED') AND i.cents<>contract_cents(past.reference,i.due,i.payment_id) THEN 'review'
  WHEN px.kind='subscription' AND i.due>px.cutoff AND i.status IN ${payable} THEN 'review' WHEN i.status IN ${settled} THEN 'paid' WHEN i.status='OVERDUE' THEN 'late'
@@ -260,25 +264,35 @@ export async function billingRoutes(
         !admin && provider ? await notices(db, user.organization_id!, req, provider.mode) : [],
       history,
       card: !!provider?.checkout,
+      directPix: !!provider?.directPix,
     }
   })
-  app.get('/api/subscription/invoices/:id', async (req, reply) => {
-    const user = await authorize(req, reply, 'owner')
-    if (!user) return
-    if (!provider) return unavailable(reply)
-    empty.parse(req.query)
-    const { id } = param.parse(req.params)
-    const {
-      rows: [row],
-    } = await db.query(
-      `SELECT invoice_url FROM platform_invoices i
+  function openInvoice(paid: boolean) {
+    return async (req: FastifyRequest, reply: FastifyReply) => {
+      const user = await authorize(req, reply, 'owner')
+      if (!user) return
+      if (!provider) return unavailable(reply)
+      empty.parse(req.query)
+      const { id } = param.parse(req.params)
+      const {
+        rows: [row],
+      } = await db.query(
+        `SELECT i.invoice_url FROM platform_invoices i
  JOIN platform_subscriptions s USING(psychologist_id,subscription_id)
+ LEFT JOIN platform_orders o ON o.reference=s.reference
  LEFT JOIN platform_stops x ON x.reference=s.reference
- WHERE (x.kind IS DISTINCT FROM 'subscription' OR i.due<=x.cutoff) AND i.psychologist_id=$1 AND i.id=$2 AND NOT EXISTS(SELECT FROM platform_orders o WHERE o.reference=s.reference AND o.method='CREDIT_CARD') AND i.status IN ${payable} AND s.environment=$3`,
-      [user.organization_id, id, provider.mode],
-    )
-    const url = safeInvoice(provider.mode, row?.invoice_url)
-    if (!url) return reply.code(404).send({ message: 'Fatura indisponível.' })
-    return reply.redirect(url, 302)
-  })
+ WHERE i.psychologist_id=$1 AND i.id=$2 AND s.environment=$3
+ AND (o.reference IS NULL OR i.cents=contract_cents(s.reference,i.due,i.payment_id))
+ AND CASE WHEN $4::boolean THEN o.method IN ('PIX','BOLETO') AND i.status IN ${paidOnline}
+      ELSE o.method IS DISTINCT FROM 'CREDIT_CARD' AND i.status IN ${payable}
+       AND (x.kind IS DISTINCT FROM 'subscription' OR i.due<=x.cutoff) END`,
+        [user.organization_id, id, provider.mode, paid],
+      )
+      const url = safeInvoice(provider.mode, row?.invoice_url)
+      if (!url) return reply.code(404).send({ message: 'Fatura indisponível.' })
+      return reply.redirect(url, 302)
+    }
+  }
+  app.get('/api/subscription/invoices/:id', openInvoice(false))
+  app.get('/api/subscription/invoices/:id/paid', openInvoice(true))
 }

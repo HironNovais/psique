@@ -326,13 +326,54 @@ test('Checkout sem baixa, timeout, evento terminal e revisão auditada antes de 
   )
   assert.equal((await db.query('SELECT FROM platform_orders')).rowCount, 2)
 })
+test('Pix direto indisponível bloqueia cadastro e boleto liquidado via Pix converte uma vez', async (t) => {
+  const { db, p, fake, buy, info, sync, send, root } = await setup(t)
+  p.directPix = false
+  assert.equal((await buy('PIX')).statusCode, 400)
+  assert.equal(fake.control.customers, 0)
+  assert.equal((await db.query('SELECT FROM platform_orders')).rowCount, 0)
+  const order = await buy('BOLETO')
+  assert.equal(order.statusCode, 201)
+  assert.equal(order.json().ticket, (await info()).ticket)
+  assert.equal(fake.control.customers, 1)
+  assert.equal(fake.control.subscriptions, 1)
+  assert.equal(fake.subscriptions.get('sub_test1')!.billingType, 'BOLETO')
+  const bill = fake.invoices.get('sub_test1')![0]
+  const initial = (await info()).invoices[0]
+  assert.ok(initial.initial && initial.payable && !initial.viewable)
+  const path = 'subscription/invoices/' + initial.id
+  assert.equal((await send(path + '/paid')).statusCode, 404)
+  bill.billingType = 'PIX'
+  assert.equal(await sync(), false)
+  bill.status = 'RECEIVED'
+  bill.billingType = 'CREDIT_CARD'
+  assert.equal(await sync(), false)
+  assert.equal((await info()).converted, false)
+  bill.billingType = 'PIX'
+  assert.equal(await sync(), true)
+  assert.equal(await sync(), true)
+  assert.equal((await info()).converted, true)
+  assert.equal((await info()).invoices[0].viewable, true)
+  assert.equal((await send(path)).statusCode, 404)
+  assert.equal((await send(path + '/paid', undefined, 'b')).statusCode, 404)
+  assert.equal((await send(path + '/paid', undefined, root)).statusCode, 403)
+  assert.equal((await send(path + '/paid')).headers.location, bill.invoiceUrl)
+  assert.equal((await db.query('SELECT FROM platform_conversions')).rowCount, 1)
+  bill.status = 'REFUNDED'
+  assert.equal(await sync(), true)
+  assert.equal((await send(path + '/paid')).statusCode, 404)
+  assert.equal((await info()).converted, false)
+})
 test('Recusa definitiva e cancelamento de checkout pelo titular preservam tentativas', async (t) => {
   const { db, p, buy, info, stop, send } = await setup(t)
   p.subscribe = async () => {
     throw new Refused()
   }
-  await buy()
+  const refusal = await buy()
+  assert.deepEqual(refusal.json(), { confirmed: false, rejected: true })
   const refused = await info()
+  assert.equal(refused.phase, 'rejected')
+  assert.equal(refused.invoices.length, 0)
   assert.ok(refused.renewable)
   assert.equal((await buy('CREDIT_CARD', refused.ticket!)).statusCode, 202)
   const account = await info()

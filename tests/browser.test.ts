@@ -4,7 +4,7 @@ import { seedSession } from './fixture.ts'
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import sharp from 'sharp'
-import { chromium, type Page } from 'playwright'
+import { chromium, type Page, type Locator } from 'playwright'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -17,6 +17,29 @@ import { localDelivery } from '../server/mail.ts'
 import { remoteDelivery } from '../server/zoho.ts'
 import { fixture, seedOffice, seedMember } from './fixture.ts'
 import { hashPassword } from '../server/auth.ts'
+
+async function confirmAndReturn(page: Page, confirm: Locator, subscription: string) {
+  const panel = page.url()
+  const path = '**/api/subscription/invoices/*'
+  // Intercepte a navegação e confira o 302 local sem acessar o host externo.
+  await page.route(path, async (route) => {
+    const response = await route.fetch({ maxRedirects: 0 })
+    await route.fulfill({
+      contentType: 'text/plain',
+      body: response.status() + ' ' + response.headers().location,
+    })
+  })
+  await confirm.click()
+  await page.waitForURL(/\/api\/subscription\/invoices\/[\da-f-]+$/)
+  assert.equal(
+    await page.locator('body').innerText(),
+    '302 https://sandbox.asaas.com/i/' + subscription,
+  )
+  await page.unroute(path)
+  await page.goBack()
+  assert.equal(page.url(), panel)
+  await page.getByRole('link', { name: 'Pagar no Asaas' }).waitFor()
+}
 
 async function capture(page: Page, name: string) {
   for (const [width, height] of [
@@ -154,6 +177,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await visitor.getByText(/Informe um número válido/).waitFor()
   await visitor.locator('input#phone:focus').waitFor()
   await visitor.getByLabel('Seu nome').fill('Contato original')
+  await visitor.getByLabel('Mensagem (opcional)').fill('Posso agendar para quarta?')
   await phone.fill('+55 (11) 99999-0001')
   await button(visitor, 'Enviar contato').click()
   await visitor.getByText('Contato enviado').waitFor()
@@ -168,6 +192,8 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
     await visitor.getByLabel('Seu nome').fill(name)
     await visitor.getByLabel('Seu e-mail').fill(email)
     await phone.fill(number)
+    if (name === 'Envio para revisar')
+      await visitor.getByLabel('Mensagem (opcional)').fill('Prefiro contato por telefone.')
     await button(visitor, 'Enviar contato').click()
     await visitor.getByText('Contato enviado').waitFor()
   }
@@ -236,10 +262,11 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   assert.equal(await team.getByText('Minha Assinatura').count(), 0)
   assert.equal(await team.getByText('Notificações').count(), 0)
   await button(team, 'Abrir menu').click()
+  await team.locator('dialog[open] a[href="/painel/contatos"] .counter').waitFor()
   assert.deepEqual(await team.locator('dialog[open] nav a').allTextContents(), [
     'Pacientes',
     'Agenda',
-    'Contatos',
+    'Contatos2',
   ])
   await team.keyboard.press('Escape')
   await visitor.reload()
@@ -298,12 +325,12 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await visitor.getByLabel('E-mail', { exact: true }).fill('paciente@example.test')
   await visitor.getByLabel('Frequência', { exact: true }).selectOption({ label: 'Quinzenal' })
   await button(visitor, 'Cadastrar').click()
-  await visitor.getByText(/Cadastro confirmado/).waitFor()
+  await visitor.locator('.toast').getByText(/Cadastro confirmado/).waitFor()
   await visitor.reload()
   await button(visitor, 'Editar Pessoa Exemplo').click()
   await visitor.getByLabel('Nome completo').fill('Pessoa Fictícia')
   await button(visitor, 'Salvar alterações').click()
-  await visitor.getByText(/Dados atualizados/).waitFor()
+  await visitor.locator('.toast').getByText(/Dados atualizados/).waitFor()
   await visitor.reload()
   await visitor.getByText('Pessoa Fictícia', { exact: true }).waitFor()
   await capture(visitor, 'pacientes')
@@ -328,12 +355,66 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await button(visitor, 'Cancelar').click()
   await button(visitor, 'Excluir Pessoa Fictícia').click()
   await button(visitor, 'Confirmar exclusão').click()
+  await visitor.locator('.toast').getByText(/Cadastro excluído/).waitFor()
   await visitor.getByText(/Nenhum paciente cadastrado/).waitFor()
   await button(visitor, 'Novo paciente').click()
   await visitor.getByLabel('Nome completo').fill('Pessoa da Agenda')
   await visitor.getByLabel('E-mail', { exact: true }).fill('agenda@example.test')
   await button(visitor, 'Cadastrar').click()
   await visitor.getByText(/Cadastro confirmado/).waitFor()
+  const used = new Set(teamFiles)
+  async function delivery(type = 'patient_invite') {
+    const fresh = (await readdir(outbox)).filter((name) => !used.has(name))
+    assert.equal(fresh.length, 1)
+    used.add(fresh[0])
+    const record = JSON.parse(await readFile(join(outbox, fresh[0]), 'utf8'))
+    assert.equal(record.type, type)
+    return url + record.path
+  }
+  await button(visitor, 'Enviar convite').click()
+  await visitor.getByText(/Convite gerado para/).waitFor()
+  const outdated = await delivery()
+  await button(visitor, 'Novo Agendamento').first().click()
+  await visitor.getByRole('dialog').getByText(/Nenhum paciente ativou/).waitFor()
+  await visitor.getByRole('dialog').getByRole('button', { name: 'Fechar' }).click()
+  await visitor.locator('dialog[aria-labelledby=modal-title]').waitFor({ state: 'detached' })
+  await button(visitor, 'Aguardando ativação').click()
+  await button(visitor, 'Reenviar convite').waitFor()
+  await capture(visitor, 'convite')
+  await button(visitor, 'Reenviar convite').click()
+  await visitor.getByText(/Convite substituído/).waitFor()
+  const current = await delivery()
+  const portal = await open()
+  await portal.getByText('Área do paciente').click()
+  await portal.getByRole('heading', { name: 'Portal do Paciente' }).waitFor()
+  await portal.goto(outdated)
+  await portal.getByText(/Link inválido/).waitFor()
+  const accountEmail = 'agenda@example.test'
+  async function activate(page: Page, link: string, email: string, main = false) {
+    const password = randomBytes(16).toString('hex')
+    await page.goto(link)
+    const emailField = page.getByLabel('Seu e-mail')
+    await emailField.waitFor()
+    assert.equal(await emailField.inputValue(), email)
+    assert.equal(page.url(), url + '/portal/ativar')
+    if (main) await capture(page, 'portal-ativacao')
+    await page.getByLabel('Nova senha').fill(password)
+    if (main) {
+      await page.getByLabel('Confirmar senha').fill('incompatível')
+      await button(page, 'Ativar minha conta').click()
+      await page.getByText('As senhas precisam ser iguais.').waitFor()
+    }
+    await page.getByLabel('Confirmar senha').fill(password)
+    await button(page, 'Ativar minha conta').click()
+    await page.getByText('Entrar no portal').click()
+    await page.getByLabel('E-mail de acesso').fill(email)
+    await page.getByLabel('Senha', { exact: true }).fill(password)
+    await button(page, 'Entrar').click()
+    await page.waitForURL(url + '/portal')
+    await page.getByRole('heading', { name: /Olá,/ }).waitFor()
+    return password
+  }
+  const portalPassword = await activate(portal, current, accountEmail, true)
   await navigate('Agenda Clínica')
   await visitor.getByText('Nenhuma sessão nesta categoria.').waitFor()
   const start = async (time: string) => {
@@ -405,12 +486,14 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
     await updatedContact
       .locator('time')
       .evaluateAll((times) => times.map((time) => time.getAttribute('datetime'))),
-    ['2032-02-29T13:00:00.000Z', '2032-03-01T11:00:00.000Z'],
+    ['2032-03-01T11:00:00.000Z'],
   )
+  await updatedContact.getByText('Posso agendar para quarta?').waitFor()
   await capture(visitor, 'contatos')
   const review = button(visitor, 'Revisar')
   await review.press('Enter')
   await visitor.getByRole('dialog').getByText('Outra pessoa').waitFor()
+  await visitor.getByRole('dialog').getByText('Prefiro contato por telefone.').waitFor()
   await capture(visitor, 'contatos-revisao')
   await visitor.keyboard.press('Escape')
   await visitor.getByRole('dialog').waitFor({ state: 'hidden' })
@@ -418,13 +501,17 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await review.click()
   await button(visitor, 'Manter separados').click()
   await visitor.getByText(/Revisão registrada/).waitFor()
-  // A confirmação pode aparecer antes da recarga das duas listas.
+  // A confirmação pode aparecer antes da recarga das revisões.
   await review.waitFor({ state: 'hidden' })
   await updatedContact.waitFor()
   assert.equal(await list.count(), 2)
   assert.equal(await review.count(), 0)
   await menu.click()
   await visitor.getByRole('dialog').waitFor()
+  assert.equal(
+    await visitor.locator('dialog[open] a[href="/painel/contatos"] .counter').innerText(),
+    '2',
+  )
   await visitor.screenshot({ path: 'private/evidence/menu-390.png' })
   await visitor.setViewportSize({ width: 320, height: 640 })
   await visitor.keyboard.press('Tab')
@@ -456,7 +543,8 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await capture(visitor, 'recuperar')
   await button(visitor, 'Solicitar link').click()
   await visitor.getByText(/caixa de saída local/).waitFor()
-  const [file] = (await readdir(outbox)).filter((name) => !teamFiles.has(name))
+  const [file] = (await readdir(outbox)).filter((name) => !used.has(name))
+  used.add(file)
   const receipt = JSON.parse(await readFile(join(outbox, file), 'utf8'))
   assert.equal(receipt.email, account.email)
   await visitor.goto(url + receipt.path)
@@ -520,55 +608,12 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await visitor.getByText('Link criado pelo Calendar').waitFor()
   const staffJoin = visitor.getByRole('link', { name: 'Entrar na Chamada' })
   assert.equal(await staffJoin.count(), 0)
-  await navigate('Pacientes')
-  const used = new Set([file, ...teamFiles])
-  async function delivery(type = 'patient_invite') {
-    const fresh = (await readdir(outbox)).filter((name) => !used.has(name))
-    assert.equal(fresh.length, 1)
-    used.add(fresh[0])
-    const record = JSON.parse(await readFile(join(outbox, fresh[0]), 'utf8'))
-    assert.equal(record.type, type)
-    return url + record.path
-  }
-  await button(visitor, 'Enviar convite').click()
-  await visitor.getByText(/Convite gerado para/).waitFor()
-  const outdated = await delivery()
-  await button(visitor, 'Aguardando ativação').press('Enter')
-  await button(visitor, 'Reenviar convite').waitFor()
-  await capture(visitor, 'convite')
-  await button(visitor, 'Reenviar convite').click()
-  await visitor.getByText(/Convite substituído/).waitFor()
-  const current = await delivery()
-  const portal = await open()
-  await portal.getByText('Área do paciente').click()
-  await portal.getByRole('heading', { name: 'Portal do Paciente' }).waitFor()
-  await portal.goto(outdated)
-  await portal.getByText(/Link inválido/).waitFor()
-  const accountEmail = 'agenda@example.test'
-  async function activate(page: Page, link: string, email: string, main = false) {
-    const password = randomBytes(16).toString('hex')
-    await page.goto(link)
-    const emailField = page.getByLabel('Seu e-mail')
-    await emailField.waitFor()
-    assert.equal(await emailField.inputValue(), email)
-    assert.equal(page.url(), url + '/portal/ativar')
-    if (main) await capture(page, 'portal-ativacao')
-    await page.getByLabel('Nova senha').fill(password)
-    if (main) {
-      await page.getByLabel('Confirmar senha').fill('incompatível')
-      await button(page, 'Ativar minha conta').click()
-      await page.getByText('As senhas precisam ser iguais.').waitFor()
-    }
-    await page.getByLabel('Confirmar senha').fill(password)
-    await button(page, 'Ativar minha conta').click()
-    await page.getByText('Entrar no portal').click()
-    await page.getByLabel('E-mail de acesso').fill(email)
-    await page.getByLabel('Senha', { exact: true }).fill(password)
-    await button(page, 'Entrar').click()
-    await page.waitForURL(url + '/portal')
-    await page.getByRole('heading', { name: /Olá,/ }).waitFor()
-  }
-  await activate(portal, current, accountEmail, true)
+  await portal.goto(url + '/portal/entrar')
+  await portal.getByLabel('Consultório').selectOption({ label: 'Joana Exemplo · CRP 12/10000' })
+  await portal.getByLabel('E-mail de acesso').fill(accountEmail)
+  await portal.getByLabel('Senha', { exact: true }).fill(portalPassword)
+  await button(portal, 'Entrar').click()
+  await portal.waitForURL(url + '/portal')
   const portalMenu = button(portal, 'Abrir menu')
   const tab = async (title: string) => {
     if (await portalMenu.isVisible()) await portalMenu.click()
@@ -808,14 +853,18 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   now = new Date('2032-03-04T12:00Z')
   await visitor.reload()
   await button(visitor, 'Contratar plano').click()
-  await visitor.getByLabel('CPF ou CNPJ do titular').fill('00000000000')
+  const holder = visitor.getByLabel('CPF do titular', { exact: true })
+  await holder.fill('00000000000')
   await visitor.getByRole('checkbox', { name: /Confirmo a contratação/ }).check()
-  await button(visitor, 'Confirmar contratação').click()
-  await visitor.getByText('Confira o CPF ou CNPJ.').waitFor()
-  await visitor.getByLabel('CPF ou CNPJ do titular').fill('')
+  await visitor.getByText('Confira os dígitos do CPF.').waitFor()
+  assert.ok(await button(visitor, 'Confirmar contratação').isDisabled())
+  await holder.fill('1234')
+  await holder.blur()
+  await visitor.getByText('Informe os 11 números do CPF.').waitFor()
   await capture(visitor, 'assinatura-criar')
-  await visitor.getByLabel('CPF ou CNPJ do titular').fill('12345678909')
-  await button(visitor, 'Confirmar contratação').click()
+  await holder.fill('12345678909')
+  assert.equal(await holder.inputValue(), '123.456.789-09')
+  await confirmAndReturn(visitor, button(visitor, 'Confirmar contratação'), 'sub_test1')
   await visitor.getByRole('link', { name: 'Abrir fatura' }).waitFor()
   await root.reload()
   await subRow.getByText('Pagamento não confirmado').waitFor()
@@ -949,7 +998,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
     3,
   )
   await visitor.getByLabel('Buscar paciente').fill('Outro')
-  await visitor.getByText('Nenhuma cobrança nesta seleção.').waitFor()
+  await visitor.getByText('Paciente sem cobranças.').waitFor()
   await visitor.getByLabel('Buscar paciente').fill('')
   await visitor.mouse.move(0, 0)
   await capture(visitor, 'cobrancas')
@@ -968,6 +1017,9 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await visitor.getByText('Recebida', { exact: true }).waitFor()
   await visitor.locator('header button:enabled').filter({ hasText: 'Novo paciente' }).waitFor()
   assert.equal(await billLink.count(), 0)
+  assert.equal(await visitor.getByRole('link', { name: 'Pagar no Asaas' }).count(), 0)
+  const paidLink = visitor.getByRole('link', { name: 'Ver fatura paga' })
+  assert.equal(await paidLink.getAttribute('href'), localBill + '/paid')
   await capture(visitor, 'assinatura-paga')
   // Mesma base e sessões no navegador, segundo servidor local sem simulador.
   const disabled = await createApp(
@@ -1025,6 +1077,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
 test('Site, ativação profissional, fim da avaliação e análise administrativa de colisão', async (t) => {
   let now = new Date('2032-02-01T13:00Z')
   const platform = fakePlatform()
+  platform.provider.directPix = false
   const { app, outbox, admin } = await fixture(t, true, () => now, null, platform.provider)
   const origin = await app.listen({ host: '127.0.0.1', port: 0 })
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
@@ -1107,8 +1160,29 @@ test('Site, ativação profissional, fim da avaliação e análise administrativ
   await page.getByText(/89,90 por mês/).waitFor()
   await capture(page, 'plano-site')
   await page.goto(origin + '/painel/assinatura')
-  await page.getByText(/Você poderá contratar ao término/).waitFor()
-  assert.equal(await button('Contratar plano').count(), 0)
+  await page.getByText(/Você pode contratar agora/).waitFor()
+  await button('Contratar plano').click()
+  await page.getByText(/A confirmação do primeiro pagamento encerra/).waitFor()
+  assert.equal(await page.getByLabel('Forma de pagamento').inputValue(), 'BOLETO')
+  assert.equal(await page.locator('dialog option[value="PIX"]').count(), 0)
+  await page.getByText(/Ao confirmar, você irá para a fatura do Asaas/).waitFor()
+  const holder = field('CPF do titular')
+  await holder.pressSequentially('12abc345678908sss')
+  assert.equal(await holder.inputValue(), '123.456.789-08')
+  await page.getByRole('checkbox', { name: /Confirmo a contratação/ }).check()
+  assert.ok(await button('Confirmar contratação').isDisabled())
+  await holder.fill('123.456.789-09')
+  await holder.pressSequentially('123sss')
+  assert.equal(await holder.inputValue(), '123.456.789-09')
+  assert.ok(await button('Confirmar contratação').isEnabled())
+  await field('Tipo').selectOption('CNPJ')
+  assert.equal(await field('CNPJ do titular').inputValue(), '')
+  assert.ok(await button('Confirmar contratação').isDisabled())
+  await field('CNPJ do titular').fill('11222333000181')
+  assert.equal(await field('CNPJ do titular').inputValue(), '11.222.333/0001-81')
+  assert.ok(await button('Confirmar contratação').isEnabled())
+  await button('Cancelar').click()
+  await page.getByText(/Avaliação gratuita até/).waitFor()
   await capture(page, 'plano-proposta')
   now = new Date(+now + 30 * 86400000)
   await page.goto(origin + '/painel')
@@ -1121,7 +1195,9 @@ test('Site, ativação profissional, fim da avaliação e análise administrativ
   await button('Contratar plano').click()
   await page.getByLabel('Forma de pagamento').selectOption('CREDIT_CARD')
   await capture(page, 'plano-cartao')
-  await field('CPF ou CNPJ do titular').fill('12ABC34501DE35')
+  await field('Tipo').selectOption('CNPJ')
+  await field('CNPJ do titular').fill('12abc34501de35')
+  assert.equal(await field('CNPJ do titular').inputValue(), '12.ABC.345/01DE-35')
   await page.getByRole('checkbox', { name: /Confirmo a contratação/ }).check()
   await button('Confirmar contratação').click()
   const checkout = link('Abrir checkout do Asaas')
@@ -1179,9 +1255,23 @@ test('Site, ativação profissional, fim da avaliação e análise administrativ
   await capture(page, 'ciclo-retomada')
   await button('Contratar plano').click()
   await page.getByLabel('Forma de pagamento').selectOption('BOLETO')
-  await field('CPF ou CNPJ do titular').fill('12ABC34501DE35')
+  await field('Tipo').selectOption('CNPJ')
+  await field('CNPJ do titular').fill('12ABC34501DE35')
   await page.getByRole('checkbox', { name: /Confirmo a contratação/ }).check()
-  await button('Confirmar contratação').click()
+  // Na primeira leitura só há faturas antigas. A nova aparece após a conciliação.
+  await page.route(
+    '**/api/subscription',
+    async (route) => {
+      const response = await route.fetch()
+      const json = await response.json()
+      const account = json.accounts[0]
+      account.invoices = account.invoices.filter((i: { previous: boolean }) => i.previous)
+      await route.fulfill({ response, json })
+    },
+    { times: 1 },
+  )
+  await confirmAndReturn(page, button('Confirmar contratação'), 'sub_test2')
+  assert.equal(platform.control.subscriptions, 2)
   await link('Abrir fatura').waitFor()
   assert.equal(await page.getByText('Contrato anterior', { exact: true }).count(), 2)
   await capture(page, 'ciclo-boleto')
@@ -1320,6 +1410,7 @@ test('Equipe seleciona profissional, agenda e confere permissões por função',
   await button(page, 'Cadastrar').click()
   await page.getByText(/Cadastro confirmado/).waitFor()
   await capture(page, 'clinica-pacientes')
+  await db.query("UPDATE patients SET portal_password='fixture' WHERE professional_id=$1", [member.id])
   await navigate(page, 'Agenda')
   await button(page, 'Novo Agendamento').first().click()
   const modal = page.getByRole('dialog')
@@ -1365,6 +1456,283 @@ test('Equipe seleciona profissional, agenda e confere permissões por função',
   assert.deepEqual(errors, [])
 })
 
+test('Contador do menu, conversão de contatos e acesso ao WhatsApp sem envio externo', async (t) => {
+  const { db, app } = await fixture(t, true)
+  const office = await seedOffice(db, 'contador@example.test', '12/7890')
+  const staff = await seedMember(
+    db,
+    office.psychologist_id,
+    'secretary',
+    'mesa@example.test',
+    randomBytes(18).toString('hex'),
+  )
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const panel = await browser.newPage({ locale: 'pt-BR' })
+  const visitor = await browser.newPage({ locale: 'pt-BR' })
+  panel.setDefaultTimeout(6000)
+  visitor.setDefaultTimeout(6000)
+  async function login(account: string) {
+    const key = randomBytes(24).toString('hex')
+    await seedSession(db, key, account)
+    await panel.context().addCookies([{ url, name: 'psique', value: key }])
+    await panel.goto(url + '/painel/pacientes')
+  }
+  const counter = panel.locator('aside a[href="/painel/contatos"] .counter')
+  await login(office.id)
+  await counter.filter({ hasText: /^0$/ }).waitFor()
+  async function send(email: string, phone = '', message = '') {
+    await visitor.goto(url)
+    await visitor.getByLabel('Consultório', { exact: true }).selectOption(office.psychologist_id)
+    await visitor.getByLabel('Seu nome').fill('Pessoa de teste')
+    await visitor.getByLabel('Seu e-mail').fill(email)
+    await visitor.getByLabel('Telefone ou WhatsApp').fill(phone)
+    const note = visitor.getByLabel('Mensagem (opcional)')
+    if (message) {
+      await note.fill(message)
+      assert.equal(await note.getAttribute('maxlength'), '500')
+      if (phone) await capture(visitor, 'mensagem-contato')
+    }
+    await visitor.getByRole('button', { name: 'Enviar contato' }).click()
+    await visitor.getByText('Contato enviado').waitFor()
+    assert.equal(await note.inputValue(), '')
+    await panel.evaluate(() => window.dispatchEvent(new Event('focus')))
+  }
+  await send('primeiro@example.test')
+  await counter.filter({ hasText: /^1$/ }).waitFor()
+  await panel.getByRole('link', { name: /Contatos/ }).click()
+  await panel.getByText('primeiro@example.test').waitFor()
+  const longNote = 'Gostaria de saber mais sobre os horários disponíveis para atendimento online. ' +
+    'Podem me chamar à tarde?\n<em>Obrigada!</em>'
+  await send('primeiro@example.test', '', longNote)
+  const note = 'Vocês atendem aos sábados pela manhã?'
+  await send('segundo@example.test', '+55 (11) 98888-1234', note)
+  await panel.getByText('segundo@example.test').waitFor()
+  await panel.getByText(note).waitFor()
+  const longRow = panel.locator('tbody tr').filter({ hasText: 'primeiro@example.test' })
+  assert.equal(await longRow.locator('time').count(), 1)
+  await longRow.getByRole('button', { name: 'Ver mais' }).click()
+  assert.equal(await longRow.locator('.contactMessage').textContent(), longNote)
+  assert.equal(await longRow.locator('em').count(), 0)
+  await longRow.getByRole('button', { name: 'Ver menos' }).click()
+  assert.equal(await counter.innerText(), '2')
+  assert.equal(await panel.locator('tbody tr').count(), 2)
+  await capture(panel, 'contador-contatos')
+  await panel.getByRole('button', { name: 'Abrir menu' }).click()
+  const drawer = panel.getByRole('dialog')
+  assert.equal(await drawer.locator('a[href="/painel/contatos"] .counter').innerText(), '2')
+  await panel.screenshot({ path: 'private/evidence/contador-menu-390.png' })
+  await panel.keyboard.press('Escape')
+  const row = panel.locator('tbody tr').filter({ hasText: 'segundo@example.test' })
+  const chat = row.getByRole('link', { name: /WhatsApp/ })
+  assert.equal(await chat.getAttribute('href'), 'https://wa.me/5511988881234')
+  assert.equal(await chat.getAttribute('target'), '_blank')
+  assert.match((await chat.getAttribute('rel'))!, /noreferrer/)
+  assert.equal(await panel.locator('tbody a').count(), 1)
+  const convert = row.getByRole('button', { name: /Converter/ })
+  await convert.click()
+  const form = panel.getByRole('dialog')
+  assert.equal(await form.getByLabel('Nome completo').inputValue(), 'Pessoa de teste')
+  assert.equal(
+    await form.getByLabel('E-mail', { exact: true }).inputValue(),
+    'segundo@example.test',
+  )
+  assert.equal(await form.getByLabel('Celular / WhatsApp').inputValue(), '(11) 98888-1234')
+  await form.getByRole('button', { name: 'Cancelar' }).click()
+  assert.equal((await db.query('SELECT FROM patients')).rowCount, 0)
+  await convert.click()
+  await form.getByRole('button', { name: 'Cadastrar paciente' }).click()
+  await row.getByText('Paciente cadastrado').waitFor()
+  await panel.reload()
+  await row.getByText('Paciente cadastrado').waitFor()
+  assert.equal(await convert.count(), 0)
+  assert.equal(await chat.getAttribute('href'), 'https://wa.me/5511988881234')
+  await send('', '+55 (11) 99999-0001')
+  const phoneOnly = panel.locator('tbody tr').filter({ hasText: '+5511999990001' })
+  await phoneOnly.getByRole('button', { name: /Converter/ }).click()
+  const emailField = form.getByLabel('E-mail', { exact: true })
+  assert.equal(await emailField.inputValue(), '')
+  await form.getByRole('button', { name: 'Cadastrar paciente' }).click()
+  await form.getByText('Informe um e-mail válido.').waitFor()
+  await emailField.fill('segundo@example.test')
+  await form.getByRole('button', { name: 'Cadastrar paciente' }).click()
+  await form.getByText('Já cadastrado.').waitFor()
+  await emailField.fill('terceiro@example.test')
+  await form.getByRole('button', { name: 'Cadastrar paciente' }).click()
+  await phoneOnly.getByText('Paciente cadastrado').waitFor()
+  const inactive = await db.query(
+    'SELECT FROM patients WHERE portal_password IS NULL AND link_hash IS NULL',
+  )
+  assert.equal(inactive.rowCount, 2)
+  await capture(panel, 'contatos-convertidos')
+  await panel.setViewportSize({ width: 1440, height: 900 })
+  await panel.goto(url + '/painel/pacientes')
+  const saved = panel.locator('tbody tr').filter({ hasText: 'segundo@example.test' })
+  const patientChat = saved.getByRole('link', { name: /WhatsApp/ })
+  const href = await patientChat.getAttribute('href')
+  assert.match(href!, /^\/api\/patients\/[a-f0-9-]+\/whatsapp$/)
+  const redirect = await panel.request.get(url + href, { maxRedirects: 0 })
+  assert.equal(redirect.status(), 302)
+  assert.equal(redirect.headers().location, 'https://wa.me/5511988881234')
+  await capture(panel, 'pacientes-whatsapp')
+  assert.equal(await patientChat.innerText(), 'WhatsApp')
+  assert.ok(await patientChat.evaluate((el) => el.getBoundingClientRect().right <= innerWidth))
+  await panel.setViewportSize({ width: 1440, height: 900 })
+  await login(staff.id)
+  await counter.filter({ hasText: /^3$/ }).waitFor()
+  await panel.getByRole('link', { name: /Contatos/ }).click()
+  await row.waitFor()
+  assert.equal(await panel.getByRole('button', { name: /Converter/ }).count(), 0)
+  assert.equal(await panel.getByText('Paciente cadastrado').count(), 0)
+  const professional = await seedMember(
+    db,
+    office.psychologist_id,
+    'professional',
+    'pro-contato@example.test',
+    randomBytes(18).toString('hex'),
+  )
+  await login(professional.id)
+  await panel.goto(url + '/painel/contatos')
+  const first = panel.locator('tbody tr').filter({ hasText: 'primeiro@example.test' })
+  await first.getByRole('button', { name: /Converter/ }).click()
+  await form.getByRole('button', { name: 'Cadastrar paciente' }).click()
+  await first.getByText('Paciente cadastrado').waitFor()
+  const assigned = await db.query('SELECT professional_id FROM patients WHERE email=$1', [
+    'primeiro@example.test',
+  ])
+  assert.equal(assigned.rows[0].professional_id, professional.id)
+})
+
+test('Toast confirma sem deslocar o formulário, reinicia o prazo e permite fechar', async (t) => {
+  const { db, app } = await fixture(t, true)
+  const owner = await seedOffice(db, 'toast@example.test', '01/9193')
+  const session = randomBytes(32).toString('hex')
+  await seedSession(db, session, owner.id)
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: 'pt-BR', reducedMotion: 'reduce' })
+  page.setDefaultTimeout(6000)
+  await page.context().addCookies([{ url, name: 'psique', value: session }])
+  await page.clock.install()
+  await page.goto(url + '/painel/disponibilidade')
+  const save = page.getByRole('button', { name: 'Salvar disponibilidade' })
+  const toast = page.locator('.toast [role=status]')
+  const close = page.getByRole('button', { name: 'Fechar notificação' })
+  await page.getByLabel('Segunda').check()
+  await page.getByLabel('Duração (minutos)').fill('50')
+  await page.getByLabel('Valor padrão (R$)').fill('150')
+  await page.getByLabel('Fim', { exact: true }).fill('09:10')
+  await save.click()
+  await page.getByRole('alert').filter({ hasText: /precisa comportar/ }).waitFor()
+  assert.equal(await toast.textContent(), '')
+  await page.getByLabel('Fim', { exact: true }).fill('12:00')
+  const offset = () =>
+    page.locator('.schedule').evaluate((el) => el.getBoundingClientRect().top + scrollY)
+  const before = await offset()
+  await save.click()
+  await toast.getByText('Disponibilidade salva.').waitFor()
+  assert.equal(await offset(), before)
+  assert.equal(await page.getByText('Disponibilidade salva.').count(), 1)
+  await page.clock.fastForward(2500)
+  const previous = await toast.locator('span').elementHandle()
+  await save.click()
+  await previous.waitForElementState('hidden')
+  await page.clock.fastForward(2000)
+  assert.equal(await toast.textContent(), 'Disponibilidade salva.')
+  await page.clock.fastForward(2100)
+  assert.equal(await toast.textContent(), '')
+  await save.click()
+  await close.waitFor()
+  await page.setViewportSize({ width: 320, height: 640 })
+  await close.hover()
+  await page.clock.fastForward(5000)
+  assert.ok(await close.isVisible())
+  await page.mouse.move(0, 0)
+  await close.focus()
+  await page.clock.fastForward(5000)
+  await close.press('Enter')
+  await close.waitFor({ state: 'detached' })
+  assert.equal(await toast.textContent(), '')
+})
+
+test('Disponibilidade repete cada alteração só nos dias marcados a partir do dia editado', async (t) => {
+  const { db, app } = await fixture(t, true)
+  const owner = await seedOffice(db, 'semana@example.test', '01/9192')
+  const session = randomBytes(32).toString('hex')
+  await seedSession(db, session, owner.id)
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: 'pt-BR' })
+  page.setDefaultTimeout(6000)
+  await page.context().addCookies([{ url, name: 'psique', value: session }])
+  await page.goto(url + '/painel/disponibilidade')
+  const check = (name: string) => page.getByRole('checkbox', { name, exact: true })
+  const group = (name: string) => page.getByRole('group', { name, exact: true })
+  const hours = (name: string) => group(name).locator('input[type=time]')
+  const values = (name: string) =>
+    hours(name).evaluateAll((fields: HTMLInputElement[]) => fields.map((f) => f.value))
+  const days = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta']
+  for (const name of days) await check(name).check()
+  await page.getByText(/Preencha de cima para baixo/).waitFor()
+  await hours('Segunda').first().fill('08:00')
+  await hours('Segunda').nth(1).fill('12:00')
+  await group('Segunda').getByText('Adicionar período').click()
+  await hours('Segunda').nth(2).fill('13:00')
+  await hours('Segunda').last().fill('20:00')
+  for (const name of days)
+    assert.deepEqual(await values(name), ['08:00', '12:00', '13:00', '20:00'])
+  await capture(page, 'semana-periodos')
+
+  await check('Quarta').uncheck()
+  await hours('Terça').first().fill('10:00')
+  await group('Terça').getByRole('button', { name: 'Remover período 2' }).click()
+  assert.deepEqual(await values('Segunda'), ['08:00', '12:00', '13:00', '20:00'])
+  for (const name of ['Terça', 'Quinta', 'Sexta'])
+    assert.deepEqual(await values(name), ['10:00', '12:00'])
+  await group('Segunda').getByRole('button', { name: 'Remover período 2' }).click()
+  await group('Terça').getByText('Adicionar período').click()
+  await hours('Terça').nth(2).fill('14:00')
+  await hours('Terça').last().fill('17:00')
+  await check('Domingo').check()
+  await hours('Segunda').nth(1).fill('12:30')
+  await hours('Domingo').last().fill('16:00')
+  await page.getByLabel('Duração (minutos)').fill('50')
+  await page.getByLabel('Valor padrão (R$)').fill('150')
+  await page.getByText('Salvar disponibilidade').click()
+  await page.getByText('Disponibilidade salva.').waitFor()
+  await page.reload()
+  await hours('Segunda').first().waitFor()
+  assert.deepEqual(await values('Segunda'), ['08:00', '12:30'])
+  for (const name of ['Terça', 'Quinta', 'Sexta'])
+    assert.deepEqual(await values(name), ['10:00', '12:30', '14:00', '17:00'])
+  assert.deepEqual(await values('Domingo'), ['10:00', '12:30', '14:00', '16:00'])
+  assert.equal(await check('Quarta').isChecked(), false)
+  assert.equal(await check('Sábado').isChecked(), false)
+  // Um turno extra já existente nos dias seguintes deve sobreviver à inclusão e remoção.
+  await group('Segunda').getByText('Adicionar período').click()
+  await hours('Segunda').nth(2).fill('13:00')
+  assert.deepEqual(await values('Terça'), ['10:00', '12:30', '13:00', '', '14:00', '17:00'])
+  await group('Segunda').getByRole('button', { name: 'Remover período 2' }).click()
+  await group('Sexta').getByRole('button', { name: 'Remover período 2' }).click()
+  await hours('Terça').last().fill('18:00')
+  assert.deepEqual(await values('Sexta'), ['10:00', '12:30', '14:00', '18:00'])
+  await hours('Domingo').last().fill('16:00')
+  await page.getByText('Adicionar exceção').click()
+  await page.getByText('Abrir horário especial').click()
+  await page.locator('.hoursExceptions input[type=time]').first().fill('11:00')
+  await group('Segunda').getByRole('button', { name: 'Remover período 1' }).click()
+  assert.equal(await check('Segunda').isChecked(), false)
+  assert.deepEqual(await values('Terça'), ['14:00', '18:00'])
+  assert.deepEqual(await values('Domingo'), ['14:00', '16:00'])
+  assert.equal(
+    await page.locator('.hoursExceptions input[type=time]').first().inputValue(),
+    '11:00',
+  )
+})
+
 test('Disponibilidade avançada, conflito de série, horário especial e revisão após alteração', async (t) => {
   const { db, app } = await fixture(t, true, () => new Date('2032-03-01T11:00Z'))
   const office = { email: 'agenda@example.test', password: randomBytes(18).toString('hex') }
@@ -1374,7 +1742,9 @@ test('Disponibilidade avançada, conflito de série, horário especial e revisã
     owner.id,
   ])
   await db.query(
-    "INSERT INTO patients(psychologist_id,name,email,frequency) VALUES ($1,'Pessoa Fictícia','p@example.test','Semanal')",
+    `INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES
+      ($1,'Pessoa Fictícia','p@example.test','Semanal','fixture'),
+      ($1,'Convite pendente','pendente@example.test','Semanal',NULL)`,
     [owner.psychologist_id],
   )
   const url = await app.listen({ host: '127.0.0.1', port: 0 })
@@ -1434,10 +1804,33 @@ test('Disponibilidade avançada, conflito de série, horário especial e revisã
   await button('Novo Agendamento').click()
   const modal = page.getByRole('dialog')
   await modal.getByLabel('Paciente', { exact: true }).selectOption({ index: 1 })
-  await modal.getByLabel('Horário', { exact: true }).fill('10:00')
+  assert.deepEqual(await modal.locator('select[name=patient_id] option').allTextContents(), [
+    'Escolha um paciente', 'Pessoa Fictícia',
+  ])
+  await modal.getByText('p@example.test', { exact: true }).waitFor()
+  await button('10:00').waitFor()
+  assert.ok(await button('Semana anterior').isDisabled())
+  assert.ok(await button('Ter 02/03/2032').isDisabled())
+  await button('Próxima semana').click()
+  await button('Ter 09/03/2032').waitFor()
+  await modal.getByLabel('Data', { exact: true }).fill('2032-03-02')
+  await button('Ter 02/03/2032').waitFor()
+  await button('Próxima semana').click()
+  await button('Ter 09/03/2032').click()
+  assert.ok(await button('Seg 08/03/2032').isDisabled())
+  await button('15:00').click()
+  assert.equal(await modal.getByLabel('Data', { exact: true }).inputValue(), '2032-03-09')
+  assert.equal(await modal.getByLabel('Horário', { exact: true }).inputValue(), '15:00')
+  await button('Semana anterior').click()
+  await button('Seg 01/03/2032').click()
+  assert.equal(await modal.getByLabel('Horário', { exact: true }).inputValue(), '')
+  await button('10:00').click()
+  await capture(page, 'horas-livres')
   await modal.getByLabel('Duração (minutos)').fill('40')
+  await button('14:50').waitFor()
   await modal.getByLabel('Repetição').selectOption('1')
   await modal.getByLabel('Total de sessões').fill('3')
+  await modal.getByText(/Sem horários livres nesta semana/).waitFor()
   await capture(page, 'horas-serie')
   await button('Confirmar sessão').click()
   await modal.getByText(/Nenhuma sessão foi reservada.*08\/03\/2032/).waitFor()
@@ -1451,12 +1844,18 @@ test('Disponibilidade avançada, conflito de série, horário especial e revisã
   await capture(page, 'horas-erro')
   assert.equal((await db.query('SELECT FROM appointments')).rowCount, 0)
   await modal.getByLabel('Repetição').selectOption('2')
+  await button('14:50').waitFor()
   await button('Confirmar sessão').click()
   await page.getByText(/3 consultas agendadas/).waitFor()
   await page
     .getByRole('article')
     .getByText(/40 min/)
     .waitFor()
+  await button('Novo Agendamento').click()
+  await button('11:00').waitFor()
+  assert.equal(await button('10:00').count(), 0)
+  await page.keyboard.press('Escape')
+  await modal.waitFor({ state: 'hidden' })
   await button('Próximas').click()
   assert.equal(await page.getByRole('article').count(), 2)
   await navigate('Disponibilidade')
@@ -1585,7 +1984,7 @@ test('Aparência do consultório, contato público, portal e preferência de lem
   const checkbox = patient.getByLabel('Receber lembretes de sessão por e-mail (45 min antes)')
   await checkbox.press('Space')
   await patient.getByRole('button', { name: 'Salvar alterações' }).click()
-  await patient.getByText('Preferência salva.').waitFor()
+  await patient.locator('.toast').getByText('Preferência salva.').waitFor()
   await patient.reload()
   assert.equal(await checkbox.isChecked(), false)
   await capture(patient, 'marca-perfil')
@@ -1602,6 +2001,393 @@ test('Aparência do consultório, contato público, portal e preferência de lem
   await page.waitForURL(url + '/entrar')
   assert.equal(await page.locator('[data-palette]').count(), 0)
   assert.deepEqual(errors, [])
+})
+
+test('Início do portal reflete a agenda, o saldo e as preferências do paciente', async (t) => {
+  const { db, app } = await fixture(t, true, () => new Date('2032-03-01T11:00Z'))
+  const owner = await seedOffice(db, 'portal@example.test', '12/45678', 'Marina Exemplo')
+  const key = randomBytes(24).toString('hex')
+  await db.query(
+    `WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
+      VALUES($1,'Ana Exemplo','paciente@example.test','Semanal','x') RETURNING *)
+      INSERT INTO patient_sessions SELECT $2,psychologist_id,id,portal_version,0,now()+interval '1 hour' FROM p`,
+    [owner.psychologist_id, tokenHash(key)],
+  )
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: 'pt-BR' })
+  page.setDefaultTimeout(6000)
+  await page.context().addCookies([{ url, name: 'psique_patient', value: key }])
+  await page.goto(url + '/portal')
+  await page.getByRole('heading', { name: 'Olá, Ana', exact: true }).waitFor()
+  await page.getByText('Nenhuma sessão agendada').waitFor()
+  await page.getByText('Tudo em dia!').waitFor()
+  await page.getByRole('button', { name: 'Recolher menu' }).click()
+  assert.equal(await page.locator('aside').isVisible(), false)
+  await page.getByRole('button', { name: 'Expandir menu' }).click()
+  await page.locator('aside').waitFor()
+  await capture(page, 'inicio-portal-vazio')
+  await page.getByRole('link', { name: 'Ver agenda completa' }).click()
+  await page.getByRole('heading', { name: 'Minhas Sessões' }).waitFor()
+  await db.query(
+    `WITH a AS (
+      INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
+      SELECT psychologist_id,id,'2032-03-03T14:00Z','2032-03-03T14:50Z','Online'
+      FROM patients WHERE psychologist_id=$1 RETURNING *)
+     INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,source,state,reference)
+     SELECT psychologist_id,patient_id,id,15000,'Pix','2032-02-27','manual','open','manual-b-'||id FROM a`,
+    [owner.psychologist_id],
+  )
+  await db.query(
+    `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status)
+      SELECT psychologist_id,id,'2032-02-25T14:00Z','2032-02-25T14:50Z','Presencial','completed'
+      FROM patients WHERE psychologist_id=$1`,
+    [owner.psychologist_id],
+  )
+  await page.goto(url + '/portal')
+  await page.getByText(/1 cobrança em aberto · 1 vencida/).waitFor()
+  await page.getByText(/150,00/).waitFor()
+  assert.equal(await page.getByText('Tudo em dia!').count(), 0)
+  await page.getByRole('heading', { name: /11:00/ }).waitFor()
+  await page.getByRole('button', { name: 'Reagendar' }).waitFor()
+  await capture(page, 'inicio-portal-agenda')
+  await page.getByRole('link', { name: /Histórico de sessões.*1 sessão realizada/ }).click()
+  await page
+    .getByRole('article')
+    .getByText(/25\/02\/2032/)
+    .waitFor()
+  await page.goto(url + '/portal')
+  await page.getByRole('link', { name: /Lembretes por e-mail/ }).click()
+  await page.locator('#lembretes:focus').waitFor()
+  await page.getByLabel(/Receber lembretes de sessão/).waitFor()
+  await page.goto(url + '/portal')
+  await page.getByRole('link', { name: 'Meus dados', exact: true }).click()
+  await page.getByLabel('E-mail de acesso').waitFor()
+  // Simula a projeção de uma fatura em revisão sem conectar uma conta Asaas.
+  await page.route('**/api/portal/me', async (route) => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.charges[0].state = 'review'
+    data.name = 'Paciente ' + 'Exemplo'.repeat(12)
+    data.professional = 'Profissional ' + 'Exemplo'.repeat(12)
+    await route.fulfill({ response, json: data })
+  })
+  await page.goto(url + '/portal')
+  await page.getByText(/Há cobranças em análise/).waitFor()
+  assert.equal(await page.getByText('Tudo em dia!').count(), 0)
+  assert.equal(
+    await page
+      .locator('.portalBalance')
+      .getByText(/150,00/)
+      .count(),
+    0,
+  )
+  await capture(page, 'inicio-portal-revisao')
+})
+
+test('Ficha de integrante sem emergência, com dados pessoais, função, família e trabalho', async (t) => {
+  const { app, db } = await fixture(t, true, () => new Date('2032-03-01T11:00Z'))
+  const office = await seedOffice(db, 'titular@example.test', '12/309')
+  const key = randomBytes(24).toString('hex')
+  await seedSession(db, key, office.id)
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: 'pt-BR' })
+  page.setDefaultTimeout(6500)
+  await page.context().addCookies([{ url, name: 'psique', value: key }])
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const field = (name: string) => page.getByLabel(name, { exact: true })
+  await page.goto(url + '/painel/equipe')
+  await button('Convidar integrante').click()
+  await field('Nome completo').fill('Lia Exemplo')
+  await field('E-mail do integrante').fill('lia@example.test')
+  assert.equal(await page.locator('[name^=emergency],[name^=secondary]').count(), 0)
+  assert.equal(await button('Emergência').count(), 0)
+  await field('Função').selectOption('professional')
+  await field('Atividade').selectOption('psychology')
+  await field('CRP').fill('12/310')
+  await field('CPF').fill('111111111111111')
+  assert.equal(await field('CPF').inputValue(), '111.111.111-11')
+  await field('Nascimento').fill('1993-05-02')
+  await field('Celular / WhatsApp').fill('11999991111')
+  await field('Telefone fixo').fill('1133331111')
+  await field('Endereço completo').fill('Rua de Teste, 12')
+  await field('Foto do integrante').setInputFiles({
+    name: 'exemplo.png',
+    mimeType: 'image/png',
+    buffer: await sharp({ create: { width: 64, height: 64, channels: 3, background: '#85bac2' } })
+      .png()
+      .toBuffer(),
+  })
+  await button('Remover foto').waitFor()
+  await page.locator('.recordForm fieldset').first().evaluate((el) => (el.scrollTop = 0))
+  await capture(page, 'integrante-pessoal')
+  const box = await page.locator('dialog[open]').boundingBox()
+  await button('Família e trabalho').click()
+  assert.deepEqual(await page.locator('dialog[open]').boundingBox(), box)
+  await field('Estado civil').selectOption('Solteiro(a)')
+  await field('Escolaridade').selectOption('Superior completo')
+  await field('Profissão').fill('Psicóloga')
+  await field('Local de trabalho ou escola').fill('Consultório Exemplo')
+  await field('Valor da sessão (R$)').fill('125,25')
+  await field('Frequência').selectOption('Quinzenal')
+  await capture(page, 'integrante-familia')
+  await button('Gerar convite').click()
+  await button('Ver ficha').waitFor()
+  await page.reload()
+  await button('Ver ficha').click()
+  const profile = page.locator('.teamProfile')
+  await profile.getByText('111.111.111-11').waitFor()
+  for (const value of ['02/05/1993', 'Consultório Exemplo', 'Quinzenal', '125,25', '12/310'])
+    assert.ok((await profile.innerText()).includes(value), value)
+  assert.match((await profile.locator('img').getAttribute('src'))!, /^data:image\/webp/)
+  await capture(page, 'integrante-ficha')
+})
+
+test('Ficha do paciente no consultório e no portal, foto, validação e edição simultânea', async (t) => {
+  const { app, db } = await fixture(t, true, () => new Date('2032-03-01T11:00Z'))
+  const office = await seedOffice(db, 'ficha@example.test', '12/309', 'Profissional de teste')
+  const staff = randomBytes(24).toString('hex'),
+    patient = randomBytes(24).toString('hex')
+  await seedSession(db, staff, office.id)
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: 'pt-BR' })
+  const portal = await browser.newPage({ locale: 'pt-BR' })
+  const errors: string[] = []
+  for (const client of [page, portal]) {
+    client.setDefaultTimeout(6500)
+    client.on('pageerror', (e) => errors.push(e.message))
+  }
+  await page.context().addCookies([{ url, name: 'psique', value: staff }])
+  const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
+  const field = (p: Page, name: string) => p.getByLabel(name, { exact: true })
+  await page.goto(url + '/painel/pacientes')
+  await button(page, 'Novo paciente').click()
+  await field(page, 'Nome completo').fill('Pessoa Fictícia')
+  await field(page, 'E-mail').fill('teste@example.test')
+  await field(page, 'Valor da sessão (R$)').fill('125,00')
+  const cpf = field(page, 'CPF')
+  assert.equal(await cpf.getAttribute('maxlength'), '14')
+  await cpf.pressSequentially('a1234')
+  assert.equal(await cpf.inputValue(), '123.4')
+  await cpf.pressSequentially('567')
+  assert.equal(await cpf.inputValue(), '123.456.7')
+  await cpf.pressSequentially('890')
+  assert.equal(await cpf.inputValue(), '123.456.789-0')
+  await cpf.pressSequentially('999999')
+  assert.equal(await cpf.inputValue(), '123.456.789-09')
+  await cpf.press('Backspace')
+  await cpf.press('Backspace')
+  assert.equal(await cpf.inputValue(), '123.456.789')
+  await cpf.fill('1234567890987654321')
+  assert.equal(await cpf.inputValue(), '123.456.789-09')
+  await cpf.selectText()
+  await page.keyboard.insertText('123.456.789-09')
+  assert.equal(await cpf.inputValue(), '123.456.789-09')
+  await cpf.evaluate((input: HTMLInputElement) => input.setSelectionRange(3, 3))
+  await cpf.press('Delete')
+  await cpf.press('Delete')
+  assert.equal(await cpf.inputValue(), '123.567.890-9')
+  await cpf.press('4')
+  assert.equal(await cpf.inputValue(), '123.456.789-09')
+  await cpf.fill('123')
+  await field(page, 'Nascimento').fill('2001-03-21')
+  await field(page, 'Celular / WhatsApp').fill('(11) 98888-1234')
+  await field(page, 'Telefone fixo').fill('1134567890')
+  await field(page, 'Endereço completo').fill('Rua de Teste, 123, Centro')
+  await button(page, 'Família e trabalho').click()
+  await field(page, 'Estado civil').selectOption('Casado(a)')
+  await field(page, 'Escolaridade').selectOption('Superior completo')
+  await field(page, 'Cônjuge ou parceiro(a)').fill('Parceiro de teste')
+  await field(page, 'Nome do pai').fill('Pai de teste')
+  await field(page, 'Nome da mãe').fill('Mãe de teste')
+  await field(page, 'Profissão').fill('Desenvolvimento')
+  await field(page, 'Local de trabalho ou escola').fill('Empresa de exemplo')
+  await capture(page, 'ficha-familia')
+  await button(page, 'Cadastrar').click()
+  await page.getByText('Informe os 11 números do CPF ou deixe em branco.').waitFor()
+  await cpf.fill('12345678900')
+  assert.equal(await cpf.inputValue(), '123.456.789-00')
+  await field(page, 'Foto do paciente').setInputFiles({
+    name: 'teste.png',
+    mimeType: 'image/png',
+    buffer: await sharp({ create: { width: 64, height: 64, channels: 3, background: '#85bac2' } })
+      .png()
+      .toBuffer(),
+  })
+  await button(page, 'Remover foto').waitFor()
+  await button(page, 'Emergência').click()
+  await field(page, 'Nome do contato principal').fill('Contato de exemplo')
+  await button(page, 'Cadastrar').click()
+  await page.getByText('Informe o telefone do contato.').waitFor()
+  await field(page, 'Telefone principal').fill('11988887777')
+  await field(page, 'Nome do contato secundário').fill('Segundo exemplo')
+  await field(page, 'Telefone secundário').fill('11988886666')
+  await capture(page, 'ficha-emergencia')
+  await button(page, 'Cadastrar').click()
+  await page
+    .locator('.toast')
+    .getByText(/Cadastro confirmado/)
+    .waitFor()
+  const password = randomBytes(18).toString('hex')
+  await db.query(
+    `WITH p AS (UPDATE patients SET portal_password=$3 WHERE psychologist_id=$1 RETURNING *)
+       INSERT INTO patient_sessions SELECT $2,psychologist_id,id,portal_version,0,now()+interval '1 hour' FROM p`,
+    [office.psychologist_id, tokenHash(patient), await hashPassword(password)],
+  )
+  await page.reload()
+  await button(page, 'Editar Pessoa Fictícia').click()
+  assert.equal(await cpf.isEditable(), false)
+  assert.equal(await cpf.inputValue(), '123.456.789-00')
+  assert.equal(await field(page, 'Celular / WhatsApp').inputValue(), '(11) 98888-1234')
+  assert.match((await page.locator('.photoButton img').getAttribute('src'))!, /^data:image\/webp/)
+  await capture(page, 'ficha-dados')
+  const dialog = page.getByRole('dialog')
+  const tabs = ['Dados pessoais', 'Família e trabalho', 'Emergência']
+  const positions = () =>
+    Promise.all([
+      dialog.boundingBox(),
+      ...tabs.map((name) => button(page, name).boundingBox()),
+      button(page, 'Salvar alterações').boundingBox(),
+    ])
+  for (const [width, height] of [
+    [1440, 900],
+    [1366, 768],
+    [390, 844],
+    [320, 640],
+  ]) {
+    await page.setViewportSize({ width, height })
+    const initial = await positions()
+    const save = initial.at(-1)!
+    assert.ok(save.y + save.height <= height, 'Salvar visível em ' + width)
+    const content = dialog.locator('fieldset:not([hidden])')
+    if (width === 1440) {
+      assert.ok(await content.evaluate((el) => el.scrollHeight <= el.clientHeight))
+    }
+    await content.evaluate((el) => (el.scrollTop = el.scrollHeight))
+    for (const name of [tabs[1], tabs[2], tabs[0]]) {
+      const tab = button(page, name)
+      await tab.click()
+      assert.equal(await tab.getAttribute('aria-pressed'), 'true')
+      assert.ok(await tab.evaluate((el) => document.activeElement === el))
+      assert.deepEqual(await positions(), initial, name + ' em ' + width)
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await portal.context().addCookies([{ url, name: 'psique_patient', value: patient }])
+  await portal.goto(url + '/portal/perfil')
+  await field(portal, 'CPF').waitFor()
+  assert.equal(await field(portal, 'CPF').inputValue(), '123.456.789-00')
+  assert.equal(await field(portal, 'CPF').isEditable(), false)
+  assert.equal(await field(portal, 'E-mail de acesso').isEditable(), false)
+  assert.equal(await field(portal, 'Valor da sessão (R$)').count(), 0)
+  await capture(portal, 'ficha-portal')
+  await button(portal, 'Remover foto').click()
+  await button(portal, 'Família e trabalho').click()
+  assert.equal(await field(portal, 'Profissão').inputValue(), 'Desenvolvimento')
+  await field(portal, 'Profissão').fill('Pesquisa')
+  await button(portal, 'Salvar perfil').click()
+  await portal.getByText('Dados do perfil salvos.').waitFor()
+  await button(page, 'Salvar alterações').click()
+  await page.getByText(/O cadastro mudou/).waitFor()
+  await page.reload()
+  await button(page, 'Editar Pessoa Fictícia').click()
+  await button(page, 'Adicionar foto').waitFor()
+  await button(page, 'Família e trabalho').click()
+  assert.equal(await field(page, 'Profissão').inputValue(), 'Pesquisa')
+  await button(portal, 'Meu vínculo').click()
+  await portal.locator('.recordPanel').getByText('Profissional de teste').waitFor()
+  await button(portal, 'Conta e senha').click()
+  const next = randomBytes(18).toString('hex')
+  await field(portal, 'Senha atual').fill(password)
+  await field(portal, 'Nova senha').fill(next)
+  await field(portal, 'Confirmar nova senha').fill(next)
+  await button(portal, 'Atualizar senha').click()
+  await portal.getByText(/Senha atualizada/).waitFor()
+  await portal.reload()
+  await button(portal, 'Emergência').click()
+  assert.equal(await field(portal, 'Telefone secundário').inputValue(), '(11) 98888-6666')
+  assert.deepEqual(errors, [])
+})
+
+test('Busca no cabeçalho encontra cadastros sem cobranças e separa homônimos por e-mail', async (t) => {
+  const { app, db } = await fixture(t, true, () => new Date('2032-03-01T11:00Z'))
+  const office = await seedOffice(db, 'busca@example.test', '12/303', 'Consultório Exemplo')
+  const token = randomBytes(24).toString('hex')
+  await seedSession(db, token, office.id)
+  await db.query(
+    `INSERT INTO patients(psychologist_id,name,email,frequency) VALUES
+      ($1,'José Alves','primeiro@example.test','Semanal'),
+      ($1,'José Alves','segundo@example.test','Semanal'),
+      ($1,'Lúcia Ramos','lucia@example.test','Semanal')`,
+    [office.psychologist_id],
+  )
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: 'pt-BR' })
+  page.setDefaultTimeout(6000)
+  await page.context().addCookies([{ url, name: 'psique', value: token }])
+  const search = page.getByLabel('Buscar paciente')
+  await page.goto(url + '/painel/cobrancas')
+  await page.getByText('Nenhuma cobrança nesta seleção.').waitFor()
+  await search.fill('  LUCIA   ram ')
+  const lucia = page.getByRole('option', { name: /lucia@example/ })
+  await lucia.waitFor()
+  await page.getByText('Paciente sem cobranças.').waitFor()
+  await capture(page, 'busca-paciente')
+  await lucia.click()
+  assert.equal(await search.inputValue(), 'Lúcia Ramos')
+  await search.fill('inexistente')
+  await page.getByRole('listbox').getByText('Nenhum paciente encontrado.').waitFor()
+  await search.press('Escape')
+  await page.getByRole('listbox').waitFor({ state: 'hidden' })
+  await db.query(
+    `WITH a AS (
+      INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
+      SELECT psychologist_id,id,start_time,start_time+interval '50 min','Online'
+      FROM patients CROSS JOIN LATERAL (SELECT CASE WHEN email='primeiro@example.test'
+        THEN '2032-03-01T12:00Z'::timestamptz ELSE '2032-03-01T14:00Z' END AS start_time) d
+      WHERE name='José Alves' RETURNING *)
+     INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,source,state,reference)
+     SELECT psychologist_id,patient_id,id,CASE WHEN starts_at='2032-03-01T12:00Z' THEN 10000 ELSE 15000 END,
+       'Pix','2032-03-02','manual','open','manual-b-'||id FROM a`,
+  )
+  await page.reload()
+  const rows = page.locator('.charges tbody tr')
+  await rows.nth(1).waitFor()
+  await search.fill('jose')
+  await page.getByRole('option', { name: /segundo@example/ }).click()
+  assert.equal(await rows.count(), 1)
+  assert.match(await rows.innerText(), /150,00/)
+  await page.locator('.chargeTotals').getByText(/150,00/).waitFor()
+  await search.fill('PRIMEIRO@')
+  await page.getByRole('option', { name: /primeiro@example/ }).waitFor()
+  await search.press('ArrowDown')
+  await search.press('Enter')
+  assert.match(await rows.innerText(), /100,00/)
+  await page.getByRole('button', { name: 'Recebido', exact: true }).click()
+  await page.getByText('Nenhuma cobrança nesta seleção.').waitFor()
+  await page.getByRole('button', { name: 'Todos', exact: true }).click()
+  await rows.getByText(/100,00/).waitFor()
+  await search.fill('')
+  await rows.nth(1).waitFor()
+  await page.locator('.chargeTotals').getByText(/250,00/).waitFor()
+  await page.goto(url + '/painel/agenda')
+  await search.fill('segundo@')
+  await page.getByRole('option', { name: /segundo@example/ }).waitFor()
+  await search.press('Enter')
+  assert.equal(await search.inputValue(), 'José Alves')
+  await page.getByRole('article').getByText(/11:00/).waitFor()
+  assert.equal(await page.getByRole('article').count(), 1)
+  await page.goto(url + '/painel/pacientes')
+  await search.fill('lucia ramos')
+  await page.locator('.patientTable').getByText('Lúcia Ramos').waitFor()
+  assert.equal(await page.locator('.patientTable tbody tr').count(), 1)
 })
 
 test('Conta independente do consultório, verificação, recebimento manual e extrato do paciente', async (t) => {

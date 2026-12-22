@@ -5,6 +5,7 @@ import { stopping, stopRenewal, stopCheckout, finishStop, audit } from './termin
 import type { Pool, PoolClient } from 'pg'
 import {
   Refused,
+  invoiceMethodMatches,
   safeCheckout,
   safeInvoice,
   type Platform,
@@ -100,7 +101,7 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
     if (
       item.customer !== row.customer ||
       item.subscription !== row.subscription_id ||
-      (row.method && item.billingType !== row.method) ||
+      (row.method && !invoiceMethodMatches(row.method, item)) ||
       ids.has(item.id)
     )
       throw invalid()
@@ -469,18 +470,18 @@ export async function reconcile(
         if (
           initial.length === 1 &&
           paid.value === row.cents &&
-          paid.billingType === row.method &&
+          invoiceMethodMatches(row.method, paid) &&
           ['RECEIVED', 'CONFIRMED'].includes(paid.status) &&
           (card
             ? paid.id === row.first_payment && paid.checkoutSession === row.checkout_id
             : !paid.checkoutSession)
         ) {
           await tx.query(
-            `INSERT INTO platform_conversions(psychologist_id,reference,subscription_id,payment_id,cents)
-            SELECT psychologist_id,reference,$3,$4,cents FROM platform_orders
+            `INSERT INTO platform_conversions(psychologist_id,reference,subscription_id,payment_id,cents,recorded_at)
+            SELECT psychologist_id,reference,$3,$4,cents,$9 FROM platform_orders
             WHERE psychologist_id=$1 AND reference=$2 AND cents=$5 AND due=$6 AND environment=$7 AND method=$8
             ON CONFLICT(psychologist_id,subscription_id) DO NOTHING`,
-            [owner, row.reference, id, paid.id, paid.value, row.due, provider.mode, row.method],
+            [owner, row.reference, id, paid.id, paid.value, row.due, provider.mode, row.method, clock()],
           )
         }
       }

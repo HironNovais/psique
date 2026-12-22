@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import type { Invoice, Platform, Subscriber } from './asaas.ts'
+import { invoiceMethodMatches, type Invoice, type Platform, type Subscriber } from './asaas.ts'
 
 export type Stop = {
   kind: 'checkout' | 'subscription'
@@ -120,7 +120,7 @@ export async function stopRenewal(
       item.id !== target ||
       item.subscription !== id ||
       item.customer !== customer ||
-      (source.billingType && item.billingType !== source.billingType) ||
+      (source.billingType && !invoiceMethodMatches(source.billingType, item)) ||
       (prev &&
         (prev.due !== due(item) ||
           (prev.value !== item.value &&

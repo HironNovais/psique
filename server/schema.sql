@@ -324,6 +324,9 @@ CREATE TABLE IF NOT EXISTS lead_events (
   CHECK ((kind='conflict')=(candidates IS NOT NULL)),
   CHECK (reviewed_at IS NULL OR kind='conflict')
 );
+ALTER TABLE lead_events ADD COLUMN IF NOT EXISTS message text CHECK (char_length(message) BETWEEN 1 AND 500);
+CREATE INDEX IF NOT EXISTS lead_latest_message ON lead_events(psychologist_id,lead_id,sequence DESC)
+  WHERE message IS NOT NULL AND lead_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS lead_legacy_once ON lead_events(psychologist_id,lead_id) WHERE kind='legacy';
 CREATE INDEX IF NOT EXISTS lead_pending ON lead_events(psychologist_id,sequence DESC)
   WHERE kind='conflict' AND reviewed_at IS NULL;
@@ -624,6 +627,11 @@ BEGIN
     REFERENCES patients(psychologist_id,id,professional_id);
  END IF;
 END $$;
+ALTER TABLE team_invites ADD COLUMN IF NOT EXISTS registration jsonb NOT NULL DEFAULT '{}'
+ CHECK (jsonb_typeof(registration)='object');
+ALTER TABLE memberships ADD COLUMN IF NOT EXISTS team_registration jsonb NOT NULL DEFAULT '{}'
+ CHECK (jsonb_typeof(team_registration)='object');
+
 -- Links perdem validade quando o emissor perde acesso. Reenvio renova
 -- explicitamente a autorização com a sessão do titular atual.
 CREATE OR REPLACE VIEW eligible_team_invites AS
@@ -1003,10 +1011,13 @@ CREATE OR REPLACE FUNCTION current_conversion(org uuid) RETURNS boolean LANGUAGE
 $$;
 CREATE OR REPLACE FUNCTION trial_status(org uuid, instant timestamptz)
 RETURNS jsonb LANGUAGE sql STABLE AS $$
- SELECT jsonb_build_object('ends_at',t.ends_at,'days',t.days,'state',
+ -- A confirmação encerra a avaliação definitivamente, mesmo em caso de estorno.
+ SELECT jsonb_build_object('ends_at',least(t.ends_at,c.converted_at),'days',t.days,'state',
  CASE WHEN has_plan_access(org,instant)
- THEN 'converted' WHEN instant>=t.ends_at THEN 'expired' ELSE 'active' END)
- FROM organization_trials t WHERE t.organization_id=org
+ THEN 'converted' WHEN c.converted_at IS NOT NULL OR instant>=t.ends_at THEN 'expired' ELSE 'active' END)
+ FROM organization_trials t
+ LEFT JOIN (SELECT min(recorded_at) AS converted_at FROM platform_conversions WHERE psychologist_id=org) c ON true
+ WHERE t.organization_id=org
 $$;
 CREATE OR REPLACE FUNCTION trial_expired(org uuid, instant timestamptz)
 RETURNS boolean LANGUAGE sql STABLE AS $$
@@ -1506,3 +1517,31 @@ CREATE TABLE IF NOT EXISTS export_audit (
 );
 CREATE OR REPLACE TRIGGER preserve_export_audit BEFORE UPDATE OR DELETE ON export_audit
  FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+
+ALTER TABLE patients
+ ADD COLUMN IF NOT EXISTS registration jsonb NOT NULL DEFAULT '{}'::jsonb CHECK(jsonb_typeof(registration)='object'),
+ ADD COLUMN IF NOT EXISTS profile_revision integer NOT NULL DEFAULT 1,
+ ADD COLUMN IF NOT EXISTS source_lead_id uuid;
+
+CREATE UNIQUE INDEX IF NOT EXISTS patient_source_lead ON patients(psychologist_id,source_lead_id)
+ WHERE source_lead_id IS NOT NULL;
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='patients'::regclass AND conname='patient_contact') THEN
+   ALTER TABLE patients ADD CONSTRAINT patient_contact FOREIGN KEY(psychologist_id,source_lead_id)
+     REFERENCES leads(psychologist_id,id);
+ END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION track_patient_profile() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF OLD.registration ? 'cpf' AND NEW.registration->>'cpf' IS DISTINCT FROM OLD.registration->>'cpf' THEN
+   RAISE EXCEPTION 'CPF já informado' USING ERRCODE='23514',CONSTRAINT='patient_cpf_locked';
+ END IF;
+ IF (NEW.name,NEW.email,NEW.frequency,NEW.fee_cents,NEW.registration)
+   IS DISTINCT FROM (OLD.name,OLD.email,OLD.frequency,OLD.fee_cents,OLD.registration) THEN
+   NEW.profile_revision:=OLD.profile_revision+1;
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER track_patient_profile BEFORE UPDATE OF name,email,frequency,fee_cents,registration ON patients
+ FOR EACH ROW EXECUTE FUNCTION track_patient_profile();

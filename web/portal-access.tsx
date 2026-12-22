@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useToast } from './toast.tsx'
 import { MailCheck, LockKeyhole } from 'lucide-react'
 import type { Professional, LinkDetails } from '../contracts.ts'
 import {
@@ -95,6 +96,7 @@ export function PortalLogin({ recover = false }: { recover?: boolean }) {
 }
 
 export function PortalLink({ reset = false }: { reset?: boolean }) {
+  const notify = useToast()
   const token = useLinkToken()
   const [details, setDetails] = useState<LinkDetails>()
   const [error, setError] = useState('')
@@ -109,7 +111,15 @@ export function PortalLink({ reset = false }: { reset?: boolean }) {
       .then(setDetails)
       .catch((e) => setError(message(e)))
   }, [endpoint, token])
-  const form = useForm(endpoint, () => setDone(true), 'POST', { token })
+  const form = useForm(
+    endpoint,
+    () => {
+      setDone(true)
+      notify(reset ? 'Senha alterada.' : 'Conta ativada.')
+    },
+    'POST',
+    { token },
+  )
   return (
     <main className="center public">
       <div className="login card activation">
@@ -120,7 +130,13 @@ export function PortalLink({ reset = false }: { reset?: boolean }) {
           <span className="eyebrow">
             {reset ? 'Recuperação de senha' : details ? 'Convite confirmado' : 'Convite do Psique'}
           </span>
-          <h1>{reset ? 'Redefina sua senha' : 'Crie sua senha de acesso'}</h1>
+          <h1>
+            {done
+              ? 'Entre com a nova senha'
+              : reset
+                ? 'Redefina sua senha'
+                : 'Crie sua senha de acesso'}
+          </h1>
           {details && !done && (
             <p>
               Seu cadastro no Psique está vinculado a <strong>{details.professional}</strong>.
@@ -129,17 +145,12 @@ export function PortalLink({ reset = false }: { reset?: boolean }) {
           )}
         </div>
         {done && details ? (
-          <>
-            <p role="status">
-              {reset ? 'Senha alterada.' : 'Conta ativada.'} Entre com a nova senha.
-            </p>
-            <a
-              className="button primary"
-              href={'/portal/entrar?consultorio=' + details.psychologist_id}
-            >
-              Entrar no portal
-            </a>
-          </>
+          <a
+            className="button primary"
+            href={'/portal/entrar?consultorio=' + details.psychologist_id}
+          >
+            Entrar no portal
+          </a>
         ) : !details ? (
           <>
             {error ? <Feedback error={error} /> : <Load error="" />}

@@ -5,7 +5,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { careWrite, type AuthorizeCare, type Scope } from './care.ts'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
-import { confirmLink, linkCheck, portalLogin, portalRecovery } from '../contracts.ts'
+import { confirmLink, linkCheck, portalLogin, portalRecovery, credentials } from '../contracts.ts'
+import { transaction } from './owner-access.ts'
 import { hashPassword, verifyPassword, tokenHash } from './auth.ts'
 
 const limit = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } })
@@ -143,6 +144,56 @@ export async function accessRoutes(
       maxAge: 8 * 3600,
     })
     return { authenticated: true }
+  })
+  app.put(scope + '/password', limit(6), async (req, reply) => {
+    z.strictObject({}).parse(req.query)
+    const input = z
+      .strictObject({
+        current: z.string().min(1, 'Informe a senha atual.').max(128),
+        password: credentials.shape.password,
+        confirmation: z.string().max(128),
+      })
+      .refine((v) => v.password === v.confirmation, {
+        path: ['confirmation'],
+        message: 'As senhas precisam ser iguais.',
+      })
+      .parse(req.body)
+    const token = portalToken(req)
+    const {
+      rows: [user],
+    } = await db.query(
+      `WITH v AS (${viewer}) SELECT p.portal_password FROM v JOIN patients p
+        ON p.psychologist_id=v.psychologist_id AND p.id=v.id`,
+      [token],
+    )
+    const expired = { message: 'Entre novamente no portal.' }
+    if (!user) return reply.code(401).send(expired)
+    if (!(await verifyPassword(input.current, user.portal_password)))
+      return reply
+        .code(400)
+        .send({ message: 'Confira a senha atual.', fields: { current: ['Senha incorreta.'] } })
+    const hash = await hashPassword(input.password)
+    const saved = await transaction(db, async (tx) => {
+      const {
+        rows: [who],
+      } = await tx.query(viewer + ' FOR SHARE OF a FOR UPDATE OF p,s', [token])
+      if (!who) return false
+      const {
+        rows: [row],
+      } = await tx.query(
+        `UPDATE patients SET portal_password=$3,portal_version=portal_version+1,
+          link_hash=NULL,link_expires_at=NULL,link_clinic_version=NULL
+         WHERE psychologist_id=$1 AND id=$2 AND portal_password=$4 RETURNING portal_version`,
+        [who.psychologist_id, who.id, hash, user.portal_password],
+      )
+      if (!row) return false
+      await tx.query('UPDATE patient_sessions SET patient_version=$2 WHERE token_hash=$1', [
+        token,
+        row.portal_version,
+      ])
+      return true
+    })
+    return saved ? { changed: true } : reply.code(401).send(expired)
   })
   app.post(scope + '/logout', async (req, reply) => {
     await db.query('DELETE FROM patient_sessions WHERE token_hash=$1', [portalToken(req)])

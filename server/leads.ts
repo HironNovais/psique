@@ -2,10 +2,14 @@ import type { PoolClient } from 'pg'
 import type { z } from 'zod'
 import type { lead } from '../contracts.ts'
 
+export const contactCount = `SELECT count(*)::int AS contacts FROM leads
+  WHERE psychologist_id=$1 AND merged_into IS NULL`
+
 // withCreationAccess serializa as escritas do mesmo consultório antes desta leitura.
 // Os índices exclusivos são a segunda proteção. A busca nunca consulta pacientes.
 export async function receiveLead(tx: PoolClient, data: z.output<typeof lead>, clock: () => Date) {
   const { psychologist_id: owner, name, email, phone } = data
+  const message = data.message || null
   const { rows } = await tx.query(
     `SELECT id,name,email,phone,legacy_review FROM leads
      WHERE psychologist_id=$1 AND merged_into IS NULL AND (email=$2 OR phone=$3)
@@ -17,9 +21,9 @@ export async function receiveLead(tx: PoolClient, data: z.output<typeof lead>, c
   if (rows.length > 1 || match?.legacy_review) {
     // Preserve o que o profissional precisa comparar, mesmo se os contatos mudarem.
     await tx.query(
-      `INSERT INTO lead_events(psychologist_id,name,email,phone,received_at,kind,candidates)
-     VALUES ($1,$2,$3,$4,$5,'conflict',$6)`,
-      [owner, name, email, phone, now, JSON.stringify(rows)],
+      `INSERT INTO lead_events(psychologist_id,name,email,phone,received_at,kind,candidates,message)
+     VALUES ($1,$2,$3,$4,$5,'conflict',$6,$7)`,
+      [owner, name, email, phone, now, JSON.stringify(rows), message],
     )
     return true
   }
@@ -33,19 +37,19 @@ export async function receiveLead(tx: PoolClient, data: z.output<typeof lead>, c
     match ? [owner, name, email, phone, now, match.id] : [owner, name, email, phone, now],
   )
   await tx.query(
-    `INSERT INTO lead_events(psychologist_id,lead_id,name,email,phone,received_at,kind)
-    VALUES($1,$2,$3,$4,$5,$6,$7)`,
-    [owner, saved.rows[0].id, name, email, phone, now, match ? 'updated' : 'created'],
+    `INSERT INTO lead_events(psychologist_id,lead_id,name,email,phone,received_at,kind,message)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [owner, saved.rows[0].id, name, email, phone, now, match ? 'updated' : 'created', message],
   )
   return true
 }
 
 // Repetições idênticas aparecem uma vez. Uma nova mensagem após abrir a
 // revisão permanece pendente, mesmo se a confirmação anterior chegar depois.
-export const pendingReviews = `SELECT id,name,email,phone,received_at,candidates FROM (
- SELECT DISTINCT ON (email,phone,name,candidates) id,name,email,phone,received_at,candidates,sequence
+export const pendingReviews = `SELECT id,name,email,phone,message,received_at,candidates FROM (
+ SELECT DISTINCT ON (email,phone,name,candidates,message) id,name,email,phone,message,received_at,candidates,sequence
  FROM lead_events WHERE psychologist_id=$1 AND kind='conflict' AND reviewed_at IS NULL
- ORDER BY email,phone,name,candidates,sequence DESC
+ ORDER BY email,phone,name,candidates,message,sequence DESC
 ) pending ORDER BY sequence DESC`
 
 // A revisão é a única mutação delegada à equipe. Revalidar e bloquear o
@@ -63,4 +67,5 @@ UPDATE lead_events e SET reviewed_at=clock_timestamp(),reviewed_by=(SELECT accou
  WHERE r.psychologist_id IN (SELECT organization_id FROM reviewer) AND r.id=$2 AND r.kind='conflict' AND r.reviewed_at IS NULL
  AND e.psychologist_id=r.psychologist_id AND e.kind='conflict' AND e.reviewed_at IS NULL
  AND e.sequence<=r.sequence AND e.name=r.name AND e.candidates=r.candidates
+ AND e.message IS NOT DISTINCT FROM r.message
  AND e.email IS NOT DISTINCT FROM r.email AND e.phone IS NOT DISTINCT FROM r.phone`

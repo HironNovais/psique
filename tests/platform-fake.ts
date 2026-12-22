@@ -15,6 +15,7 @@ export function fakePlatform() {
     offline: false,
   }
   const provider: Platform = {
+    directPix: true,
     mode: 'sandbox',
     webhook: randomBytes(32).toString('hex'),
     async updateSubscription(id, cents) {

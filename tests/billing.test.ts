@@ -61,6 +61,7 @@ test('Asaas com transporte injetado, busca exata, paginação e destinos confiá
     { data: [{ ...item, id: 'pay_two' }], hasMore: false },
   )
   assert.equal(await provider.customer(plan.reference, 'Teste', input.document), plan.customer)
+  assert.equal(provider.directPix, false)
   assert.equal(await provider.customer(plan.reference), plan.customer)
   await assert.rejects(provider.subscribe(plan))
   assert.equal(await provider.subscribe({ ...plan, method: 'PIX' }), sub.id)
@@ -443,6 +444,7 @@ test('A restrição confirmada durante a escrita impede novos registros e preser
     })
   const person = { name: 'Teste', email: 'person@example.test', frequency: 'Semanal', fee: '' }
   const patient_id = (await send('patients', person)).json().id
+  await db.query("UPDATE patients SET portal_password='fixture' WHERE id=$1", [patient_id])
   await send(
     'availability',
     { days: [1], starts_at: '09:00', ends_at: '18:00', duration: '50', fee: '120' },
@@ -553,7 +555,15 @@ test('Cartão somente no checkout recorrente e boleto em assinatura com transpor
   await provider.checkoutPayments(id)
   assert.ok(requests[1].url.endsWith('/v3/payments?checkoutSession=' + id))
   assert.equal(await provider.subscribe({ ...plan, method: 'BOLETO' }), 'sub_123')
-  assert.equal(JSON.parse(String(requests[2].init.body)).billingType, 'BOLETO')
+  assert.deepEqual(JSON.parse(String(requests[2].init.body)), {
+    customer: plan.customer,
+    externalReference: plan.reference,
+    value: 91.5,
+    cycle: 'MONTHLY',
+    billingType: 'BOLETO',
+    pixAutomaticAuthorizationMode: 'DISABLED',
+    nextDueDate: plan.due,
+  })
   assert.ok(requests[2].url.endsWith('/v3/subscriptions'))
   for (const bad of [
     link + '?next=evil',

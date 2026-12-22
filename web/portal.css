@@ -61,112 +61,244 @@
   max-width: 1024px;
 }
 .portalBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 20px;
+  text-align: center;
+}
+.portalBar > strong {
   display: none;
 }
+.portalToggle {
+  margin-right: auto;
+  color: var(--dark);
+}
+.portalBar .reminderLink {
+  padding: 8px;
+}
+.portalAccount {
+  font-size: 12px;
+  color: inherit;
+  text-align: right;
+  padding: 4px 10px 4px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  max-width: 50%;
+}
+.portalAccount small {
+  font-size: 10px;
+  text-transform: uppercase;
+  margin: 0;
+}
 .portalTitle,
-.welcome,
 .portalProfile .row,
 .activities > .row {
   flex-wrap: wrap;
   gap: 16px;
 }
-.portalTitle {
-  margin-top: 24px;
-}
-.welcome {
-  align-items: flex-end;
+.portalTitle p {
+  font-size: 14px;
+  margin-top: 4px;
 }
 .portal h1 {
   font-size: 24px;
+}
+.welcome {
+  border-radius: 20px;
+  background: linear-gradient(115deg, var(--dark), var(--action));
+  color: white;
+  padding: 24px 30px;
+  box-shadow: var(--glow);
+}
+.welcome .eyebrow,
+.careProvider,
+.homeHeading h2,
+.sessionMeta,
+.sessionMeta span,
+.nextActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.welcome .eyebrow {
+  color: white;
 }
 .portal .welcome h1 {
   font-size: 30px;
   line-height: 1.2;
 }
-.welcome p,
-.portalTitle p {
-  font-size: 14px;
-  margin-top: 4px;
-}
-.welcome strong {
-  color: #1e1b2e;
-}
-.welcome svg {
-  color: var(--dark);
-}
-.welcome button.card {
-  color: #1e1b2e;
+.careProvider {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  width: fit-content;
+  font-size: 12px;
+  border: 1px solid #ffffff47;
+  background: #1e134620;
+  padding: 8px 14px;
   border-radius: 12px;
+  margin-block: 16px;
 }
-.nextSession {
-  background: var(--action);
+.welcome p {
   color: white;
-  border-radius: 16px;
-  box-shadow: var(--glow);
-  padding: 28px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 24px;
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
+  font-style: italic;
+  font-size: 13px;
 }
-.nextSession:before,
-.nextSession:after {
-  content: '';
-  position: absolute;
-  border-radius: 50%;
-  width: 176px;
-  height: 176px;
-  right: -40px;
-  top: -40px;
-  background: #ffffff0f;
-  z-index: -1;
+.portalHome {
+  display: grid;
+  grid-template-columns: minmax(0, 2.1fr) minmax(248px, 1fr);
+  gap: 24px 28px;
+  align-items: start;
 }
-.nextSession:after {
-  top: auto;
-  bottom: 0;
-  width: 96px;
-  height: 96px;
-  right: -16px;
-  background: #ffffff09;
+.homeHeading {
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
 }
-.nextSession > div > span {
-  display: inline-flex;
-  align-items: center;
+.homeHeading h2 {
+  font-size: 17px;
+}
+.homeHeading svg {
+  color: var(--action);
+}
+.homeHeading a {
+  font-size: 12px;
+  padding-block: 13px;
+  margin-block: -8px;
+}
+.homeSummary {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  display: grid;
+  gap: 20px;
+}
+.portalBalance,
+.profileShortcut {
+  padding: 20px;
+}
+.homeSummary h2 {
+  font-size: 14px;
+}
+.portalBalance svg {
+  color: #047857;
+}
+.balanceStatus,
+.sessionEmpty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  text-align: center;
   gap: 6px;
-  border-radius: 999px;
-  padding: 4px 12px;
-  background: #5737d6;
-  font-weight: 600;
+}
+.balanceStatus {
+  border: 1px solid #bbf7d0;
+  border-radius: 12px;
+  background: #f0fdf4;
+  color: #047857;
+  padding: 16px 10px;
   font-size: 12px;
 }
-.nextSession h2 {
-  font-size: 30px;
-  letter-spacing: -0.025em;
-  line-height: 1.2;
-  margin: 12px 0 8px;
+.balanceStatus.owing {
+  color: #a51439;
+  background: #fff1f2;
+  border-color: #fecdd3;
 }
-.nextSession p {
+.owing strong {
+  font-size: 20px;
+}
+.balanceStatus.reviewing {
+  margin-top: 10px;
+  color: #92400e;
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+.profileShortcut {
+  text-align: center;
+}
+.profileShortcut p {
+  margin: 10px 0 16px;
+  line-height: 1.6;
+}
+.profileShortcut .button {
+  border-color: var(--line);
+  color: inherit;
+  font-size: 13px;
+}
+.sessionEmpty {
+  min-height: 166px;
+  padding: 22px;
+}
+.sessionEmpty .icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  margin-bottom: 6px;
+}
+.sessionEmpty svg {
+  width: 20px;
+  height: 20px;
+}
+.sessionHighlight {
+  background: var(--dark);
+  border-color: transparent;
   color: white;
-  font-size: 14px;
-  margin-top: 8px;
+  padding: 24px;
+}
+.sessionHighlight h3 {
+  font-size: 22px;
+  letter-spacing: -0.025em;
+  margin-bottom: 10px;
+}
+.sessionHighlight p {
+  color: white;
+  margin-top: 10px;
 }
 .sessionMeta,
 .nextActions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   flex-wrap: wrap;
-}
-.sessionMeta {
   column-gap: 16px;
+  font-size: 13px;
 }
-.sessionMeta span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.nextActions {
+  margin-top: 18px;
+  justify-content: space-between;
+}
+.nextActions button {
+  background: transparent;
+  border-color: #ffffff80;
+  color: white;
+}
+.nextActions button:hover {
+  background: #ffffff20;
+}
+.nextActions button:focus-visible {
+  outline-color: white;
+}
+.activities > .row {
+  padding: 14px 20px;
+}
+.activities > .row + .row {
+  border-top: 1px solid var(--line);
+}
+.homeLinks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.homeLinks a {
+  padding: 18px;
+  color: inherit;
+}
+.homeLinks a:hover {
+  text-decoration: none;
+  border-color: var(--primary);
+}
+.homeLinks .icon {
+  margin-bottom: 12px;
+}
+.homeLinks a:first-child .icon {
+  color: #a51439;
+  background: #ffe4e6;
 }
 .portal .agendaTabs button {
   font-size: 12px;
@@ -201,64 +333,12 @@
     width: 100%;
   }
 }
-.nextActions {
-  gap: 12px;
-  flex: none;
-}
-.nextActions button {
-  padding-inline: 20px;
-  background: var(--dark);
-  border-color: #ffffff66;
-  color: white;
-}
-.nextActions button:focus-visible {
-  outline-color: white;
-}
 .portal button:disabled {
   cursor: not-allowed;
   color: var(--dark);
   opacity: 1;
   background: white;
   border-color: var(--border);
-}
-.portalStats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
-}
-.portalStats .card {
-  padding: 20px;
-}
-.portalStats h2 {
-  font-size: 12px;
-  letter-spacing: 0.025em;
-  text-transform: uppercase;
-  color: var(--muted);
-  font-weight: 600;
-}
-.portalStats strong {
-  display: block;
-  font-size: 20px;
-  letter-spacing: -0.02em;
-  font-weight: 700;
-  margin: 12px 0 4px;
-}
-.portalStats .card:last-child .icon {
-  background: #ecfdf5;
-  color: #047857;
-}
-.activities > .row {
-  padding: 16px 24px;
-}
-.activities > .row + .row {
-  border-top: 1px solid var(--line);
-}
-.activities a {
-  font-size: 12px;
-}
-.activities .icon {
-  width: 40px;
-  height: 40px;
 }
 .portal .badge.scheduled {
   background: #fffbeb;
@@ -334,18 +414,32 @@
 }
 @media (max-width: 1023px) {
   .portalBar {
-    display: flex;
     justify-content: space-between;
-    align-items: center;
-    gap: 10px;
     padding: 10px 16px;
-    text-align: center;
+  }
+  .portalBar > strong {
+    display: block;
+  }
+  .portalToggle,
+  .portalBar .reminderLink,
+  .portalAccount > div {
+    display: none;
+  }
+  .portalAccount {
+    border: 0;
+    padding: 4px;
   }
 }
-@media (max-width: 900px), (min-width: 1024px) and (max-width: 1150px) {
-  .nextSession {
-    flex-direction: column;
-    align-items: stretch;
+@media (max-width: 799px) {
+  .portalHome,
+  .homeSummary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .homeSummary {
+    display: contents;
+  }
+  .profileShortcut {
+    order: 1;
   }
 }
 @media (max-width: 639px) {
@@ -362,24 +456,34 @@
     flex-wrap: wrap;
   }
   .portal .welcome h1,
-  .activation h1,
-  .nextSession h2 {
+  .activation h1 {
     font-size: 24px;
     line-height: 1.33;
   }
-  .welcome,
   .portalTitle {
     flex-direction: column;
     align-items: flex-start;
   }
-  .nextSession {
-    padding: 24px;
+  .welcome,
+  .sessionHighlight {
+    padding: 20px;
+  }
+  .careProvider {
+    margin-block: 12px;
+  }
+  .sessionHighlight h3 {
+    font-size: 19px;
   }
   .nextActions {
     flex-direction: column;
     align-items: stretch;
   }
-  .portalStats,
+  .homeLinks {
+    gap: 10px;
+  }
+  .homeLinks a {
+    padding: 12px;
+  }
   .portalProfile .pair {
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
@@ -400,8 +504,6 @@
 }
 .nextActions .callNotice {
   color: white;
-  max-width: 180px;
-  font-weight: 600;
 }
 .nextActions .joinMeeting {
   background: white;
@@ -414,11 +516,6 @@
 .portal .sessionActions .joinMeeting {
   font-size: 12px;
   border-radius: 10px;
-}
-@media (max-width: 639px) {
-  .nextActions .callNotice {
-    max-width: none;
-  }
 }
 .profileDownload {
   margin-top: 16px;

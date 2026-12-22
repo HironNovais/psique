@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import { Refused, type Platform, type Subscriber, type Invoice } from './asaas.ts'
+import { invoiceMethodMatches, Refused, type Platform, type Subscriber, type Invoice } from './asaas.ts'
 
 const due = (i: Invoice) => i.originalDueDate ?? i.dueDate
 const paid = (i: Invoice) => ['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(i.status)
@@ -112,7 +112,7 @@ export async function reserveRate(
     if (
       i.subscription !== s.id ||
       i.customer !== s.customer ||
-      i.billingType !== j.method ||
+      !invoiceMethodMatches(j.method, i) ||
       (i.checkoutSession && i.checkoutSession !== j.checkout_id)
     )
       throw invalid()
@@ -207,7 +207,7 @@ export async function applyRate(
       i.id !== key ||
       i.customer !== source.customer ||
       i.subscription !== source.id ||
-      i.billingType !== j.method ||
+      !invoiceMethodMatches(j.method, i) ||
       (i.checkoutSession && i.checkoutSession !== j.checkout_id) ||
       due(i) !== targets[key] ||
       i.dueDate !== targets[key] ||
@@ -272,7 +272,7 @@ export async function applyRate(
       if (
         i.customer !== state.customer ||
         i.subscription !== state.id ||
-        i.billingType !== j.method ||
+        !invoiceMethodMatches(j.method, i) ||
         due(i) !== i.dueDate
       )
         throw invalid()

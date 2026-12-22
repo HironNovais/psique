@@ -82,6 +82,14 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
   const a = await clinic(1),
     b = await clinic(2)
   const [p, q] = a.patients
+  const directory = (await call('charges/patients', a.staff)).json()
+  assert.deepEqual(
+    directory.map((row: { id: string }) => row.id).sort(),
+    [p.patient_id, q.patient_id].sort(),
+  )
+  assert.deepEqual(Object.keys(directory[0]).sort(), ['email', 'id', 'name'])
+  assert.equal((await call('charges/patients', root)).statusCode, 403)
+  assert.equal((await call('charges/patients?psychologist_id=' + b.id, a.staff)).statusCode, 400)
   const preview = async (token = p.token) => (await call('portal/me', token)).json().charges
   const list = async (token = a.staff) => (await call('charges', token)).json()
   assert.equal((await call('me', a.staff)).json().billing_blocked, false)
@@ -106,6 +114,7 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
   assert.equal(await outstanding(a.staff), 1)
   assert.equal(await outstanding(b.staff), 0)
   const [charge] = (await list()).items
+  assert.equal(charge.patient_id, p.patient_id)
   const path = 'charges/' + charge.id
   const patientPath = 'portal/' + path
   assert.equal((await list(b.staff)).items.length, 0)

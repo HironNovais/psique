@@ -121,6 +121,17 @@ export function chargeRoutes(
   const missing = (reply: FastifyReply) =>
     reply.code(404).send({ message: 'Cobrança indisponível.' })
   const pending = (reply: FastifyReply) => reply.code(202).send({ pending: true })
+  // O financeiro do titular abrange todos os profissionais, inclusive pacientes sem lançamentos.
+  app.get('/api/charges/patients', async (req, reply) => {
+    const owner = await authorize(req, reply)
+    if (!owner) return
+    empty.parse(req.query)
+    const { rows } = await db.query(
+      'SELECT id,name,email FROM patients WHERE psychologist_id=$1 ORDER BY name,id',
+      [owner],
+    )
+    return rows
+  })
   app.get('/api/charges', async (req, reply) => {
     const owner = await authorize(req, reply)
     if (!owner) return
@@ -132,7 +143,7 @@ export function chargeRoutes(
       const data = await tx.query(
         `SELECT to_char($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=$1),$2),'YYYY-MM-DD') AS today,
  ARRAY(SELECT row_to_json(item) FROM (
- SELECT ${projection},p.name,p.contact_revision,c.sent,p.portal_password IS NOT NULL AS activated, (ro.environment=$4::text AND ra.state='connected') AS connected,(c.source='asaas' AND ro.issuing_at IS NULL AND ro.stop_at IS NULL AND ro.version=ra.version AND ra.state='connected' AND ro.environment=$4::text AND c.due>=($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date) AS resume,
+ SELECT ${projection},c.patient_id,p.name,p.contact_revision,c.sent,p.portal_password IS NOT NULL AS activated, (ro.environment=$4::text AND ra.state='connected') AS connected,(c.source='asaas' AND ro.issuing_at IS NULL AND ro.stop_at IS NULL AND ro.version=ra.version AND ra.state='connected' AND ro.environment=$4::text AND c.due>=($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date) AS resume,
  ARRAY(SELECT json_build_object('state',r.state,'author',a.name,'at',r.recorded_at)
  FROM manual_receipts r JOIN accounts a ON a.id=r.actor
  WHERE r.organization_id=c.psychologist_id AND r.patient_id=c.patient_id AND r.charge_id=c.id

@@ -14,6 +14,7 @@ import type { Owner } from './portal-access.ts'
 import type { Mail } from './mail.ts'
 import { hashPassword, tokenHash } from './auth.ts'
 import { ownerWrite, transaction, lockOffice } from './owner-access.ts'
+import { recordOptions, registrationPatch } from './patient-record.ts'
 
 const empty = z.strictObject({})
 const param = z.strictObject({ id: z.uuid() })
@@ -53,6 +54,7 @@ export function teamRoutes(
   owner: Owner,
   mail: Mail,
   clock: () => Date,
+  today: () => string,
 ) {
   const hours = z.coerce
     .number()
@@ -96,6 +98,26 @@ export function teamRoutes(
     })
   })
 
+  app.get(base + '/:id/record', async (req, reply) => {
+    const org = await owner(req, reply)
+    if (!org) return
+    empty.parse(req.query)
+    const { id } = param.parse(req.params)
+    const record = await ownerWrite(db, org, req, async (tx) => {
+      const result = await tx.query(
+        `SELECT team_registration AS registration FROM memberships
+         WHERE organization_id=$1 AND account_id=$2 AND role<>'owner'
+         UNION ALL
+         SELECT coalesce(m.team_registration,i.registration) FROM team_invites i
+         LEFT JOIN memberships m ON m.organization_id=i.organization_id AND m.account_id=i.target_id
+         WHERE i.organization_id=$1 AND i.id=$2 AND i.state='pending'`,
+        [org, id],
+      )
+      return result.rows[0]
+    })
+    return record ?? reply.code(404).send({ message: 'Ficha indisponível. Atualize a equipe.' })
+  })
+
   async function publish(
     tx: PoolClient,
     org: string,
@@ -103,13 +125,14 @@ export function teamRoutes(
     data: RoleInput,
     now: Date,
     target?: { id: string; revision: number },
+    registration: object = {},
   ) {
     const job = mail.issue()
     const {
       rows: [invite],
     } = await tx.query(
-      `INSERT INTO team_invites(organization_id,issuer_id,issuer_version,name,email,role,activity,crp,token_hash,expires_at,target_id,target_revision)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+      `INSERT INTO team_invites(organization_id,issuer_id,issuer_version,name,email,role,activity,crp,token_hash,expires_at,target_id,target_revision,registration)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,jsonb_strip_nulls($13::jsonb)) RETURNING id`,
       [
         org,
         actor.id,
@@ -123,6 +146,7 @@ export function teamRoutes(
         expires(now),
         target?.id,
         target?.revision,
+        registration,
       ],
     )
     await audit(tx, org, actor.id, 'invited', data.role, now, target?.id, invite.id)
@@ -141,11 +165,16 @@ export function teamRoutes(
     return reply.code(202).send({ local: mail.local })
   }
 
-  app.post(invitations, limits, async (req, reply) => {
+  app.post(invitations, { ...limits, ...recordOptions }, async (req, reply) => {
     const org = await owner(req, reply)
     if (!org) return
     empty.parse(req.query)
     const data = teamInvite.parse(req.body)
+    const registration = {
+      ...(await registrationPatch(data, today(), false)),
+      fee_cents: data.fee,
+      frequency: data.frequency || null,
+    }
     try {
       const id = await ownerWrite(db, org, req, async (tx, actor) => {
         // Procurar somente na equipe local. Não reservar a identidade global
@@ -156,7 +185,7 @@ export function teamRoutes(
           [org, data.email],
         )
         if (known.rowCount) return
-        return publish(tx, org, actor, data, clock())
+        return publish(tx, org, actor, data, clock(), undefined, registration)
       })
       return sent(reply, id)
     } catch (error) {
@@ -179,7 +208,8 @@ export function teamRoutes(
           rows: [changed],
         } = await tx.query(
           `UPDATE team_invites SET revision=revision+1,state=$4,token_hash=$5,
-        expires_at=coalesce($6,expires_at),issuer_id=$7,issuer_version=$8
+        expires_at=coalesce($6,expires_at),issuer_id=$7,issuer_version=$8,
+        registration=CASE WHEN $4='cancelled' THEN '{}'::jsonb ELSE registration END
       WHERE organization_id=$1 AND id=$2 AND state='pending' AND revision=$3 RETURNING role,target_id`,
           [
             org,
@@ -317,8 +347,8 @@ export function teamRoutes(
           )
           target = account.rows[0].id
           await tx.query(
-            'INSERT INTO memberships(organization_id,account_id,role) VALUES($1,$2,$3)',
-            [org, target, i.role],
+            'INSERT INTO memberships(organization_id,account_id,role,team_registration) VALUES($1,$2,$3,$4)',
+            [org, target, i.role, i.registration],
           )
         } else {
           const changed = await tx.query(
@@ -354,7 +384,7 @@ export function teamRoutes(
         const now = clock()
         if (i.expires_at <= now) throw new Unusable()
         await tx.query(
-          "UPDATE team_invites SET state='accepted',token_hash=NULL WHERE organization_id=$1 AND id=$2",
+          "UPDATE team_invites SET state='accepted',token_hash=NULL,registration='{}' WHERE organization_id=$1 AND id=$2",
           [org, i.id],
         )
         await audit(tx, org, target, 'accepted', i.role, now, target, i.id)

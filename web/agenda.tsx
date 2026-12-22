@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { CalendarClock, Plus, Info } from 'lucide-react'
+import { CalendarClock, Plus } from 'lucide-react'
+import { BookingTimes } from './booking-times.tsx'
+import type { PatientFilter } from './patient-search.tsx'
 import type { Appointment, CalendarData, Patient, Summary } from '../contracts.ts'
 import { meetingLabels } from './google.tsx'
 import { Feedback, Load, Modal, useData, useForm } from './common.tsx'
@@ -119,14 +121,14 @@ export function Agenda({
   open,
   filter,
   setFilter,
-  query,
+  search,
 }: {
   calendar: CalendarData
   open: Open
   filter: Filter
   restricted: boolean
   setFilter: (value: Filter) => void
-  query: string
+  search: PatientFilter
 } & Permissions) {
   const tabs: Filter[] = coordinator
     ? ['Hoje', 'Próximas']
@@ -146,7 +148,7 @@ export function Agenda({
         : filter === 'Solicitações'
           ? item.request_status === 'pending'
           : category(item, calendar.today) === filter) &&
-      item.patient.toLowerCase().includes(query.trim().toLowerCase()),
+      (!search.ids || search.ids.has(item.patient_id)),
   )
   if (filter !== 'Hoje' && filter !== 'Próximas') items.reverse()
   return (
@@ -175,7 +177,10 @@ export function Agenda({
       <section aria-label={'Consultas · ' + filter} className="appointmentList">
         {items.length === 0 ? (
           <p className="card empty">
-            {query ? 'Nenhuma consulta encontrada.' : 'Nenhuma sessão nesta categoria.'}
+            {search.status ||
+              (search.ids
+                ? 'Nenhuma consulta encontrada nesta categoria.'
+                : 'Nenhuma sessão nesta categoria.')}
           </p>
         ) : (
           items.map((item) => (
@@ -220,17 +225,22 @@ export function BookingDialog({
   const cancelling = action.type === 'cancelled'
   const schedule = summary.availability
   const [date, chooseDate] = useState(item?.requested_date ?? item?.date ?? calendar.today)
+  const [time, chooseTime] = useState(item?.requested_time ?? item?.time ?? '')
+  const [duration, setDuration] = useState(String(item?.duration ?? schedule?.duration ?? ''))
   const [weeks, repeat] = useState(0)
   const [count, setCount] = useState('4')
-  const special = schedule?.exceptions.find((x) => x.from <= date && date <= x.to)
-  const windows =
-    special?.windows ?? schedule?.weekly[new Date(date + 'T12:00Z').getUTCDay() || 7] ?? []
   // O formulário é vinculado à configuração que o profissional viu ao abrir.
   const [expected] = useState({
     expected_zone: calendar.zone,
     rules_version: schedule?.rules_version,
   })
-  const patients = useData<Patient[]>(!item && schedule ? 'patients' : null)
+  const patients = useData<Pick<Patient, 'id' | 'name' | 'email'>[]>(
+    !item && schedule ? 'appointments/patients' : null,
+    0,
+    true,
+  )
+  const [patientId, selectPatient] = useState('')
+  const patient = patients.data?.find((person) => person.id === patientId)
   const names = new Set<string>()
   const repeated = new Set<string>()
   for (const person of patients.data ?? []) {
@@ -364,11 +374,15 @@ export function BookingDialog({
         </div>
       ) : !item && !patients.data?.length ? (
         <div className="bookingHelp">
+          <p>Nenhum paciente ativou o portal ainda.</p>
           {coordinator ? (
-            <p>Peça ao profissional que cadastre um paciente antes de agendar.</p>
+            <p>Peça ao profissional que confira os convites em Pacientes.</p>
           ) : (
             <>
-              <p>Cadastre um paciente antes de marcar uma consulta.</p>
+              <p>
+                Confira o e-mail e envie o convite em Pacientes. Após o aceite, o paciente aparecerá
+                aqui.
+              </p>
               <a className="button primary" href={'/painel/pacientes' + scopeSuffix}>
                 Ir para Pacientes
               </a>
@@ -376,108 +390,126 @@ export function BookingDialog({
           )}
         </div>
       ) : (
-        <form
-          onSubmit={submit}
-          noValidate
-          onChange={(e) => {
-            const target = e.target
-            if (!(target instanceof HTMLInputElement)) return
-            if (target.name === 'date') chooseDate(target.value)
-          }}
-        >
-          {responsible && (
-            <p>
-              Profissional · <strong>{responsible}</strong>
-            </p>
-          )}
-          {item ? (
-            <div>
-              <small>Paciente</small>
-              <strong>{item.patient}</strong>
-              {item.request_status === 'pending' && (
+        <form className="bookingForm" onSubmit={submit} noValidate>
+          <div className="bookingLayout">
+            <div className="bookingFields">
+              {responsible && (
                 <p>
-                  O formulário traz o horário sugerido pelo paciente. Horário atual em{' '}
-                  {dateLabel(item.date)} às {item.time}.
+                  Profissional · <strong>{responsible}</strong>
                 </p>
               )}
-            </div>
-          ) : (
-            field('patient_id', 'Paciente', {
-              choices: (
-                <>
-                  <option value="">Escolha um paciente</option>
-                  {patients.data?.map((person) => (
-                    <option key={person.id} value={person.id}>
-                      {person.name}
-                      {repeated.has(person.name) ? ' · ' + person.email : ''}
-                    </option>
-                  ))}
-                </>
-              ),
-            })
-          )}
-          <div className="pair">
-            {field('date', 'Data', {
-              type: 'date',
-              min: calendar.today,
-              defaultValue: item?.requested_date ?? item?.date ?? calendar.today,
-            })}
-            {field('time', 'Horário', {
-              type: 'time',
-              defaultValue: item?.requested_time ?? item?.time,
-            })}
-          </div>
-          <div className="pair">
-            {field('duration', 'Duração (minutos)', {
-              defaultValue: item?.duration ?? schedule.duration,
-              inputMode: 'numeric',
-            })}
-            {field('mode', 'Modalidade', {
-              defaultValue: item?.mode,
-              choices: (
-                <>
-                  <option>Online</option>
-                  <option>Presencial</option>
-                </>
-              ),
-            })}
-          </div>
-          {!item && (
-            <div className="pair">
-              <label>
-                Repetição
-                <select value={weeks} onChange={(e) => repeat(Number(e.target.value))}>
-                  <option value="0">Não repetir</option>
-                  <option value="1">Semanal</option>
-                  <option value="2">Quinzenal</option>
-                </select>
-              </label>
-              {weeks > 0 && (
-                <label>
-                  Total de sessões
-                  <input
-                    type="number"
-                    min="2"
-                    max="52"
-                    value={count}
-                    onChange={(e) => setCount(e.target.value)}
-                  />
-                </label>
+              {item ? (
+                <div>
+                  <small>Paciente</small>
+                  <strong>{item.patient}</strong>
+                  {item.request_status === 'pending' && (
+                    <p>
+                      O formulário traz o horário sugerido pelo paciente. Horário atual em{' '}
+                      {dateLabel(item.date)} às {item.time}.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div>
+                  {field('patient_id', 'Paciente', {
+                    value: patient?.id ?? '',
+                    onChange: (e) => selectPatient(e.target.value),
+                    choices: (
+                      <>
+                        <option value="">Escolha um paciente</option>
+                        {patients.data?.map((person) => (
+                          <option key={person.id} value={person.id}>
+                            {person.name}
+                            {repeated.has(person.name) ? ' · ' + person.email : ''}
+                          </option>
+                        ))}
+                      </>
+                    ),
+                  })}
+                  <small>
+                    {patient ? patient.email : 'Apenas pacientes que aceitaram o convite.'}
+                  </small>
+                </div>
               )}
+              <div className="pair">
+                {field('date', 'Data', {
+                  type: 'date',
+                  min: calendar.today,
+                  value: date,
+                  onChange: (e) => chooseDate(e.target.value),
+                })}
+                {field('time', 'Horário', {
+                  type: 'time',
+                  value: time,
+                  onChange: (e) => chooseTime(e.target.value),
+                })}
+              </div>
+              <div className="pair">
+                {field('duration', 'Duração (minutos)', {
+                  value: duration,
+                  onChange: (e) => setDuration(e.target.value),
+                  inputMode: 'numeric',
+                })}
+                {field('mode', 'Modalidade', {
+                  defaultValue: item?.mode,
+                  choices: (
+                    <>
+                      <option>Online</option>
+                      <option>Presencial</option>
+                    </>
+                  ),
+                })}
+              </div>
+              {!item && (
+                <div className="pair">
+                  <label>
+                    Repetição
+                    <select value={weeks} onChange={(e) => repeat(Number(e.target.value))}>
+                      <option value="0">Não repetir</option>
+                      <option value="1">Semanal</option>
+                      <option value="2">Quinzenal</option>
+                    </select>
+                  </label>
+                  {weeks > 0 && (
+                    <label>
+                      Total de sessões
+                      <input
+                        type="number"
+                        min="2"
+                        max="52"
+                        value={count}
+                        onChange={(e) => setCount(e.target.value)}
+                      />
+                    </label>
+                  )}
+                </div>
+              )}
+              {!!weeks && (
+                <p>
+                  De 2 a 52 sessões, incluindo a primeira. Se houver conflito, nenhuma será
+                  reservada.
+                </p>
+              )}
+              {errors.repeat && <p className="error">Informe de 2 a 52 sessões.</p>}
             </div>
-          )}
-          {!!weeks && (
-            <p>
-              De 2 a 52 sessões, incluindo a primeira. Se houver conflito, nenhuma será reservada.
-            </p>
-          )}
-          {errors.repeat && <p className="error">Informe de 2 a 52 sessões.</p>}
-          <div className="notice">
-            <Info />
-            {windows.length
-              ? windows.map((w) => w.start + ' às ' + w.end).join(' · ')
-              : 'Dia fechado'}{' '}
-            · Intervalo de {schedule.gap} min
+            <BookingTimes
+              today={calendar.today}
+              date={date}
+              time={time}
+              duration={Number(duration)}
+              gap={schedule.gap}
+              weeks={weeks}
+              count={Number(count)}
+              item={item}
+              zone={expected.expected_zone}
+              version={expected.rules_version ?? schedule.rules_version}
+              error={error}
+              onDate={(day) => {
+                if (date !== day) chooseTime('')
+                chooseDate(day)
+              }}
+              onTime={chooseTime}
+            />
           </div>
           {controls}
         </form>

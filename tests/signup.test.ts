@@ -276,14 +276,14 @@ test('Término exato sem carência. Portal e agenda existente preservados, legad
     'PUT',
   )
   const input = { patient_id: id, date: '2032-03-01', time: '09:00', mode: 'Online' }
-  const booking = await call('appointments', owner, input)
-  assert.equal(booking.statusCode, 201, booking.body)
   await call('patients/' + id + '/invite', owner, {})
   await call('portal/activate', '', {
     token: await letter('patient_invite'),
     password,
     confirmation: password,
   })
+  const booking = await call('appointments', owner, input)
+  assert.equal(booking.statusCode, 201, booking.body)
   const patientLogin = await call('portal/login', '', {
     email: patient.email,
     password,
@@ -434,6 +434,47 @@ test('Fila do cadastro descarta link substituído após falha. O limite diário 
   assert.equal((await call('check', { token: path.split('#')[1] })).json().email, address)
 })
 
+test('Pix durante a avaliação preserva o teste até o pagamento e não o reativa após estorno', async (t) => {
+  const { db, call, advance, admin, issue, activate, login, provider: fake } = await setup(t)
+  const root = await login(admin.email, admin.password)
+  await activate(await issue())
+  const owner = await login()
+  const profile = async () => (await call('me', owner)).json()
+  const start = await profile()
+  await call('admin/price', root, { version: 0, amount: '89,90', reason: 'Teste Pix' }, 'PUT')
+  advance(10 * day)
+  const order = {
+    method: 'PIX',
+    document: cpf,
+    version: 1,
+    cents: 8990,
+    due: '2032-02-09',
+    consent: 'monthly-v1',
+  }
+  const buy = () => call('subscription/order', owner, order)
+  assert.equal((await buy()).statusCode, 201)
+  assert.equal((await buy()).statusCode, 409)
+  assert.equal(fake.control.subscriptions, 1)
+  assert.deepEqual((await profile()).trial, start.trial)
+  const bill = fake.invoices.get('sub_test1')![0]
+  const sync = () => call('subscription/sync', owner, {})
+  assert.equal(bill.status, 'PENDING')
+  assert.equal((await profile()).billing_blocked, false)
+  bill.status = 'CONFIRMED'
+  await sync()
+  const paid = await profile()
+  assert.equal(paid.trial.state, 'converted')
+  assert.equal(Date.parse(paid.trial.ends_at), Date.parse('2032-02-09T11:00:00Z'))
+  assert.equal(paid.billing_blocked, false)
+  assert.equal((await call('subscription', owner)).json().accounts[0].converted, true)
+  await sync()
+  assert.equal((await db.query('SELECT FROM platform_conversions')).rowCount, 1)
+  bill.status = 'REFUNDED'
+  await sync()
+  assert.equal((await profile()).trial.state, 'expired')
+  assert.equal((await profile()).billing_blocked, true)
+})
+
 test('Preço vigente e contratação Pix no limite exato, perda de resposta, prova durável e estorno', async (t) => {
   const { db, call, advance, admin, issue, activate, login, provider: fake } = await setup(t)
   const root = await login(admin.email, admin.password)
@@ -459,9 +500,9 @@ test('Preço vigente e contratação Pix no limite exato, perda de resposta, pro
   assert.deepEqual(pair.map((x) => x.statusCode).sort(), [200, 409], pair[0].body)
   assert.deepEqual((await call('signup')).json().price, { version: 1, cents: 10990 })
   advance(10 * day)
-  assert.equal((await call(path, owner, { ...contract, due: '2032-02-09' })).statusCode, 409)
-  advance(20 * day - 1)
   assert.equal((await call(path, owner, contract)).statusCode, 409)
+  advance(20 * day - 1)
+  assert.equal((await call(path, owner, { ...contract, due: '2032-02-28' })).statusCode, 409)
   assert.equal(fake.control.customers, 0)
   advance(1)
   assert.equal(await blocked(), true)

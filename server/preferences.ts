@@ -31,7 +31,7 @@ const invalid = {
 
 // Só o resultado da decodificação e recodificação pode sair do servidor.
 // Não repassar caminhos, metadados, perfis, animações ou a imagem de origem.
-async function raster(input: z.infer<typeof image>) {
+export async function raster(input: z.infer<typeof image>) {
   const bytes = Buffer.from(input.content, 'base64')
   if (bytes.length > 524288 || bytes.toString('base64') !== input.content) return
   const sig = bytes.subarray(0, 12).toString('hex')

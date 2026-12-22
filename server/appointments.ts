@@ -16,6 +16,21 @@ const params = z.strictObject({ id: z.uuid() })
 const path = '/api/appointments'
 const unavailable = 'A consulta mudou. Atualize a agenda antes de continuar.'
 
+const slotSearch = booking.pick({ date: true, repeat: true }).extend({
+  duration: z.int().min(1).max(1440),
+  appointment_id: z.uuid().optional(),
+  expected_zone: z.string().max(100),
+  rules_version: z.int().nonnegative(),
+})
+
+// A prévia e a gravação descontam a pausa dos dois lados da reserva. A chave
+// assigned_patient vincula cada paciente a um único profissional do consultório.
+const conflict = `EXISTS(SELECT FROM appointments ap WHERE ap.psychologist_id=$1
+   AND ap.status<>'cancelled' AND ap.id IS DISTINCT FROM $9
+   AND (ap.professional_id=$2 OR ap.patient_id=$10)
+   AND ap.starts_at < start+make_interval(mins=>$8+a.gap)
+   AND ap.ends_at > start-make_interval(mins=>a.gap))`
+
 class BookingError extends Error {
   status: number
   field?: string
@@ -53,11 +68,13 @@ async function reserve(
     id && 'revision' in input ? await existing(db, scope, id, input.revision, clock()) : undefined
   if ('patient_id' in input) {
     const patient = await db.query(
-      'SELECT id FROM patients WHERE psychologist_id=$1 AND id=$2 AND professional_id=$3 FOR KEY SHARE',
+      'SELECT portal_password IS NOT NULL AS active FROM patients WHERE psychologist_id=$1 AND id=$2 AND professional_id=$3 FOR SHARE',
       [owner, input.patient_id, professional],
     )
     if (!patient.rowCount)
       throw new BookingError('Escolha um paciente do consultório.', 'patient_id', 400)
+    if (!patient.rows[0].active)
+      throw new BookingError('O paciente precisa aceitar o convite para o portal.', 'patient_id')
   }
   const {
     rows: [policy],
@@ -88,10 +105,7 @@ async function reserve(
   )
   SELECT wall::date::text AS date,start,start+make_interval(mins=>$8) AS finish,
    slot_issue(a,wall,$8,$7) AS issue,
-   EXISTS(SELECT FROM appointments ap WHERE ap.psychologist_id=$1 AND ap.status<>'cancelled'
-   AND ap.id IS DISTINCT FROM $9 AND (ap.professional_id=$2 OR ap.patient_id=$10)
-   AND ap.starts_at < start+make_interval(mins=>$8+a.gap)
-   AND ap.ends_at > start-make_interval(mins=>a.gap)) AS conflict
+   ${conflict} AS conflict
   FROM instants CROSS JOIN availability a WHERE a.psychologist_id=$1 AND a.professional_id=$2 ORDER BY wall`,
     [
       owner,
@@ -227,7 +241,7 @@ export async function appointmentRoutes(
         CASE WHEN av.gap>0 AND EXISTS(SELECT FROM appointments other WHERE other.psychologist_id=ap.psychologist_id AND other.professional_id=ap.professional_id
           AND other.id<>ap.id AND other.status<>'cancelled' AND other.starts_at<ap.ends_at+make_interval(mins=>av.gap)
           AND other.ends_at>ap.starts_at-make_interval(mins=>av.gap)) THEN 'Intervalo insuficiente entre consultas.' END) END AS review,
-       ap.id,p.name AS patient,ap.mode,ap.status,ap.revision,ap.request_status,${scope.coordinator ? '' : 'ap.request_note,'}
+       ap.id,ap.patient_id,p.name AS patient,ap.mode,ap.status,ap.revision,ap.request_status,${scope.coordinator ? '' : 'ap.request_note,'}
        CASE WHEN $8::boolean THEN ${callAccess} ELSE 'unavailable' END AS call_access,
        CASE WHEN NOT $8::boolean THEN 'none' WHEN ap.manual_meet_url IS NOT NULL THEN 'manual'
         WHEN e.state='ready' THEN 'ready'
@@ -257,6 +271,101 @@ export async function appointmentRoutes(
   }
   app.get(path, list(false))
   app.get(path + '/week', list(true))
+  app.get(path + '/patients', async (req, reply) => {
+    const scope = await authorize(req, reply)
+    if (!scope) return
+    const { rows } = await db.query(
+      `SELECT id, name, email FROM patients WHERE psychologist_id=$1 AND professional_id=$2
+       AND portal_password IS NOT NULL ORDER BY name,id`,
+      [scope.org, scope.professional],
+    )
+    return rows
+  })
+  app.post(path + '/slots', async (req, reply) => {
+    const scope = await authorize(req, reply)
+    if (!scope) return
+    const input = slotSearch.parse(req.body)
+    const now = clock()
+    const {
+      rows: [policy],
+    } = await db.query(
+      `SELECT a.rules_version,coalesce(o.calendar_zone,$3) AS zone,
+          ap.id AS original_id,ap.patient_id,
+          CASE WHEN ap.request_status='pending' THEN ap.starts_at END AS pending_start
+       FROM availability a JOIN organizations o ON o.id=a.psychologist_id
+       LEFT JOIN appointments ap ON ap.id=$4 AND ap.psychologist_id=a.psychologist_id
+         AND ap.professional_id=a.professional_id AND ap.status='scheduled'
+         AND (NOT $5::boolean OR ap.ends_at>$6)
+       WHERE a.psychologist_id=$1 AND a.professional_id=$2`,
+      [scope.org, scope.professional, zone, input.appointment_id ?? null, scope.coordinator, now],
+    )
+    if (
+      !policy ||
+      input.expected_zone !== policy.zone ||
+      input.rules_version !== policy.rules_version
+    )
+      return reply.code(409).send({ message: 'A disponibilidade mudou. Atualize a página.' })
+    if (input.appointment_id && !policy.original_id)
+      return reply.code(409).send({ message: unavailable })
+
+    // Sugestões por turno e logo após reservas avulsas. Para séries, o mesmo
+    // horário civil precisa estar livre em todas as datas, inclusive nas exceções.
+    const { rows } = await db.query<{ date: string; time: string }>(
+      `WITH days AS (
+        SELECT date_trunc('week',$3::date::timestamp)::date+n AS day FROM generate_series(0,6) n
+      ), occurrences AS (
+        SELECT day,day+n*$4::int*7 AS session_day FROM days CROSS JOIN generate_series(0,$6::int-1) n
+      ), windows AS (
+        SELECT day,session_day,day+(w->>'start')::time AS first,day+(w->>'end')::time AS last,
+          make_interval(mins=>$8+a.gap) AS step
+        FROM occurrences CROSS JOIN availability a CROSS JOIN LATERAL jsonb_array_elements(coalesce(
+          (SELECT x->'windows' FROM jsonb_array_elements(a.exceptions) x
+            WHERE session_day BETWEEN (x->>'from')::date AND (x->>'to')::date),
+          a.weekly->(extract(isodow FROM day)::int::text),'[]')) w
+        WHERE a.psychologist_id=$1 AND a.professional_id=$2
+      ), candidates AS (
+        SELECT unnest(ARRAY(SELECT generate_series(first,last-step,greatest(step,interval '10 minutes')))) AS base
+        FROM windows WHERE day=session_day
+        UNION
+        SELECT first FROM windows WHERE day<>session_day
+        UNION
+        SELECT day + ((b.ends_at AT TIME ZONE $7)::time) + make_interval(mins=>a.gap)
+        FROM appointments b JOIN availability a USING(psychologist_id,professional_id)
+        JOIN occurrences ON (b.ends_at AT TIME ZONE $7)::date=session_day
+        WHERE b.psychologist_id=$1 AND b.professional_id=$2 AND b.status<>'cancelled'
+          AND b.id IS DISTINCT FROM $9
+          AND (b.ends_at AT TIME ZONE $7)::time + make_interval(mins=>a.gap) >= (b.ends_at AT TIME ZONE $7)::time
+        UNION
+        SELECT date_trunc('minute',$5::timestamptz AT TIME ZONE $7)+interval '1 minute'
+        WHERE ($5::timestamptz AT TIME ZONE $7)::date IN (SELECT day FROM days)
+      )
+      SELECT to_char(base,'YYYY-MM-DD') AS date,to_char(base,'HH24:MI') AS time
+      FROM candidates CROSS JOIN availability a
+      WHERE a.psychologist_id=$1 AND a.professional_id=$2
+        AND (base AT TIME ZONE $7)>$5 AND (base AT TIME ZONE $7) IS DISTINCT FROM $11::timestamptz
+        AND NOT EXISTS (
+          SELECT FROM generate_series(0,$6::int-1) n
+          CROSS JOIN LATERAL (SELECT base+n*$4::int*interval '7 days' AS wall) d
+          CROSS JOIN LATERAL (SELECT wall AT TIME ZONE $7 AS start) i
+          WHERE slot_issue(a,wall,$8,$7) IS NOT NULL OR ${conflict}
+        )
+      ORDER BY base`,
+      [
+        scope.org,
+        scope.professional,
+        input.date,
+        input.repeat?.weeks ?? 1,
+        now,
+        input.repeat?.count ?? 1,
+        policy.zone,
+        input.duration,
+        policy.original_id,
+        policy.patient_id,
+        policy.pending_start,
+      ],
+    )
+    return rows
+  })
   async function write(req: FastifyRequest, reply: FastifyReply) {
     const scope = await authorize(req, reply)
     if (!scope) return

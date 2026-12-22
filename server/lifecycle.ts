@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Profile } from '../contracts.ts'
 import { ownerWrite, transaction } from './owner-access.ts'
 import { tokenHash } from './auth.ts'
-import type { Platform } from './asaas.ts'
+import { invoiceMethodMatches, type Platform } from './asaas.ts'
 import { reconcile } from './billing.ts'
 import { finishStop } from './termination.ts'
 
@@ -92,7 +92,7 @@ export async function retire(
         (i) =>
           i.subscription !== old.subscription_id ||
           i.customer !== old.customer_id ||
-          (old.method && i.billingType !== old.method) ||
+          (old.method && !invoiceMethodMatches(old.method, i)) ||
           (i.checkoutSession && i.checkoutSession !== old.checkout_id) ||
           !known.some(
             (k) =>

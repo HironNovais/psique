@@ -47,7 +47,21 @@ export type Plan = {
 }
 export type Subscriber = z.output<typeof subscription>
 export type Invoice = z.output<typeof invoice>
+// O Asaas pode liquidar por Pix uma fatura emitida como boleto. A assinatura
+// continua sendo BOLETO e uma cobrança pendente deve manter o meio contratado.
+export function invoiceMethodMatches(method: string, item: Invoice) {
+  return (
+    item.billingType === method ||
+    (method === 'BOLETO' &&
+      item.billingType === 'PIX' &&
+      !item.checkoutSession &&
+      ['RECEIVED', 'CONFIRMED', 'REFUNDED', 'REFUND_REQUESTED', 'REFUND_IN_PROGRESS'].includes(
+        item.status,
+      ))
+  )
+}
 export type Platform = {
+  directPix: boolean
   walletForSeparation?: (candidate: string) => Promise<unknown>
   updateSubscription: (id: string, cents: number) => Promise<void>
   updatePayment: (i: Invoice, cents: number) => Promise<void>
@@ -153,6 +167,8 @@ export function asaas(
   return {
     mode,
     webhook,
+    // A conta de homologação recusou PIX em POST /subscriptions (invalid_billingType).
+    directPix: mode !== 'sandbox',
     async walletForSeparation(candidate) {
       if (candidate === key || candidate === webhook) throw new Error('Credencial reservada')
       return request('wallets/')

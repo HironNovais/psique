@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
+import { ToastProvider, useToast } from './toast.tsx'
 import {
   ArrowRight,
   Leaf,
@@ -31,10 +32,12 @@ import './style.css'
 import './portal.css'
 import './site.css'
 import './preferences.css'
+import './patient-record.css'
 
 function ContactForm() {
   const { data, error } = useData<Professional[]>('professionals')
-  const [done, setDone] = useState(false)
+  const notify = useToast()
+  const [submission, reset] = useState(0)
   const [selection, select] = useState<string | null>(null)
   const requested = new URLSearchParams(location.search).get('consultorio')
   const office =
@@ -43,22 +46,16 @@ function ContactForm() {
     office ? 'professionals/' + office + '/appearance' : null,
   )
   const appearance = office ? visual.data?.appearance : null
-  const form = useForm('leads', () => setDone(true))
+  const form = useForm('leads', () => {
+    reset((n) => n + 1)
+    notify('Contato enviado.')
+  })
   if (!data) return <Load error={error} />
   if (!data.length)
     return <p role="status">No momento, não há profissionais disponíveis para receber contatos.</p>
-  if (done)
-    return (
-      <div role="status" className="success">
-        <CircleCheck />
-        <h2>Contato enviado</h2>
-        <p>
-          Recebemos seu pedido de contato. O envio não cria uma conta nem confirma uma consulta.
-        </p>
-      </div>
-    )
   return (
     <form
+      key={submission}
       noValidate
       onSubmit={form.submit}
       data-palette={appearance?.palette}
@@ -105,8 +102,25 @@ function ContactForm() {
         autoComplete: 'tel',
         placeholder: '+55 (11) 99999-0001',
       })}
+      <div className="field">
+        <label htmlFor="message">Mensagem (opcional)</label>
+        <textarea
+          id="message"
+          name="message"
+          rows={3}
+          maxLength={500}
+          placeholder="Ex. Gostaria de saber se há horários à tarde."
+          aria-describedby="message-help"
+          aria-invalid={!!form.errors.message}
+          onChange={() => form.clearFieldError('message')}
+        />
+        <small id="message-help" className={form.errors.message ? 'error' : undefined}>
+          {form.errors.message?.[0] ?? 'Até 500 caracteres. Evite incluir informações de saúde.'}
+        </small>
+      </div>
       <div className="notice">
-        <ShieldCheck />O contato vai apenas para o consultório escolhido. Nenhuma conta será criada.
+        <ShieldCheck />O contato vai apenas para o consultório escolhido. O envio não cria uma conta
+        nem confirma uma consulta.
       </div>
       <Feedback error={form.error} />
       <button className="primary" disabled={form.pending}>
@@ -235,7 +249,7 @@ function Landing() {
                       style: 'currency',
                       currency: 'BRL',
                     })}{' '}
-                    por mês após a avaliação, mediante contratação.
+                    por mês. Você pode contratar durante a avaliação gratuita.
                   </strong>
                 ) : (
                   'A contratação ainda está indisponível. O preço será informado antes de qualquer cobrança.'
@@ -335,6 +349,7 @@ function Login() {
 }
 
 function Recovery({ reset = false }: { reset?: boolean }) {
+  const notify = useToast()
   const [done, setDone] = useState(false)
   const [token] = useState(() => location.hash.slice(1))
   useEffect(() => {
@@ -342,7 +357,10 @@ function Recovery({ reset = false }: { reset?: boolean }) {
   }, [reset])
   const form = useForm(
     reset ? 'password/reset' : 'password/request',
-    () => setDone(true),
+    () => {
+      setDone(true)
+      if (reset) notify('Senha alterada.')
+    },
     'POST',
     reset ? { token } : {},
   )
@@ -355,7 +373,7 @@ function Recovery({ reset = false }: { reset?: boolean }) {
         {done ? (
           <p role="status">
             {reset
-              ? 'Senha alterada. Entre com a nova senha.'
+              ? 'Entre com a nova senha.'
               : !localMail
                 ? 'Se a conta estiver ativa, confira seu e-mail para redefinir a senha.'
                 : 'Se a conta estiver ativa, o link ficará na caixa de saída local. Nenhum e-mail real será enviado.'}
@@ -413,4 +431,6 @@ const pages: Record<string, React.ReactNode> = {
   '/painel/pacientes': <Panel />,
   '/painel/disponibilidade': <Panel />,
 }
-createRoot(document.getElementById('root')!).render(pages[location.pathname])
+createRoot(document.getElementById('root')!).render(
+  <ToastProvider>{pages[location.pathname]}</ToastProvider>,
+)

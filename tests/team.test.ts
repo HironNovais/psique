@@ -95,6 +95,95 @@ async function setup(t: TestContext, offline = false) {
   }
 }
 
+test('Ficha do integrante acompanha convite e vínculo somente para o titular do consultório', async (t) => {
+  const { db, call, list, login, accept, check, next, a, b } = await setup(t)
+  const details = {
+    birth_date: '1993-05-02',
+    address: 'Rua de Teste, 12',
+    marital_status: 'Casado(a)',
+    partner: 'Parceiro Exemplo',
+    father: 'Pai Exemplo',
+    mother: 'Mãe Exemplo',
+    education: 'Superior completo',
+    occupation: 'Assistente',
+    workplace: 'Local Exemplo',
+    frequency: 'Quinzenal',
+  }
+  const payload = {
+    ...invite,
+    ...details,
+    cpf: '111.111.111-11',
+    mobile: '(11) 99999-1111',
+    landline: '(11) 3333-1111',
+    fee: '125,25',
+  }
+  for (const invalid of [
+    { emergency_phone: '' },
+    { emergency_name: '' },
+    { secondary_name: '' },
+    { secondary_phone: '' },
+    { birth_date: '2033-04-01' },
+    { cpf: '123' },
+    { photo: 'inválida' },
+    { fee: '-1' },
+  ])
+    assert.equal((await call(path, a, { ...payload, ...invalid })).statusCode, 400)
+  const expected = {
+    registration: {
+      ...details,
+      cpf: '11111111111',
+      mobile: '+5511999991111',
+      landline: '+551133331111',
+      fee_cents: 12525,
+    },
+  }
+  const record = (id: string, token = a) => call('team/' + id + '/record', token)
+  assert.equal((await call(path, a, payload)).statusCode, 202)
+  const initial = await next()
+  const pending = await list()
+  const { id, revision } = pending.invites[0]
+  assert.deepEqual((await record(id)).json(), expected)
+  assert.equal((await record(id, b)).statusCode, 404)
+  assert.doesNotMatch(
+    JSON.stringify(pending) + (await check(initial)).body,
+    /registration|11111111111|workplace/,
+  )
+  assert.equal((await call(path + '/' + id + '/resend', a, { revision })).statusCode, 202)
+  const password = secret()
+  assert.equal((await accept(await next(), 'secretary', password)).statusCode, 200)
+  const member = (await list()).members[0]
+  assert.deepEqual((await record(member.id)).json(), expected)
+  assert.equal((await record(member.id, b)).statusCode, 404)
+  assert.equal(
+    (await record(member.id, (await login(invite.email, password)).cookies[0].value)).statusCode,
+    403,
+  )
+  assert.equal((await record(id)).statusCode, 404)
+  assert.equal(
+    (
+      await call('team/members/' + member.id + '/invite', a, {
+        revision: member.revision,
+        role: 'manager',
+      })
+    ).statusCode,
+    202,
+  )
+  assert.deepEqual((await record((await list()).invites[0].id)).json(), expected)
+  assert.equal((await accept(await next(), 'manager')).statusCode, 200)
+  assert.deepEqual((await record(member.id)).json(), expected)
+  assert.equal(
+    (await call(path, a, { ...payload, email: 'cancelado@example.test' })).statusCode,
+    202,
+  )
+  const last = (await list()).invites[0]
+  assert.equal(
+    (await call(path + '/' + last.id + '/cancel', a, { revision: last.revision })).statusCode,
+    200,
+  )
+  assert.equal((await record(last.id)).statusCode, 404)
+  assert.equal((await db.query("SELECT FROM team_invites WHERE registration <> '{}'")).rowCount, 0)
+})
+
 test('Convite de equipe exige aceite, persiste verificação e invalida sessões em mudança de papel e revogação', async (t) => {
   const { db, call, list, login, accept, check, next, advance, a, b, office, admin } =
     await setup(t)

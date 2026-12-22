@@ -1,3 +1,4 @@
+import { useToast } from './toast.tsx'
 import { useState } from 'react'
 import { Wallet, Plug } from 'lucide-react'
 import { Feedback, Load, Modal, useData, useForm } from './common.tsx'
@@ -104,7 +105,7 @@ function Edit({
 export function Receiver({ simulation }: { simulation: boolean }) {
   const [revision, reload] = useState(0)
   const [action, set] = useState<Action>()
-  const [notice, notify] = useState('')
+  const notify = useToast()
   const { data, error } = useData<ReceiverState>('receiver', revision)
   if (!data) return <Load error={error} />
   const stored = data.state === 'connected' || data.state === 'review'
@@ -125,13 +126,7 @@ export function Receiver({ simulation }: { simulation: boolean }) {
     close()
   }
   const button = (key: Action, primary = false) => (
-    <button
-      className={primary ? 'primary' : 'secondary'}
-      onClick={() => {
-        notify('')
-        set(key)
-      }}
-    >
+    <button className={primary ? 'primary' : 'secondary'} onClick={() => set(key)}>
       {primary && <Plug />}
       {actions[key]}
     </button>
@@ -162,11 +157,6 @@ export function Receiver({ simulation }: { simulation: boolean }) {
             </p>
           )}
         </div>
-        {notice && (
-          <p role="status" className="notice">
-            {notice}
-          </p>
-        )}
         {simulation ? (
           <p>Cobranças de pacientes em simulação local.</p>
         ) : stored ? (

@@ -73,6 +73,10 @@ export function enrollmentRoutes(
       org = user.organization_id
     if (!provider || (data.method === 'CREDIT_CARD' && !provider.checkout))
       return reply.code(503).send({ message: 'Meio de pagamento indisponível.' })
+    if (data.method === 'PIX' && !provider.directPix)
+      return reply.code(400).send({
+        message: 'Pix direto indisponível para assinaturas. Atualize a página e escolha boleto.',
+      })
     const reference = 'psique-a-' + randomUUID()
     const reserved = await ownerWrite(db, org, req, async (tx, actor) => {
       const current = await tx.query(
@@ -85,21 +89,12 @@ export function enrollmentRoutes(
       if (data.due !== today()) return false
       const offer = await price(tx, now)
       if (!offer || offer.version !== data.version || offer.cents !== data.cents) return false
-      if (
-        (
-          await tx.query(
-            'SELECT FROM organization_trials WHERE organization_id=$1 AND ends_at>$2',
-            [org, now],
-          )
-        ).rowCount
-      )
-        return false
       if (!(await retire(tx, org, provider, data.due, data.previous, actor.id))) return false
       if (today() !== data.due)
         throw Object.assign(new Error('Proposta vencida'), { statusCode: 409 })
       const result = await tx.query(
         `INSERT INTO platform_subscriptions(psychologist_id,environment,reference,cents,first_due,phase,retry_at,billing_zone)
-       VALUES($1,$2,$3,$4,$5,'customer',now()+interval '1 minute',$6) RETURNING reference`,
+       VALUES($1,$2,$3,$4,$5,'customer',now()+interval '1 minute',$6) RETURNING ticket`,
         [org, provider.mode, reference, offer.cents, data.due, zone],
       )
       if (!result.rowCount) return false
@@ -124,12 +119,11 @@ export function enrollmentRoutes(
           `INSERT INTO platform_checkouts(reference,state,expires_at) VALUES($1,'WAITING',$2::timestamptz+interval '60 minutes')`,
           [reference, now],
         )
-      return true
+      return result.rows[0].ticket as string
     })
     if (!reserved)
       return reply.code(409).send({
-        message:
-          'Confira o prazo da avaliação, a proposta vigente e se já há uma assinatura em andamento.',
+        message: 'Confira a proposta vigente e se já há uma assinatura em andamento.',
       })
     try {
       const customer = await provider.customer(
@@ -154,8 +148,16 @@ export function enrollmentRoutes(
       )
       return reply.code(202).send({ confirmed: false })
     }
-    const confirmed = await reconcile(db, provider, org, 'manual', today, undefined, clock)
-    return reply.code(confirmed ? 201 : 202).send({ confirmed })
+    const confirmed = await reconcile(db, provider, org, 'manual', today, reference, clock)
+    if (confirmed) return reply.code(201).send({ confirmed, ticket: reserved })
+    // Uma recusa definitiva não é uma conciliação pendente. Consulte só este pedido.
+    const rejected = await db.query(
+      `SELECT 1 FROM platform_subscriptions
+       WHERE reference=$1 AND psychologist_id=$2 AND environment=$3 AND phase='rejected'`,
+      [reference, org, provider.mode],
+    )
+    if (rejected.rowCount) return { confirmed: false, rejected: true }
+    return reply.code(202).send({ confirmed })
   })
   app.post('/api/subscription/sync', limits, async (req, reply) => {
     const user = await authorize(req, reply, 'owner')

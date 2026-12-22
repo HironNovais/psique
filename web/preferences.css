@@ -33,9 +33,6 @@
 [data-palette] .mobile {
   background: var(--tint);
 }
-[data-palette] .nextSession > div > span {
-  background: var(--dark);
-}
 [data-palette] input:focus-visible,
 [data-palette] select:focus-visible {
   outline: 3px solid var(--dark);

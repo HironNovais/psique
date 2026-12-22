@@ -116,6 +116,10 @@ test('Exportação • duas organizações, conta do portal, senha, sessão, car
     "UPDATE organizations SET billing_blocked=true,billing_grace_until='2033-01-02' WHERE id=$1",
     [org],
   )
+  await db.query('UPDATE patients SET registration=$1 WHERE id=$2', [
+    { occupation: 'Profissão fictícia', cpf: '12345678909', photo: 'foto-de-teste' },
+    ana,
+  ])
   const personal = await call('Ana', 'self')
   assert.equal(personal.statusCode, 200)
   assert.match(personal.headers['content-type']!, /application\/json; charset=utf-8/i)
@@ -125,6 +129,10 @@ test('Exportação • duas organizações, conta do portal, senha, sessão, car
     'attachment; filename="psique-self-v1.json"',
   )
   const data = personal.json()
+  assert.deepEqual(
+    data.registros.find((r: { tipo: string }) => r.tipo === 'cadastro').dados_complementares,
+    { occupation: 'Profissão fictícia' },
+  )
   assert.equal(data.versao, 1)
   assert.equal(data.registros.length, 3)
   assert.equal(
@@ -166,6 +174,7 @@ test('Exportação • duas organizações, conta do portal, senha, sessão, car
     /Leo|Fora|centavos|lancamento|12050|manual|nota oculta|https:|password|hash|@fora/,
   )
   const one = await call('owner', 'patient', ana)
+  assert.doesNotMatch(one.body, /dados_complementares|foto-de-teste|12345678909/)
   assert.equal(one.json().registros.length, 3)
   assert.doesNotMatch(one.body, /Bia|Leo|Fora/)
   const all = await call('owner', 'office')

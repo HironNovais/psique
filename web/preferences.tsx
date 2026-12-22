@@ -1,3 +1,4 @@
+import { useToast } from './toast.tsx'
 import { useState, useRef } from 'react'
 import {
   ArrowUpRight,
@@ -52,7 +53,7 @@ function Editor({
   const [logo, preview] = useState(current.logo)
   const [busy, wait] = useState('')
   const [error, fail] = useState('')
-  const [notice, notify] = useState('')
+  const notify = useToast()
   const [imageError, rejectImage] = useState('')
   const file = useRef<HTMLInputElement>(null)
   const appearance = { title: title.trim(), palette, logo }
@@ -70,13 +71,11 @@ function Editor({
     rejectImage('')
     preview(null)
     fail('')
-    notify('')
   }
   async function select(image?: File) {
     if (!image) return
     rejectImage('')
     fail('')
-    notify('')
     wait('Verificando imagem…')
     try {
       if (
@@ -108,7 +107,6 @@ function Editor({
     if (busy || nameIssue || timeIssue) return
     wait('Salvando…')
     fail('')
-    notify('')
     try {
       const result = await api<OfficeSettings>(
         'settings',
@@ -141,7 +139,6 @@ function Editor({
         e.preventDefault()
         void submit()
       }}
-      onChange={() => notify('')}
     >
       <fieldset disabled={!!busy} className="practiceFields">
         <section className="card practiceCard">
@@ -188,10 +185,7 @@ function Editor({
                 key={id}
                 data-palette={id}
                 aria-pressed={palette === id}
-                onClick={() => {
-                  choose(id)
-                  notify('')
-                }}
+                onClick={() => choose(id)}
               >
                 <span>{palette === id && <Check />}</span>
                 {colors[id]}
@@ -249,11 +243,6 @@ function Editor({
           </p>
         </section>
         <Feedback error={error} />
-        {notice && (
-          <p role="status" className="success">
-            {notice}
-          </p>
-        )}
         <div className="actions">
           <button className="primary" disabled={!!nameIssue || !!timeIssue}>
             {busy || 'Salvar configurações'}
@@ -309,11 +298,10 @@ export function PatientReminders({
   const lead = minutes % 60 === 0 ? minutes / 60 + 'h' : minutes + ' min'
   const [busy, wait] = useState(false)
   const [error, fail] = useState('')
-  const [notice, notify] = useState('')
+  const notify = useToast()
   async function save() {
     wait(true)
     fail('')
-    notify('')
     try {
       const result = await api<{ reminders: boolean }>(
         'portal/reminders',
@@ -345,7 +333,6 @@ export function PatientReminders({
             disabled={busy}
             onChange={(e) => {
               edit(e.target.checked)
-              notify('')
               fail('')
             }}
           />
@@ -363,7 +350,6 @@ export function PatientReminders({
         <p>O consultório pausou os lembretes. Sua escolha será mantida quando voltarem.</p>
       )}
       <Feedback error={error} />
-      {notice && <p role="status">{notice}</p>}
     </form>
   )
 }

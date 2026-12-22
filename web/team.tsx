@@ -1,6 +1,10 @@
+import { useToast } from './toast.tsx'
 import { useEffect, useState } from 'react'
 import { UserPlus, ShieldCheck } from 'lucide-react'
-import type { TeamEntry, TeamList, TeamOffer, TeamRole } from '../contracts.ts'
+import type { TeamEntry, TeamList, TeamOffer, TeamRole, TeamRegistration } from '../contracts.ts'
+import { RecordEditor, formatPhone } from './patient-record.tsx'
+import { formatCpf } from './document-mask.ts'
+import { money } from './charges.tsx'
 import {
   useLinkToken,
   api,
@@ -40,18 +44,161 @@ function activityLabel(activity: string, crp: string | null) {
   return activity === 'psychology' ? 'Psicologia · CRP ' + crp : 'Outra atividade'
 }
 
-type Action =
-  | { kind: 'create'; person?: undefined }
-  | { kind: 'resend' | 'cancel' | 'revoke' | 'invite'; person: TeamEntry }
+type AssignmentProps = {
+  field: ReturnType<typeof useForm>['field']
+  person?: TeamEntry
+}
+function AssignmentFields({ field, person }: AssignmentProps) {
+  const [role, setRole] = useState<TeamRole | ''>('')
+  const [activity, setActivity] = useState('')
+  return (
+    <>
+      {field('role', 'Função', {
+        onChange: (e) => {
+          setRole(e.target.value as TeamRole | '')
+          setActivity('')
+        },
+        choices: (
+          <>
+            <option value="">Escolha uma função</option>
+            {Object.entries(roles)
+              .filter(([key]) => person?.state !== 'active' || person.role !== key)
+              .map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+          </>
+        ),
+      })}
+      {role === 'professional' &&
+        (person?.activity ? (
+          <>
+            <input type="hidden" name="activity" value={person.activity} />
+            {person.crp && <input type="hidden" name="crp" value={person.crp} />}
+            <p>{activityLabel(person.activity, person.crp)}</p>
+          </>
+        ) : (
+          <div className={activity === 'psychology' ? 'teamActivity' : ''}>
+            {field('activity', 'Atividade', {
+              onChange: (e) => setActivity(e.target.value),
+              choices: (
+                <>
+                  <option value="">Escolha a atividade</option>
+                  <option value="psychology">Psicologia</option>
+                  <option value="other">Outra atividade</option>
+                </>
+              ),
+            })}
+            {activity === 'psychology' && field('crp', 'CRP', { placeholder: '00/00000' })}
+          </div>
+        ))}
+      {role && (
+        <p className="notice">
+          <ShieldCheck />
+          {scope(role)}
+        </p>
+      )}
+    </>
+  )
+}
+
+const queued = localMail
+  ? 'Convite na fila local. Nenhum e-mail real será enviado.'
+  : 'Convite na fila de e-mail.'
+
+function InviteDialog({ close, done }: { close: () => void; done: (text: string) => void }) {
+  const [busy, wait] = useState(false)
+  return (
+    <Modal
+      title="Convidar integrante"
+      subtitle={
+        localMail ? 'Confirmação por link na caixa local.' : 'Confirmação por link no e-mail.'
+      }
+      pending={busy}
+      close={close}
+    >
+      <RecordEditor
+        wait={wait}
+        team={{
+          close,
+          saved: () => done(queued),
+          assignment: (field) => <AssignmentFields field={field} />,
+        }}
+      />
+    </Modal>
+  )
+}
+
+function TeamProfile({ person, close }: { person: TeamEntry; close: () => void }) {
+  const { data, error } = useData<{ registration: TeamRegistration }>(
+    'team/' + person.id + '/record',
+  )
+  const info = data?.registration
+  const values = [
+    ['E-mail', person.email],
+    ['Atividade', person.activity && activityLabel(person.activity, person.crp)],
+    ['CPF', formatCpf(info?.cpf)],
+    ['Nascimento', info?.birth_date?.split('-').reverse().join('/')],
+    ['Celular / WhatsApp', formatPhone(info?.mobile)],
+    ['Telefone fixo', formatPhone(info?.landline)],
+    ['Endereço completo', info?.address],
+    ['Estado civil', info?.marital_status],
+    ['Cônjuge ou parceiro(a)', info?.partner],
+    ['Nome do pai', info?.father],
+    ['Nome da mãe', info?.mother],
+    ['Escolaridade', info?.education],
+    ['Profissão', info?.occupation],
+    ['Local de trabalho ou escola', info?.workplace],
+    ['Valor da sessão', info?.fee_cents != null ? money(info.fee_cents) : undefined],
+    ['Frequência', info?.frequency],
+  ]
+  return (
+    <Modal
+      title="Ficha do integrante"
+      subtitle={roles[person.role] + ' · ' + states[person.state]}
+      pending={false}
+      close={close}
+    >
+      <div className="teamProfile">
+        {!info ? (
+          <Load error={error} />
+        ) : (
+          <>
+            <div className="person">
+              {info.photo ? (
+                <img className="avatar" alt="Foto do integrante" src={info.photo} />
+              ) : (
+                <span className="avatar">{initials(person.name)}</span>
+              )}
+              <h3>{person.name}</h3>
+            </div>
+            <dl className="pair">
+              {values.map(
+                ([label, value]) =>
+                  value && (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <dd>{value}</dd>
+                    </div>
+                  ),
+              )}
+            </dl>
+          </>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+type Action = { kind: 'resend' | 'cancel' | 'revoke' | 'invite'; person: TeamEntry }
 const actions = {
-  create: 'Convidar integrante',
   resend: 'Reenviar convite',
   cancel: 'Cancelar convite',
   revoke: 'Revogar acesso',
   invite: 'Convidar novamente',
 }
 const confirm = {
-  create: 'Gerar convite',
   resend: 'Confirmar reenvio',
   cancel: 'Confirmar cancelamento',
   revoke: 'Confirmar revogação',
@@ -67,17 +214,14 @@ function TeamDialog({
   done: (text: string) => void
 }) {
   const { kind, person } = action
-  const [role, setRole] = useState<TeamRole | ''>('')
-  const [activity, setActivity] = useState('')
   const changing = kind === 'invite' && person.state === 'active'
-  const path = !person
-    ? 'team/invites'
-    : 'team/' +
-      (kind === 'invite' || kind === 'revoke' ? 'members' : 'invites') +
-      '/' +
-      person.id +
-      '/' +
-      kind
+  const path =
+    'team/' +
+    (kind === 'invite' || kind === 'revoke' ? 'members' : 'invites') +
+    '/' +
+    person.id +
+    '/' +
+    kind
   const form = useForm(
     path,
     () =>
@@ -86,98 +230,26 @@ function TeamDialog({
           ? 'Acesso revogado e sessões encerradas.'
           : kind === 'cancel'
             ? 'Convite cancelado.'
-            : !localMail
-              ? 'Convite na fila de e-mail.'
-              : 'Convite na fila local. Nenhum e-mail real será enviado.',
+            : queued,
       ),
     'POST',
-    person ? { revision: person.revision } : {},
+    { revision: person.revision },
   )
   return (
     <Modal
       title={changing ? 'Alterar função' : actions[kind]}
-      subtitle={
-        person
-          ? person.name + ' · ' + person.email
-          : localMail
-            ? 'Confirmação por link na caixa local.'
-            : 'Confirmação por link no e-mail.'
-      }
+      subtitle={person.name + ' · ' + person.email}
       pending={form.pending}
       close={close}
     >
-      <form
-        className="teamForm"
-        noValidate
-        onSubmit={form.submit}
-        onChange={(e) => {
-          const el = e.target
-          if (!(el instanceof HTMLSelectElement)) return
-          if (el.name === 'role') {
-            setRole(el.value as TeamRole)
-            setActivity('')
-          }
-          if (el.name === 'activity') setActivity(el.value)
-        }}
-      >
-        {kind === 'create' && (
-          <>
-            {form.field('name', 'Nome completo', { autoComplete: 'off' })}
-            {form.field('email', 'E-mail do integrante', { type: 'email', autoComplete: 'off' })}
-          </>
-        )}
+      <form className="teamForm" noValidate onSubmit={form.submit}>
         {changing && (
           <p className="notice">
             O acesso atual de {roles[person.role]} termina ao gerar o convite. Para voltar, o
             integrante terá de aceitar a nova função.
           </p>
         )}
-        {(kind === 'create' || kind === 'invite') && (
-          <>
-            {form.field('role', 'Função', {
-              choices: (
-                <>
-                  <option value="">Escolha uma função</option>
-                  {Object.entries(roles)
-                    .filter(([key]) => !changing || person.role !== key)
-                    .map(([key, label]) => (
-                      <option key={key} value={key}>
-                        {label}
-                      </option>
-                    ))}
-                </>
-              ),
-            })}
-            {role === 'professional' &&
-              (person?.activity ? (
-                <>
-                  <input type="hidden" name="activity" value={person.activity} />
-                  {person.crp && <input type="hidden" name="crp" value={person.crp} />}
-                  <p>{activityLabel(person.activity, person.crp)}</p>
-                </>
-              ) : (
-                <div className={activity === 'psychology' ? 'teamActivity' : ''}>
-                  {form.field('activity', 'Atividade', {
-                    choices: (
-                      <>
-                        <option value="">Escolha a atividade</option>
-                        <option value="psychology">Psicologia</option>
-                        <option value="other">Outra atividade</option>
-                      </>
-                    ),
-                  })}
-                  {activity === 'psychology' &&
-                    form.field('crp', 'CRP', { placeholder: '00/00000' })}
-                </div>
-              ))}
-            {role && (
-              <p className="notice">
-                <ShieldCheck />
-                {scope(role)}
-              </p>
-            )}
-          </>
-        )}
+        {kind === 'invite' && <AssignmentFields field={form.field} person={person} />}
         {kind === 'resend' && (
           <p>
             O link anterior perderá a validade. Um novo convite para {roles[person.role]}{' '}
@@ -213,17 +285,20 @@ function TeamDialog({
 export function Team() {
   const [revision, refresh] = useState(0)
   const { data, error } = useData<TeamList>('team', revision, true)
-  const [notice, notify] = useState('')
-  const [action, open] = useState<Action>()
+  const notify = useToast()
+  const [action, open] = useState<
+    Action | { kind: 'create' } | { kind: 'profile'; person: TeamEntry }
+  >()
+  const close = () => open(undefined)
+  function done(text: string) {
+    close()
+    notify(text)
+    refresh((n) => n + 1)
+  }
   if (!data) return <Load error={error} />
   const people = [...data.invites, ...data.members]
   return (
     <>
-      {notice && (
-        <p role="status" className="notice">
-          {notice}
-        </p>
-      )}
       <Feedback error={error} />
       <section className="card teamTable">
         <div className="sectionTitle row">
@@ -257,6 +332,12 @@ export function Team() {
                       <div>
                         <strong>{person.name}</strong>
                         <small>{person.email}</small>
+                        <button
+                          className="teamProfileLink"
+                          onClick={() => open({ kind: 'profile', person })}
+                        >
+                          Ver ficha
+                        </button>
                       </div>
                     </div>
                   </td>
@@ -345,22 +426,20 @@ export function Team() {
           </table>
         </section>
       )}
-      {action && (
-        <TeamDialog
-          action={action}
-          close={() => open(undefined)}
-          done={(text) => {
-            open(undefined)
-            notify(text)
-            refresh((n) => n + 1)
-          }}
-        />
-      )}
+      {action &&
+        (action.kind === 'create' ? (
+          <InviteDialog close={close} done={done} />
+        ) : action.kind === 'profile' ? (
+          <TeamProfile person={action.person} close={close} />
+        ) : (
+          <TeamDialog action={action} close={close} done={done} />
+        ))}
     </>
   )
 }
 
 export function AcceptTeam() {
+  const notify = useToast()
   const token = useLinkToken()
   const [offer, setOffer] = useState<TeamOffer>()
   const [error, setError] = useState('')
@@ -370,17 +449,22 @@ export function AcceptTeam() {
       .then(setOffer)
       .catch((e) => setError(message(e)))
   }, [token])
-  const form = useForm('team/invites/accept', () => finish(true), 'POST', {
-    token,
-    role: offer?.role,
-  })
+  const form = useForm(
+    'team/invites/accept',
+    () => {
+      finish(true)
+      notify('Convite aceito.')
+    },
+    'POST',
+    { token, role: offer?.role },
+  )
   return (
     <main className="center public">
       <div className="card login">
         <Brand />
         <h1>Convite para a equipe</h1>
         {accepted ? (
-          <p role="status">Convite aceito. Entre com seu e-mail e senha.</p>
+          <p>Entre com seu e-mail e senha.</p>
         ) : !offer ? (
           <Load error={error} />
         ) : (

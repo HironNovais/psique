@@ -1,6 +1,8 @@
+import { useToast } from './toast.tsx'
 import { useState, useEffect } from 'react'
 import { Plus, QrCode, Barcode, CreditCard } from 'lucide-react'
 import type { Charge, ChargeList, ClinicCharge } from '../contracts.ts'
+import type { PatientFilter } from './patient-search.tsx'
 import {
   api,
   Feedback,
@@ -322,11 +324,11 @@ function Sharing({
 export type ChargeFeed = { data?: ChargeList; error: string }
 export function Charges({
   feed,
-  query,
+  search,
   refresh,
 }: {
   feed: ChargeFeed
-  query: string
+  search: PatientFilter
   refresh: () => void
 }) {
   const { data, error } = feed
@@ -336,38 +338,48 @@ export function Charges({
   const [creating, create] = useState<false | 'hosted' | 'default'>(false)
   const [pending, setPending] = useState('')
   const [failure, fail] = useState('')
-  const [notice, notify] = useState('')
-  function saved(result: Result) {
+  const notify = useToast()
+  function saved(result: Result, action?: 'read' | 'withdraw' | 'resend') {
     show(undefined)
     setWithdrawal(undefined)
     create(false)
     if (creating) setFilter(undefined)
     fail('')
-    notify(
-      result.hosted
-        ? result.pending
-          ? 'Confirmação pendente. Confira a conta e retome a reserva.'
-          : result.queued
-            ? localMail
-              ? 'Fatura verificada. Aviso do extrato registrado na fila local.'
-              : 'Fatura verificada. Aviso do extrato na fila de e-mail.'
-            : 'Situação consultada no Asaas.'
-        : result.manual
-          ? result.paid
-            ? 'Recebimento manual registrado.'
-            : 'Lançamento manual registrado.'
-          : result.pending
-            ? 'Aguardando confirmação. Use Conciliar para consultar a reserva sem gerar outra cobrança.'
-            : result.paid
-              ? 'Pagamento simulado confirmado.'
-              : 'Link do extrato registrado para entrega na caixa local privada.',
-    )
+    if (action === 'withdraw' && result.state === 'cancelled') {
+      notify('Retirada confirmada. Emita outra fatura se necessário. O histórico foi preservado.')
+    } else if (result.pending) {
+      notify(
+        action === 'withdraw'
+          ? 'Retirada pendente. Concilie antes de emitir outra fatura.'
+          : result.hosted
+            ? 'Confirmação pendente. Confira a conta e retome a reserva.'
+            : 'Aguardando confirmação. Use Conciliar para consultar a reserva sem gerar outra cobrança.',
+        'info',
+      )
+    } else if (action === 'resend' && result.state === 'late' && !result.queued) {
+      fail('O aviso não foi enviado. O Asaas não confirmou que esta fatura ainda pode ser paga.')
+    } else if (result.hosted) {
+      notify(
+        !result.queued
+          ? 'Situação consultada no Asaas.'
+          : localMail
+            ? 'Fatura verificada. Aviso do extrato registrado na fila local.'
+            : 'Fatura verificada. Aviso do extrato na fila de e-mail.',
+      )
+    } else if (result.manual) {
+      notify(result.paid ? 'Recebimento manual registrado.' : 'Lançamento manual registrado.')
+    } else {
+      notify(
+        result.paid
+          ? 'Pagamento simulado confirmado.'
+          : 'Link do extrato registrado para entrega na caixa local privada.',
+      )
+    }
     refresh()
   }
   async function act(item: ClinicCharge, action: 'read' | 'withdraw' | 'resend' = 'resend') {
     if (pending) return
     setPending(item.id)
-    notify('')
     try {
       const result = await api<Result>(
         (item.source === 'asaas' ? 'receiver/' : '') +
@@ -382,15 +394,7 @@ export function Charges({
                 : '/resend'),
         action === 'withdraw' ? { confirm: 'withdraw' } : {},
       )
-      saved(result)
-      if (action === 'withdraw' && result.state === 'cancelled')
-        notify('Retirada confirmada. Emita outra fatura se necessário. O histórico foi preservado.')
-      else if (action === 'withdraw' && result.pending)
-        notify('Retirada pendente. Concilie antes de emitir outra fatura.')
-      else if (action === 'resend' && result.state === 'late' && !result.queued && !result.pending)
-        notify(
-          'O aviso não foi enviado. O Asaas não confirmou que esta fatura ainda pode ser paga.',
-        )
+      saved(result, action)
     } catch (e) {
       fail(message(e))
     } finally {
@@ -398,11 +402,9 @@ export function Charges({
     }
   }
   if (!data) return <Load error={error} />
-  const rows = data.items.filter(
-    (c) =>
-      (!filter || c.state === filter) &&
-      c.name.toLocaleLowerCase('pt-BR').includes(query.trim().toLocaleLowerCase('pt-BR')),
-  )
+  const matches = (entry: { patient_id: string }) => !search.ids || search.ids.has(entry.patient_id)
+  const items = data.items.filter(matches)
+  const rows = items.filter((c) => !filter || c.state === filter)
   return (
     <>
       {withdrawal && (
@@ -473,14 +475,15 @@ export function Charges({
         </button>
       </div>
       <Feedback error={failure || error} />
-      {notice && (
-        <p className="notice" role="status">
-          {notice}
-        </p>
-      )}
       <section
         className="indicators billTotals chargeTotals"
-        aria-label={data.simulation ? 'Totais simulados' : 'Totais do consultório'}
+        aria-label={
+          search.ids
+            ? 'Totais da busca'
+            : data.simulation
+              ? 'Totais simulados'
+              : 'Totais do consultório'
+        }
       >
         {filters.map((f) => (
           <div
@@ -488,13 +491,20 @@ export function Charges({
             className={'card indicator ' + { paid: 'paid', open: 'pending', late: 'overdue' }[f]}
           >
             <h2>{states[f]}</h2>
-            <strong>{total(data.items.filter((c) => c.state === f))}</strong>
+            <strong>{search.status ? '—' : total(items.filter((c) => c.state === f))}</strong>
           </div>
         ))}
       </section>
       <section className="card billTable charges">
         {!rows.length ? (
-          <p className="empty">Nenhuma cobrança nesta seleção.</p>
+          <p className="empty">
+            {search.status ||
+              (search.ids && !items.length
+                ? search.ids.size === 1
+                  ? 'Paciente sem cobranças.'
+                  : 'Nenhuma cobrança para os pacientes encontrados.'
+                : 'Nenhuma cobrança nesta seleção.')}
+          </p>
         ) : (
           <table aria-label="Cobranças de consultas">
             <thead>
@@ -632,7 +642,7 @@ export function Charges({
       {creating && (
         <NewCharge
           hosted={creating === 'hosted'}
-          data={data}
+          data={{ ...data, choices: data.choices.filter(matches) }}
           saved={saved}
           close={() => create(false)}
         />

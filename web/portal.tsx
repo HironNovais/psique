@@ -1,9 +1,12 @@
+import { useToast } from './toast.tsx'
 import { ExportButton } from './export.tsx'
 import { PatientReminders } from './preferences.tsx'
+import { PortalRecord } from './patient-record.tsx'
 import { Statement, unpaid, total } from './charges.tsx'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
-  BadgeCheck,
+  Activity,
+  Bell,
   CalendarClock,
   CalendarDays,
   CheckCheck,
@@ -13,9 +16,13 @@ import {
   LogOut,
   MapPin,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Receipt,
+  Sparkles,
   UserCircle,
   Video,
+  Wallet,
   X,
 } from 'lucide-react'
 import type { PortalSession as Session, PortalData } from '../contracts.ts'
@@ -98,6 +105,44 @@ function Response({ item }: { item: Session }) {
   return null
 }
 type Open = (s: Session) => void
+function Balance({ data }: { data: PortalData }) {
+  const due = data.charges.filter(unpaid)
+  const late = due.filter((item) => item.state === 'late').length
+  const reviewing = data.charges.some((item) =>
+    ['review', 'confirming', 'stopping', 'dispute'].includes(item.state),
+  )
+  return (
+    <section className="card portalBalance">
+      <div className="row homeHeading">
+        <h2>
+          <Wallet size={18} />
+          Financeiro
+        </h2>
+        <a href="/portal/financeiro">{data.simulation ? 'Ver extrato simulado' : 'Ver extrato'}</a>
+      </div>
+      {due.length ? (
+        <div className="balanceStatus owing">
+          <strong>{total(due)}</strong>
+          <span>
+            {due.length === 1 ? '1 cobrança em aberto' : due.length + ' cobranças em aberto'}
+            {late > 0 && (late === 1 ? ' · 1 vencida' : ' · ' + late + ' vencidas')}
+          </span>
+        </div>
+      ) : (
+        !reviewing && (
+          <div className="balanceStatus">
+            <CircleCheck size={22} />
+            <strong>Tudo em dia!</strong>
+          </div>
+        )
+      )}
+      {reviewing && (
+        <p className="balanceStatus reviewing">Há cobranças em análise. Confira o extrato.</p>
+      )}
+    </section>
+  )
+}
+
 function Overview({
   data,
   next,
@@ -109,45 +154,48 @@ function Overview({
   done: number
   open: Open
 }) {
-  const due = data.charges.filter(unpaid)
-  const upcoming = data.items.find((s) => s.status === 'scheduled' && !s.ended)
   const canRequest =
     data.professional_active && next && !next.started && next.request_status !== 'pending'
   const activity = [
     ...data.items.filter((s) => s.status === 'scheduled' && !s.ended),
     ...data.items.filter((s) => s.status !== 'scheduled' || s.ended).reverse(),
-  ].slice(0, 3)
+  ]
+    .filter((s) => s.id !== next?.id)
+    .slice(0, 3)
   return (
     <>
-      <div className="welcome row">
-        <div>
-          <span className="eyebrow">{dateText(data.today)}</span>
-          <h1>Olá, {data.name}</h1>
-          <p>
-            Acompanhamento com <strong>{data.professional}</strong>
-            {data.crp && ' · CRP ' + data.crp}
-          </p>
+      <div className="welcome">
+        <span className="eyebrow">
+          <Sparkles size={15} />
+          Boas-vindas ao seu portal
+        </span>
+        <h1>Olá, {data.name.trim().split(/\s+/)[0]}</h1>
+        <div className="careProvider">
+          <UserCircle size={18} />
+          <span>Profissional</span>
+          <strong>{data.professional}</strong>
+          {data.crp && <span>CRP {data.crp}</span>}
         </div>
-        {canRequest && (
-          <button className="card" onClick={() => open(next)}>
-            <CalendarClock />
-            Solicitar Reagendamento
-          </button>
-        )}
+        <p>{dateText(data.today)}</p>
       </div>
-      <section className="nextSession">
-        <div>
-          <span>
-            <CircleCheck size={14} />
-            {next?.ended
-              ? 'Acesso à sessão'
-              : next?.started
-                ? 'Sessão em andamento'
-                : 'Próxima Sessão'}
-          </span>
-          <h2>{next ? dateText(next.date) + ' · ' + next.time : 'Nenhuma sessão agendada'}</h2>
+      <div className="portalHome">
+        <section className="nextSession">
+          <div className="row homeHeading">
+            <h2>
+              <CalendarDays size={19} />
+              {next?.ended
+                ? 'Acesso à sessão'
+                : next?.started
+                  ? 'Sessão em andamento'
+                  : 'Próxima sessão'}
+            </h2>
+            <a href="/portal/sessoes">Ver agenda completa</a>
+          </div>
           {next ? (
-            <>
+            <div className="card sessionHighlight">
+              <h3>
+                {dateText(next.date)} · {next.time}
+              </h3>
               <div className="sessionMeta">
                 <span>
                   <Clock size={16} />
@@ -159,96 +207,109 @@ function Overview({
                 </span>
               </div>
               <Response item={next} />
-            </>
+              {(next.mode === 'Online' || canRequest) && (
+                <div className="nextActions">
+                  <Call item={next} />
+                  {canRequest && (
+                    <button onClick={() => open(next)}>
+                      <CalendarClock />
+                      Reagendar
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           ) : (
-            <p>Assim que o consultório marcar uma sessão, ela aparecerá aqui.</p>
-          )}
-        </div>
-        {next && (
-          <div className="nextActions">
-            <Call item={next} />
-            {canRequest && <button onClick={() => open(next)}>Reagendar</button>}
-          </div>
-        )}
-      </section>
-      <section className="portalStats" aria-label="Resumo">
-        <div className="card">
-          <div className="row">
-            <h2>Próxima sessão</h2>
-            <span className="icon">
-              <CalendarDays />
-            </span>
-          </div>
-          <strong>
-            {upcoming ? dateText(upcoming.date, 'short') + ' · ' + upcoming.time : 'Sem horário'}
-          </strong>
-          <small>
-            {upcoming ? status(upcoming) + ' · ' + upcoming.mode : 'Aguardando agendamento'}
-          </small>
-        </div>
-        <div className="card">
-          <div className="row">
-            <h2>Pendências financeiras</h2>
-            <span className="icon">
-              <Receipt />
-            </span>
-          </div>
-          <strong>{total(due)}</strong>
-          <small>
-            {data.simulation ? (
-              <>
-                {due.length} em aberto · <a href="/portal/financeiro">Ver extrato simulado</a>
-              </>
-            ) : (
-              <>
-                {due.length} em aberto · <a href="/portal/financeiro">Ver extrato</a>
-              </>
-            )}
-          </small>
-        </div>
-        <div className="card">
-          <div className="row">
-            <h2>Sessões realizadas</h2>
-            <span className="icon">
-              <CheckCheck />
-            </span>
-          </div>
-          <strong>{done === 1 ? '1 sessão' : done + ' sessões'}</strong>
-          <small>Desde o início do acompanhamento</small>
-        </div>
-      </section>
-      <section className="card activities">
-        <div className="row">
-          <h2>Resumo de Atividades</h2>
-          <a href="/portal/sessoes">Ver todas as sessões</a>
-        </div>
-        {!activity.length && <p className="empty">Nenhuma sessão registrada.</p>}
-        {activity.map((item) => (
-          <div className="row" key={item.id}>
-            <div className="person">
+            <div className="card sessionEmpty">
               <span className="icon">
                 <CalendarDays />
               </span>
-              <div>
-                <strong>
-                  Sessão · {numeric(item.date)} às {item.time}
-                </strong>
-                <p>
-                  {item.mode} · {item.duration} minutos
-                </p>
-                <Response item={item} />
-              </div>
+              <h3>Nenhuma sessão agendada</h3>
+              <p>As próximas sessões com {data.professional} aparecerão aqui.</p>
             </div>
-            <span className={'badge ' + item.status}>{status(item)}</span>
+          )}
+        </section>
+        <div className="homeSummary">
+          <Balance data={data} />
+          <section className="card profileShortcut">
+            <h2>Precisa mudar algo?</h2>
+            <p>
+              Mantenha seu telefone e endereço atualizados para facilitar o contato com o
+              consultório.
+            </p>
+            <a className="button" href="/portal/perfil">
+              Meus dados
+            </a>
+          </section>
+        </div>
+        {activity.length > 0 && (
+          <section className="portalStats">
+            <div className="row homeHeading">
+              <h2>
+                <Activity size={19} />
+                Resumo de atividades
+              </h2>
+            </div>
+            <div className="card activities">
+              {activity.map((item) => (
+                <div className="row" key={item.id}>
+                  <div className="person">
+                    <span className="icon">
+                      <CalendarDays />
+                    </span>
+                    <div>
+                      <strong>
+                        {numeric(item.date)} às {item.time}
+                      </strong>
+                      <p>
+                        {item.mode} · {item.duration} minutos
+                      </p>
+                      <Response item={item} />
+                    </div>
+                  </div>
+                  <span className={'badge ' + item.status}>{status(item)}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+        <section className="homeTools">
+          <div className="row homeHeading">
+            <h2>
+              <LayoutDashboard size={18} />
+              Acesso rápido
+            </h2>
           </div>
-        ))}
-      </section>
+          <div className="homeLinks">
+            <a className="card" href="/portal/sessoes#realizadas">
+              <span className="icon">
+                <CheckCheck />
+              </span>
+              <strong>Histórico de sessões</strong>
+              <small>{done === 1 ? '1 sessão realizada' : done + ' sessões realizadas'}</small>
+            </a>
+            <a className="card" href="/portal/perfil#lembretes">
+              <span className="icon">
+                <Bell />
+              </span>
+              <strong>Lembretes por e-mail</strong>
+              <small>
+                {!data.office_reminders
+                  ? 'Pausados pelo consultório'
+                  : data.reminders
+                    ? 'Ativados'
+                    : 'Desativados'}
+              </small>
+            </a>
+          </div>
+        </section>
+      </div>
     </>
   )
 }
 
 function Sessions({ data, open }: { data: PortalData; open: Open }) {
-  const [filter, choose] = useState('A Realizar')
+  const [filter, choose] = useState(location.hash === '#realizadas' ? 'Realizadas' : 'A Realizar')
   const groups: Record<string, Session[]> = {
     'A Realizar': data.items.filter((s) => s.status === 'scheduled' && !s.ended),
     Realizadas: data.items.filter((s) => s.status === 'completed').reverse(),
@@ -309,43 +370,35 @@ function Sessions({ data, open }: { data: PortalData; open: Open }) {
   )
 }
 
-function Profile({ data, update }: { data: PortalData; update: (reminders: boolean) => void }) {
+function Profile({
+  data,
+  update,
+  rename,
+}: {
+  data: PortalData
+  update: (reminders: boolean) => void
+  rename: (name: string) => void
+}) {
+  const preferences = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (location.hash === '#lembretes') preferences.current?.focus()
+  }, [])
   return (
     <>
       <div className="portalTitle">
         <h1>Meu Perfil</h1>
         <p>Seus dados cadastrais no consultório.</p>
       </div>
-      <section className="card portalProfile">
-        <div className="row">
-          <div className="person">
-            <span className="avatar">{initials(data.name)}</span>
-            <div>
-              <h2>{data.name}</h2>
-              <p>
-                <BadgeCheck size={14} />
-                E-mail confirmado
-              </p>
-            </div>
-          </div>
-          <span>Cadastro por {data.professional}</span>
-        </div>
-        <div className="pair">
-          {[
-            ['Nome completo', data.name],
-            ['E-mail de acesso', data.email],
-            ['Frequência', data.frequency],
-            ...(data.crp ? [['CRP do profissional', data.crp]] : []),
-          ].map(([label, value]) => (
-            <div key={label}>
-              <label>
-                {label}
-                <input value={value} readOnly />
-              </label>
-            </div>
-          ))}
-        </div>
-        <p>Para corrigir seus dados, entre em contato com o consultório.</p>
+      <section className="card">
+        <PortalRecord data={data} update={rename} />
+      </section>
+      <section
+        className="card portalProfile"
+        id="lembretes"
+        ref={preferences}
+        tabIndex={-1}
+        aria-label="Lembretes e exportação"
+      >
         <PatientReminders
           enabled={data.reminders}
           minutes={data.reminder_minutes}
@@ -415,10 +468,11 @@ function RequestDialog({
 
 export function Portal() {
   const drawer = useRef<HTMLDialogElement>(null)
+  const [collapsed, collapse] = useState(false)
   const [revision, refresh] = useState(0)
   const { data, error, setData } = useData<PortalData>('portal/me', revision, true)
   const [request, open] = useState<Session>()
-  const [notice, setNotice] = useState('')
+  const notify = useToast()
   const [failure, setFailure] = useState('')
   async function logout() {
     try {
@@ -483,7 +537,9 @@ export function Portal() {
   )
   return (
     <div className="public portal layout" data-palette={data.appearance?.palette}>
-      <aside>{sidebar(false)}</aside>
+      <aside id="portalNavigation" hidden={collapsed}>
+        {sidebar(false)}
+      </aside>
       <dialog
         ref={drawer}
         className="drawer"
@@ -497,6 +553,15 @@ export function Portal() {
       <div className="page">
         <header className="portalBar">
           <button
+            className="portalToggle"
+            aria-label={collapsed ? 'Expandir menu' : 'Recolher menu'}
+            aria-expanded={!collapsed}
+            aria-controls="portalNavigation"
+            onClick={() => collapse(!collapsed)}
+          >
+            {collapsed ? <PanelLeftOpen /> : <PanelLeftClose />}
+          </button>
+          <button
             className="mobile"
             aria-label="Abrir menu"
             onClick={() => drawer.current?.showModal()}
@@ -504,7 +569,21 @@ export function Portal() {
             <Menu />
           </button>
           <strong>{data.appearance?.title || 'Psique'} · Portal do Paciente</strong>
-          <span className="avatar">{initials(data.name)}</span>
+          <a
+            className="button reminderLink"
+            href="/portal/perfil#lembretes"
+            aria-label="Preferências de lembretes"
+            title="Preferências de lembretes"
+          >
+            <Bell />
+          </a>
+          <a className="person portalAccount" href="/portal/perfil" aria-label="Abrir meus dados">
+            <div>
+              {data.name}
+              <small>Paciente</small>
+            </div>
+            <span className="avatar">{initials(data.name)}</span>
+          </a>
         </header>
         <main>
           <Feedback error={error} />
@@ -514,19 +593,18 @@ export function Portal() {
               próximos atendimentos.
             </p>
           )}
-          {notice && (
-            <p className="notice" role="status">
-              {notice}
-            </p>
-          )}
           {location.pathname === '/portal/perfil' ? (
-            <Profile data={data} update={(reminders) => setData((p) => p && { ...p, reminders })} />
+            <Profile
+              data={data}
+              update={(reminders) => setData((p) => p && { ...p, reminders })}
+              rename={(name) => setData((p) => p && { ...p, name })}
+            />
           ) : location.pathname === '/portal/financeiro' ? (
             <Statement
               simulation={data.simulation}
               charges={data.charges}
               paid={() => {
-                setNotice('Pagamento simulado registrado. Nenhum valor foi transferido.')
+                notify('Pagamento simulado registrado. Nenhum valor foi transferido.')
                 refresh((n) => n + 1)
               }}
             />
@@ -551,7 +629,7 @@ export function Portal() {
               close={() => open(undefined)}
               saved={() => {
                 open(undefined)
-                setNotice('Solicitação enviada. Aguarde a resposta do consultório.')
+                notify('Solicitação enviada. Aguarde a resposta do consultório.')
                 refresh((n) => n + 1)
               }}
             />

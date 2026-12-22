@@ -1,3 +1,4 @@
+import { useToast } from './toast.tsx'
 import { useEffect, useState } from 'react'
 import { ShieldCheck, ArrowRight, MailCheck } from 'lucide-react'
 import type { SignupCheck, SignupInfo, SignupReview, Trial } from '../contracts.ts'
@@ -116,6 +117,7 @@ export function Signup() {
 }
 
 export function ActivateSignup() {
+  const notify = useToast()
   const token = useLinkToken()
   const [info, show] = useState<SignupCheck>()
   const [error, fail] = useState('')
@@ -128,7 +130,10 @@ export function ActivateSignup() {
   }, [token])
   const form = useForm<{ result: 'activated' | 'review' }>(
     'signup/activate',
-    (response) => finish(response.result),
+    (response) => {
+      finish(response.result)
+      if (response.result === 'activated') notify('Consultório criado')
+    },
     'POST',
     { token, days: info?.days },
   )
@@ -139,7 +144,7 @@ export function ActivateSignup() {
         {done ? (
           <>
             <div role="status">
-              <h1>{done === 'activated' ? 'Consultório criado' : 'Cadastro em revisão'}</h1>
+              <h1>{done === 'activated' ? 'Acesse seu consultório' : 'Cadastro em revisão'}</h1>
               <p>
                 {done === 'activated'
                   ? 'Entre com seu e-mail e a senha que acabou de criar.'
@@ -245,7 +250,7 @@ export function SignupReviews() {
     item: SignupReview
     decision: 'closed' | 'without_trial'
   }>()
-  const [notice, notify] = useState('')
+  const notify = useToast()
   const form = useForm(
     'admin/signup-reviews/' + selection?.item.id,
     () => {
@@ -259,11 +264,6 @@ export function SignupReviews() {
   if (error) return <Feedback error={error} />
   return (
     <>
-      {notice && (
-        <p className="notice" role="status">
-          {notice}
-        </p>
-      )}
       {!!data?.length && (
         <section className="card">
           <div className="sectionTitle">

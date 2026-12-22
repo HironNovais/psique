@@ -18,11 +18,35 @@ O [roteiro de homologação](docs/HOMOLOGACAO.md) cobre os 21 casos, os respons�
 - [Experiência](docs/EXPERIENCIA.md) orienta a aplicação das referências visuais lilás.
 - [Retomada](docs/context/RETOMADA.md), [instruções de trabalho](AGENTS.md) e [missão do DOT](docs/context/DOT.md) orientam as próximas entregas.
 
-**Retomada autorizada:** implementar todas as decisões de 21/12/2026 na `main`. A conta Asaas independente do profissional/organização é o modelo aprovado para recebimento de consultas, separado da conta da plataforma. O cadastro público inicia uma avaliação local. O titular pode contratar ao término da avaliação quando houver preço e integração habilitados. Credenciais reais e homologação ficam para depois.
+**Retomada autorizada:** implementar todas as decisões de 21/12/2026 na `main`. A conta Asaas independente do profissional/organização é o modelo aprovado para recebimento de consultas, separado da conta da plataforma. O cadastro público inicia uma avaliação local. O titular pode contratar durante ou após a avaliação quando houver preço e integração habilitados. Credenciais reais e homologação ficam para depois.
 
 ## Executar localmente
 
 Use somente dados fictícios e um banco de desenvolvimento. Para a primeira execução, deixe as variáveis Google, Asaas e Zoho ausentes, o transporte de mensagens no padrão local e a simulação desligada. O Fastify serve a interface React compilada pelo Vite, as fontes e os ícones na mesma origem. O esquema é aplicado na inicialização. Preserve cópias do banco e da caixa privada antes de atualizar uma instalação existente.
+
+### Windows com Docker Desktop
+
+Com Docker Desktop e Node.js 24 instalados, dê dois cliques em **[Iniciar Psique.cmd](Iniciar%20Psique.cmd)**. Ele usa a pasta do projeto, inicia o Docker se necessário, prepara o `.env` se estiver ausente, compila a aplicação e abre [o Psique local](http://127.0.0.1:3000/) quando o banco e o servidor estiverem prontos. A primeira execução baixa as imagens e pode demorar. Guarde o `.env` junto aos backups privados.
+
+Em um banco novo, crie o primeiro Super Admin uma única vez. Abra o PowerShell na pasta que contém `compose.yaml` e escolha uma senha de teste de 12 a 128 caracteres.
+
+```powershell
+$cred = Get-Credential -UserName 'admin@example.test' -Message 'Super Admin local do Psique'
+if ($cred) {
+    try {
+        $env:ADMIN_EMAIL = $cred.UserName
+        $env:ADMIN_PASSWORD = $cred.GetNetworkCredential().Password
+        docker compose exec -T -e ADMIN_EMAIL -e ADMIN_PASSWORD app node server/start.ts --bootstrap
+    } finally {
+        Remove-Item Env:ADMIN_EMAIL, Env:ADMIN_PASSWORD
+        Remove-Variable cred
+    }
+}
+```
+
+Entre pela **[Área profissional](http://127.0.0.1:3000/entrar)**. Para encerrar a aplicação e o banco mantendo os dados, dê dois cliques em **[Parar Psique.cmd](Parar%20Psique.cmd)**.
+
+### Instalação manual
 
 Os comandos abaixo usam Bash na raiz do projeto. Escolha uma das duas instalações. O Compose requer Docker com o plugin Compose v2 com suporte a `--wait` e OpenSSL. A instalação nativa usa Node.js 24 com npm, PostgreSQL 17 e as ferramentas de linha de comando do banco. A primeira instalação das dependências, das imagens ou do Chromium pode exigir internet. Para repetir os testes de navegador, use Node.js também no host.
 
@@ -114,7 +138,7 @@ Para ensaiar com dados fictícios, use PostgreSQL local descartável, `DATABASE_
 1. Abra [Psique](http://127.0.0.1:3000/) e escolha **Criar meu consultório**. Informe um e-mail fictício exclusivo, como `titular@example.test`. A opção **Solicitar contato** é para pacientes e não cria conta.
 2. Procure o arquivo `signup` para esse endereço na [caixa privada](#caixa-privada-de-mensagens). Abra o campo `path` após a origem local. O link expira em 24 horas por padrão. Um novo envio substitui o anterior. Aguarde 60 segundos entre envios, com até cinco por e-mail em 24 horas. O pedido dá a mesma resposta para e-mails novos e já cadastrados.
 3. Confira o e-mail. Preencha o nome, o nome público do consultório e a atividade. Use CRP fictício somente em psicologia. Informe um CPF ou CNPJ de teste com dígitos verificadores válidos, como os das [fixtures](tests/signup.test.ts). Crie uma senha de teste, confirme o uso do documento e ative. Não há cartão ou cobrança. Entre pela **Área profissional**. O paciente continua entrando pelo convite do consultório.
-4. Confira o término da avaliação e **Ver plano e contratação**. O prazo começa na ativação. No instante final, novas captações, consultas e pacientes ficam bloqueados. O portal, a agenda existente, a recuperação e as operações de atendimento continuam disponíveis. Não há carência adicional. Suspensão administrativa e débitos têm regras próprias. Os consultórios anteriores à migração mantêm a situação anterior.
+4. Confira o término da avaliação e **Ver plano e contratação**. O prazo começa na ativação. Sem pagamento confirmado, no instante final novas captações, consultas e pacientes ficam bloqueados. O portal, a agenda existente, a recuperação e as operações de atendimento continuam disponíveis. Não há carência adicional. Suspensão administrativa e débitos têm regras próprias. Os consultórios anteriores à migração mantêm a situação anterior.
 5. Para conferir a revisão, repita com outro e-mail, outro CRP e o mesmo documento. Entre em outro perfil como Super Admin e abra **Cadastros em revisão**. Uma coincidência de documento pode ser encerrada ou, após verificação independente, autorizada **sem avaliação**. Oriente a pessoa a solicitar outro link, repetir os mesmos dados e aceitar explicitamente essa condição. A conta fica com novas entradas restritas até a contratação. E-mails, CRPs e convites pendentes não podem ser transferidos por essa decisão. A análise não envia mensagem externa.
 
 **Configuração local.** Defina em `.env` e reinicie o servidor ou recrie o serviço no Compose. As condições gravadas na ativação não mudam ao modificar o ambiente.
@@ -131,7 +155,7 @@ Na ausência de chave explícita, a instalação local deriva uma chave separada
 ### Conferir preço e contratação mensal
 
 1. Como Super Admin, abra **Assinaturas e faturas → Definir preço**, informe o preço positivo em reais e o motivo. Use somente dados fictícios em testes. Confira **Histórico de preços** e recarregue a página pública. A definição inicial é imediata. Use **Programar reajuste** para alterações futuras. O campo de plano do cadastro administrativo legado é descritivo.
-2. Como titular, abra **Minha Assinatura**. Durante a avaliação há somente uma proposta. O servidor impede a criação de cliente, checkout ou cobrança nesse período. Ao término, recarregue a proposta e confira o valor vigente. Sem preço ou integração, o painel informa que a contratação está indisponível. A rota antiga de criação administrativa está desativada.
+2. Como titular, abra **Minha Assinatura**. O botão **Contratar plano** já aparece durante a avaliação. O primeiro pagamento confirmado encerra o teste e os dias restantes não são somados ao plano. Abrir a proposta ou gerar uma fatura pendente preserva o prazo original. Sem preço ou integração, o painel informa que a contratação está indisponível. A rota antiga de criação administrativa está desativada.
 3. Para percorrer o restante em segurança, use `npm test` e `npm run test:browser` com os provedores injetados pela suíte. O titular escolhe **Contratar plano**, confere a forma de pagamento, a mensalidade e o primeiro vencimento no dia do aceite em `CLINIC_TIMEZONE`. Confirma a renovação mensal e informa novamente o CPF/CNPJ para cadastro no Asaas. O Psique não recupera o documento do HMAC nem grava o número no contrato. Uma proposta vencida ou desatualizada exige nova conferência.
 4. Para Pix e boleto, use **Abrir fatura** a cada mês. Para cartão recorrente, use **Abrir checkout do Asaas** em até 60 minutos. O cartão fica exclusivamente no provedor. **Atualizar situação** consulta a conciliação. O retorno do checkout por si só não ativa o plano. Confira as capturas privadas `plano-preco`, `plano-proposta`, `assinatura-criar`, `plano-cartao`, `plano-checkout` e `plano-pago`. O navegador de teste confere o redirecionamento HTTP 302 sem segui-lo.
 
@@ -171,7 +195,7 @@ Cada login interno admite um único vínculo, inclusive quando revogado. Não us
 
 1. Com o perfil profissional aceito, abra **Disponibilidade**, escolha dias, início, fim e duração. O titular pode definir o valor padrão desse profissional. Salvar novos horários pelo perfil profissional preserva o valor. **Integrações** usa o Google da própria pessoa. Para os testes locais deixe o OAuth desligado.
 2. Como titular, abra **Pacientes** e selecione **Profissional responsável** antes de cadastrar. Confira o nome no diálogo, use um e-mail fictício exclusivo dentro do consultório e envie o convite de portal pela lista. A ativação e o portal identificam o responsável. O login do paciente continua associado ao consultório.
-3. Abra **Agenda** pelo menu e confira a seleção. Reserve um horário do paciente. Troque para seu próprio nome e confira que é possível atender outra pessoa no mesmo horário. A Visão Geral apresenta os pacientes e a agenda do titular, com contatos e pendências financeiras da organização. A seleção acompanha a navegação entre as páginas de pacientes, agenda e disponibilidade. Em outras áreas o titular volta ao próprio contexto clínico.
+3. Abra **Agenda** pelo menu e confira a seleção. Em **Novo Agendamento**, confirme que o paciente só aparece após aceitar o convite e definir a senha do portal. Confira o e-mail exibido e reserve um horário. Se o titular alterar o e-mail do paciente, ele precisará aceitar um novo convite para receber novas reservas. Troque para seu próprio nome e confira que é possível atender outra pessoa no mesmo horário. A Visão Geral apresenta os pacientes e a agenda do titular, com contatos e pendências financeiras da organização. A seleção acompanha a navegação entre as páginas de pacientes, agenda e disponibilidade. Em outras áreas o titular volta ao próprio contexto clínico.
 4. Como profissional, confira a consulta e a opção de administrar o Meet. Gestão e secretaria precisam escolher uma pessoa ativa para consultar nomes e e-mails, agendar, responder aos pedidos de horário, reagendar e cancelar. Confira a ausência de valores, observações dos pedidos, chamadas, conclusão e histórico nesses perfis.
 5. Antes de revogar um profissional, revise suas consultas futuras e combine a desconexão do Google. A revogação não cancela nem transfere registros. O titular pode consultar o histórico do vínculo inativo. O portal preserva o histórico e o extrato. Com o vínculo inativo, chamadas, novos pedidos de horário e lembretes ficam indisponíveis. Para voltar a operar esses atendimentos, convide a mesma pessoa novamente para a função profissional. Para retirada de eventos automáticos pendentes é preciso reconectar a mesma identidade Google. A revogação da equipe apaga a credencial local e não remove autorizações no serviço externo.
 
@@ -198,12 +222,18 @@ Em **Disponibilidade**, defina os dias e horários do profissional, a duração 
 
 1. Em **Disponibilidade**, escolha o responsável. Cada profissional edita seus horários. O titular também define o valor padrão de cada perfil e o fuso IANA do consultório inteiro. Gestão e secretaria podem coordenar reservas dentro dos horários publicados. Para testar, configure segunda das 09:00 às 12:00 e das 14:00 às 18:00, duração de 50 minutos e intervalo de 10. Use **Adicionar período** para separar turnos. Dias sem períodos ficam fechados.
 2. Em **Exceções por data**, feche uma segunda futura. Informe a mesma data nos dois campos ou um intervalo inclusivo para férias. Use **Abrir horário especial** para substituir os horários daquele dia ou faixa. São até 120 exceções sem sobreposição e até 12 períodos por dia. Cada período deve comportar a duração padrão e o intervalo.
-3. Em **Novo Agendamento**, reserve às 11:00 na segunda anterior ao fechamento. Ajuste a duração se necessário. Para repetir, escolha semanal ou quinzenal e de 2 a 52 sessões, contando a primeira. Confira as datas recusadas e a ausência de reserva parcial. Ajuste a série e confirme. Cada ocorrência pode ser reagendada ou cancelada individualmente. Reagendar preserva a duração original salvo edição explícita. A restrição de novas consultas bloqueia também séries.
+3. Em **Novo Agendamento**, use as setas de **Horários livres** para localizar a semana anterior ao fechamento. Selecione segunda e 11:00. Também é possível digitar a data e a hora. Escolha repetição semanal e de 2 a 52 sessões, contando a primeira. Confira que as sugestões excluem horários indisponíveis em qualquer data da série. Ao confirmar o horário em conflito, confira as datas recusadas e a ausência de reserva parcial. Ajuste para quinzenal e confirme. Cada ocorrência pode ser reagendada ou cancelada individualmente. Reagendar preserva a duração original salvo edição explícita. A restrição de novas consultas bloqueia também séries.
 4. Altere um turno para excluir uma sessão já marcada. Em **Agenda → Revisar**, confira o motivo e decida se deve reagendar, cancelar ou manter a reserva como está. O aviso permanece enquanto existir conflito em consulta agendada ainda não encerrada. O titular deve revisar a agenda de cada profissional após uma mudança de fuso.
 
 A sessão inteira e o intervalo posterior precisam caber em um único período do mesmo dia. O servidor recusa colisões, horas inexistentes ou ambíguas e sessões ou intervalos que cruzem a mudança de horário. A série mantém a hora civil mesmo quando o deslocamento UTC muda entre semanas. Se outro usuário alterar os horários ou o fuso enquanto o formulário estiver aberto, atualize a página e confira os dados antes de confirmar.
 
 Na atualização do esquema, horários antigos passam a um período por dia selecionado, sem intervalo adicional. O formato antigo da API só pode editar perfis que ainda usam o horário comum. Novas gravações enviam a versão das regras e o fuso exibido. O valor padrão sugere valores futuros. Alterá-lo preserva os valores registrados nos pacientes e nas cobranças.
+
+### Conferir a ficha do paciente
+
+Em **Pacientes → Novo paciente**, comece pelo nome e e-mail de teste. O valor e a frequência continuam no cadastro interno. Use **Família e trabalho** e **Emergência** para completar a ficha agora ou depois. Para salvar um contato de emergência, preencha nome e telefone juntos. O CPF é opcional e fica bloqueado depois de salvo.
+
+Após aceitar o convite, o paciente pode completar os dados em **Meu Perfil**, consultar **Meu vínculo** e alterar a senha em **Conta e senha**. Para trocar o e-mail, o titular edita o cadastro e envia novo convite. Use dados fictícios e confira os [limites de privacidade](docs/PRIVACIDADE.md).
 
 ### Conferir o portal e a agenda
 
@@ -330,7 +360,7 @@ O profissional inicia a conexão em **Integrações**. São solicitados `openid`
 
 ### Asaas da plataforma
 
-O Fluxo A fica desligado sem `ASAAS_PLATFORM_ENV` (`sandbox` ou `production`), `ASAAS_PLATFORM_KEY` e `ASAAS_PLATFORM_WEBHOOK_TOKEN` com pelo menos 32 caracteres, distinto da chave. Isole banco, segredos e conta da plataforma por ambiente. Cartão exige também `ASAAS_PLATFORM_CHECKOUT_RETURN`, URL HTTPS do próprio Psique terminada em `/painel/assinatura`, sem parâmetros. Usar o mesmo retorno para sucesso, expiração e cancelamento. Não há contratação antecipada durante a avaliação. A documentação não comprova ausência de débito inicial ao indicar vencimento futuro.
+O Fluxo A fica desligado sem `ASAAS_PLATFORM_ENV` (`sandbox` ou `production`), `ASAAS_PLATFORM_KEY` e `ASAAS_PLATFORM_WEBHOOK_TOKEN` com pelo menos 32 caracteres, distinto da chave. Isole banco, segredos e conta da plataforma por ambiente. Cartão exige também `ASAAS_PLATFORM_CHECKOUT_RETURN`, URL HTTPS do próprio Psique terminada em `/painel/assinatura`, sem parâmetros. Usar o mesmo retorno para sucesso, expiração e cancelamento. A contratação voluntária durante a avaliação tem primeiro vencimento no dia do aceite.
 
 O webhook HTTPS `POST /api/webhooks/asaas/platform` exige `asaas-access-token`. Habilitar os eventos de pagamentos, inclusive confirmação, recebimento, atraso e reversão, `SUBSCRIPTION_*`, `CHECKOUT_CREATED`, `CHECKOUT_PAID`, `CHECKOUT_EXPIRED` e `CHECKOUT_CANCELED`. O servidor confere IDs e relê os recursos no ambiente da plataforma. Referências para homologação futura incluem [checkout recorrente](https://docs.asaas.com/docs/checkout-com-assinatura-recorrente), [criação de checkout](https://docs.asaas.com/reference/criar-novo-checkout), [eventos](https://docs.asaas.com/docs/eventos-para-checkout), [filtro checkoutSession](https://docs.asaas.com/reference/listar-cobrancas) e [assinaturas](https://docs.asaas.com/docs/faq-assinaturas).
 

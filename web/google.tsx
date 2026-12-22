@@ -1,3 +1,4 @@
+import { useToast } from './toast.tsx'
 import { Receiver } from './receiver.tsx'
 import { useEffect, useState } from 'react'
 import { CalendarDays, Link2, Plug, Video } from 'lucide-react'
@@ -66,12 +67,11 @@ export function Integrations({
   const { data, error } = useData<Connection>('google', version, true)
   const [confirm, setConfirm] = useState(false)
   const [pending, setPending] = useState(false)
-  const [notice, setNotice] = useState('')
+  const notify = useToast()
   const [failure, setFailure] = useState('')
   async function run(action: 'start' | 'disconnect' | 'cleanup') {
     setPending(true)
     setFailure('')
-    setNotice('')
     try {
       if (action === 'start') {
         const { url } = await api<{ url: string }>('google/start', {})
@@ -80,7 +80,7 @@ export function Integrations({
       }
       const result = await api<{ revoked?: boolean }>('google/' + action, {})
       setConfirm(false)
-      setNotice(
+      notify(
         action === 'cleanup'
           ? 'Limpeza recolocada na fila.'
           : result.revoked
@@ -98,11 +98,6 @@ export function Integrations({
   const connected = data.status === 'connected'
   return (
     <>
-      {notice && (
-        <p className="notice" role="status">
-          {notice}
-        </p>
-      )}
       {!confirm && <Feedback error={failure || error} />}
       <section className="card integration">
         <div className="sectionTitle row">
