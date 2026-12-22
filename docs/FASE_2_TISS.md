@@ -64,6 +64,9 @@ Outros processos TISS (internação/alta hospitalar, odontologia, OPME etc.) nã
 
 ## Experiência proposta e integração com áreas atuais
 
+O [diretório público de profissionais](expansao/DIRETORIO_PROFISSIONAIS.md) é proposta pós-MVP independente desta integração. Filtros por convênio podem usar inicialmente declaração do prestador por unidade/produto/rede, com data e ressalva explícita, sem alegar elegibilidade. A confirmação do contrato/credenciamento e a consulta individual via TISS vêm depois, em contexto autenticado do atendimento; não expor carteira ou informação do beneficiário na busca pública.
+
+
 - Configurações > Convênios: escolher operadora e contrato/unidade, cadastrar código de prestador, vincular executantes, conectar com credencial correspondente, validar, habilitar/desabilitar capacidades e exibir próxima expiração. Separar credenciais de Google/Asaas e perfis de atividade não relacionados à saúde.
 - Pacientes: cadastrar um ou mais convênios com operadora, carteira, produto quando disponível, data de validação e estado de elegibilidade; acesso por profissionais autorizados. Identificar dependentes sem confundir CPF/número do titular. Não criar cadastro nacional nem compartilhar paciente com outra clínica por conveniência.
 - Agenda: selecionar fonte pagadora (particular/convênio); validar vínculo e procedimento, solicitar/associar guia, permitir agendamento pendente de autorização com aviso e revisão humana de acordo com contrato. Distinguir "elegível", "autorizado", "atendido", "faturado", "pago" e "glosado"; não confundir os estados. Suportar guias com múltiplas sessões se a operadora permitir; repetir validação quando necessário. Reagendamento, cancelamento e atendimento já existentes continuam acessíveis; regras financeiras da assinatura não podem interromper atendimento/acesso do paciente.

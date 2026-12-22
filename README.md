@@ -12,6 +12,10 @@ O [roteiro de homologação](docs/HOMOLOGACAO.md) cobre os 21 casos, os respons�
 
 ## Como ler o projeto
 
+- [Auditoria de segurança pré-produção](docs/SEGURANCA_PRE_PRODUCAO.md): condição de liberação a executar na homologação; não bloqueia desenvolvimento local.
+- [Diretório público de profissionais](docs/expansao/DIRETORIO_PROFISSIONAIS.md): proposta de expansão bloqueada (perfis, busca e contato direcionado, autoagendamento e convênios em incrementos posteriores).
+
+
 - [Produto](docs/PRODUTO.md) explica quem faz o quê, da captação ao atendimento.
 - [Atendimento](docs/ATENDIMENTO.md) liga o painel do psicólogo ao portal do paciente.
 - [Integração com o Meet](docs/CLINICA.md) e [Asaas](docs/FINANCEIRO_FISCAL.md) detalham os fluxos previstos.

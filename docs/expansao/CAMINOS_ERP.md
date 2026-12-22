@@ -48,6 +48,7 @@ Não tornar campos de saúde, CRP, TUSS ou prontuário obrigatórios no núcleo.
 | Superfície | Acesso | Jornadas futuras a especificar |
 | --- | --- | --- |
 | Site institucional | Público | Apresentação, demonstração, segmentos, planos, cadastro automático de empresa, suporte, termos. |
+| Diretório público (proposta pós-MVP) | Visitantes, sem acesso ao ERP ou portal privado | [Descoberta de profissionais](DIRETORIO_PROFISSIONAIS.md), perfis autorizados, busca por região/atividade/especialidade/modalidade/convênios, pedido de contato direcionado; agendamento autônomo em incremento posterior. |
 | Super Admin Caminos | Equipe interna autorizada | Clientes SaaS, planos, assinatura, reajustes, flags, indicadores, monitoramento e suporte auditável. Não concede acesso clínico/empresarial genérico. |
 | ERP do estabelecimento | Somente proprietários, gestores, funcionários, profissionais e colaboradores com vínculo autorizado | Operação administrativa, agenda, recepção, recursos, financeiro e módulos habilitados, com escopo por unidade e operação. |
 | Portal externo | Público na parte institucional; autenticado para clientes/pacientes/responsáveis | Marca própria (slug inicialmente; domínio futuro sujeito a decisão), agenda, histórico, documentos liberados, pagamentos/segunda via, notificações, Meet, dependentes, solicitações. |
@@ -89,7 +90,7 @@ Distinguir contratante da assinatura, cliente atendido, paciente, responsável l
 | 0 — MVP vigente | 21 itens, ampliações autorizadas, testes e homologação | Hiron confirma conclusão/aceite; checklist e evidências preservados. |
 | 1 — Fundação | Plano de migração, branch de expansão, staging, flags/licenciamento, regressão | Revisão da base, isolamento, migração reversível e paridade do agendador. |
 | 2 — Pessoas/equipes/unidades | Cadastros, vínculos, permissões e recursos | Provas de isolamento, preservação de IDs e acessos revogáveis. |
-| 3 — Portal/recepção | Marca própria, usuários externos, check-in/fila, agenda multirrecurso | Jornadas, concorrência, exceções e regressão de portal existentes. |
+| 3 — Portal/recepção | Marca própria, usuários externos, check-in/fila, agenda multirrecurso; [diretório público e captação por profissional](DIRETORIO_PROFISSIONAIS.md) como proposta independente de TISS, depois autoagendamento se aprovado | Jornadas, isolamento, publicação, concorrência, exceções e regressão de portal existentes. |
 | 4 — Financeiro | Título/cobrança/baixa, AP/AR, caixa, conciliação, repasses, registro presencial manual | Regras e conciliação verificadas; invariantes A–D e sem custódia. |
 | 5 — Clínico | Registros por especialidade, documentos e assinatura conforme exigências verificadas | Validação profissional/legal, acesso e auditoria. |
 | 6 — Convênios/TISS/POS | Integrações reais somente por parceiro autorizado; elegibilidade, guias/glosas e biometria oficial | Matriz por parceiro, homologação, contingência e reconciliação. |

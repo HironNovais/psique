@@ -11,6 +11,9 @@ O [checklist único](MVP.md) mantém as 21 linhas do [PDF](MVP.pdf). Este roteir
 
 ## Instalação e configuração
 
+**Condição adicional de liberação (22/12/2026):** executar e obter aceite explícito da [auditoria de segurança e privacidade pré-produção](SEGURANCA_PRE_PRODUCAO.md) sobre a versão candidata antes de publicação ou tratamento de dados reais. Não é impedimento ao desenvolvimento local do Coruja; não autoriza uso de credenciais, migração de cofre ou deploy. Registrar evidências nas linhas existentes do MVP.
+
+
 Na raiz, com Bash, Node 24, npm, OpenSSL 3, PostgreSQL 17 e Chromium, use o [passo a passo de bootstrap](../README.md#executar-localmente). Prepare `DATABASE_URL` de teste, execute `npm ci`, `npm test`, `npm run test:browser` e `npm run test:restore`. O navegador requer `CHROMIUM_PATH` local ou `npx playwright install chromium`. O último comando de teste requer o build, utilitários PostgreSQL no PATH e permissão de criar bancos em loopback. Para uso interativo, defina `ADMIN_EMAIL` e `ADMIN_PASSWORD` temporariamente, execute `npm start -- --bootstrap` uma vez, remova essas variáveis e rode `npm start`. Abra `http://127.0.0.1:3000/`. Em instalação nova, o plano aguarda valor positivo do Super Admin.
 
 Os responsáveis devem inserir segredos diretamente no cofre do ambiente ou em arquivo privado com permissões 0600, fora do Git, compartilhado apenas com o processo correto. Não usar chat, argumentos de comandos, histórico de terminal, capturas, tickets ou logs de requisição. No proxy, excluir corpos, cookies, cabeçalhos de autenticação e query OAuth dos registros. Testar HTTPS e encaminhamento da origem, limites por IP, expiração, encerramento de sessão e acesso ao banco com privilégios mínimos.

@@ -15,6 +15,9 @@ Consulte [Atendimento](ATENDIMENTO.md), [Meet](CLINICA.md) e [Financeiro](FINANC
 
 ## Evolução futura
 
+Proposta de 22/12/2026: [diretório público Caminos de profissionais](expansao/DIRETORIO_PROFISSIONAIS.md) para pesquisa por região, especialidade e convênios, perfil publicado voluntariamente e solicitação de contato ao profissional escolhido. Hoje o contato é direcionado ao consultório e o paciente somente solicita reagendamento de sessões existentes; o autoagendamento é incremento futuro. A proposta integra o planejamento bloqueado, sem alterar a missão do MVP. Antes da publicação do agendador, a [auditoria de segurança pré-produção](SEGURANCA_PRE_PRODUCAO.md) exige aceite na homologação, sem interromper o desenvolvimento local.
+
+
 **Decisão atualizada do proprietário (21/12/2026): concluir o Psique como agendador e evoluir para Caminos ERP, plataforma SaaS modular multissegmento.** Saúde será o primeiro mercado de expansão, não uma limitação da arquitetura. O agendador simplificado continuará disponível. Não alterar nome, repositório ou interfaces do MVP agora.
 
 O [plano Caminos ERP v2.0](expansao/CAMINOS_ERP.md) consolida a visão, quatro ambientes, módulos, modelo conceitual, roadmap e avaliação do documento Gemini. A separação é explícita: ERP interno somente para colaboradores autorizados; portal para clientes/pacientes e responsáveis, com escopos independentes. As possibilidades Caminos Sites/Agenda/ERP não pressupõem fusão técnica de projetos.
