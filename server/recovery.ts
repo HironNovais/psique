@@ -29,7 +29,7 @@ export async function recoveryRoutes(
     try {
       const result = await db.query(
         `WITH recipient AS (
-      UPDATE accounts SET reset_hash=$2,reset_expires_at=clock_timestamp()+$3*interval '1 minute'
+      UPDATE accounts SET reset_hash=$2,reset_expires_at=clock_timestamp()+CASE WHEN activation_pending THEN interval '24 hours' ELSE $3*interval '1 minute' END
       WHERE email=$1 AND active AND id IN (SELECT id FROM account_access) RETURNING id)
       INSERT INTO mail_outbox(id,kind,account_id) SELECT $4,'account_reset',id FROM recipient`,
         [email, hash, minutes, id],
@@ -52,7 +52,10 @@ export async function recoveryRoutes(
         [tokenHash(token)],
       )
       if (!account || !(await consumeFactor(tx, key, account, code, clock()))) return false
-      await tx.query('UPDATE accounts SET password_hash=$2 WHERE id=$1', [account.id, hash])
+      await tx.query(
+        'UPDATE accounts SET password_hash=$2,email_verified_at=CASE WHEN activation_pending THEN coalesce(email_verified_at,clock_timestamp()) ELSE email_verified_at END,activation_pending=false WHERE id=$1',
+        [account.id, hash],
+      )
       await rotateSessions(tx, account.id, account.session_version)
       await auditSecurity(tx, account.id, 'password_reset')
       return true

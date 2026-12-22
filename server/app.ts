@@ -16,7 +16,9 @@ import { exportRoutes } from './export.ts'
 import type { Socket } from 'node:net'
 import { resolve } from 'node:path'
 import { readFile, readdir } from 'node:fs/promises'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
+import { randomBytes } from 'node:crypto'
+import { transaction } from './owner-access.ts'
 import { z } from 'zod'
 import { staffLogin, psychologist, lead, status } from '../contracts.ts'
 import { profileRoutes } from './profile.ts'
@@ -213,7 +215,9 @@ export async function createApp(
     z.strictObject({}).parse(req.query)
     const data = lead.parse(req.body)
     const result = await withCreationAccess(db, data.psychologist_id, today, clock, async (tx) =>
-      (await mayAdmit(tx,data.psychologist_id,null,syntheticAdmission)) ? receiveLead(tx, data, clock) : null,
+      (await mayAdmit(tx, data.psychologist_id, null, syntheticAdmission))
+        ? receiveLead(tx, data, clock)
+        : null,
     )
     if (!result)
       return reply
@@ -227,7 +231,7 @@ export async function createApp(
 
   await recoveryRoutes(app, db, mail, delivery.key, clock)
   profileRoutes(app, db, mail, delivery.key, clock, signup.SIGNUP_HMAC_KEY)
-  registerVerificationRoutes(app,db,clock)
+  registerVerificationRoutes(app, db, clock)
   app.post('/api/login', limits(10), async (req, reply) => {
     const data = staffLogin.parse(req.body)
     const token = await login(db, data.email, data.password, data.factor, delivery.key, clock())
@@ -327,7 +331,14 @@ export async function createApp(
     async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
   )
   await billingRoutes(app, db, platform, authorize, clock, zone)
-  const care = careAccess(app, db, (req, reply) => authorize(req, reply, 'profile'), clock, zone, syntheticAdmission)
+  const care = careAccess(
+    app,
+    db,
+    (req, reply) => authorize(req, reply, 'profile'),
+    clock,
+    zone,
+    syntheticAdmission,
+  )
   await googleRoutes(app, db, care, google, clock)
   await portalRoutes(app, db, mail, clock, zone, care)
   exportRoutes(app, db, clock, zone, mail)
@@ -384,13 +395,34 @@ export async function createApp(
     ).rows
   })
 
+  async function issueActivation(tx: PoolClient, accountId: string) {
+    const job = mail.issue()
+    const updated = await tx.query(
+      "UPDATE accounts SET reset_hash=$2,reset_expires_at=clock_timestamp()+interval '24 hours' WHERE id=$1 AND active AND activation_pending AND id IN (SELECT id FROM account_access) RETURNING id",
+      [accountId, job.hash],
+    )
+    if (!updated.rowCount) return undefined
+    await tx.query("INSERT INTO mail_outbox(id,kind,account_id) VALUES($1,'account_reset',$2)", [
+      job.id,
+      accountId,
+    ])
+    return job.id
+  }
+  async function adminSession(tx: PoolClient, req: FastifyRequest) {
+    return !!(
+      await tx.query(
+        "SELECT FROM accounts a JOIN sessions s ON s.account_id=a.id AND s.version=a.session_version WHERE s.token_hash=$1 AND s.organization_id IS NULL AND s.expires_at>clock_timestamp() AND a.active AND a.role='admin' FOR SHARE OF a,s",
+        [tokenHash(req.cookies.psique ?? '')],
+      )
+    ).rowCount
+  }
   await app.register(
     async (admin) => {
       admin.addHook('onRequest', async (req, reply) => {
         await authorize(req, reply, 'admin')
       })
       signupReviewRoutes(admin, db, clock)
-      adminVerificationRoutes(admin,db,clock,delivery.key)
+      adminVerificationRoutes(admin, db, clock, delivery.key)
       admin.get(
         '/psychologists',
         async () =>
@@ -402,28 +434,72 @@ export async function createApp(
           ).rows,
       )
       admin.post('/psychologists', limits(30), async (req, reply) => {
-        const data = psychologist.parse(req.body)
-        const { account_id, ...result } = await registerPractice(
-          db,
-          { ...data, active: data.active === 'active' },
-          await hashPassword(data.password),
-        )
-        return reply.code(201).send(result)
+        z.strictObject({}).parse(req.query)
+        const data = psychologist.omit({ password: true }).parse(req.body)
+        const impossibleHash = await hashPassword(randomBytes(32).toString('hex'))
+        const saved = await transaction(db, async (tx) => {
+          if (!(await adminSession(tx, req))) return undefined
+          await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('signup:'||$1,0))", [
+            data.email,
+          ])
+          if (
+            (
+              await tx.query(
+                "SELECT FROM team_invites WHERE email=$1 AND state='pending' AND expires_at>$2",
+                [data.email, clock()],
+              )
+            ).rowCount
+          )
+            return 'conflict' as const
+          const { account_id, ...result } = await registerPractice(
+            tx,
+            { ...data, active: data.active === 'active' },
+            impossibleHash,
+          )
+          await tx.query('UPDATE accounts SET activation_pending=true WHERE id=$1', [account_id])
+          const job = result.active ? await issueActivation(tx, account_id) : undefined
+          return { result: { ...result, activation_pending: true }, job }
+        })
+        if (!saved) return reply.code(403).send({ message: 'Acesso revogado.' })
+        if (saved === 'conflict')
+          return reply.code(409).send({ message: 'E-mail com convite de equipe pendente.' })
+        if (saved.job) await mail.flush(saved.job)
+        return reply.code(201).send(saved.result)
       })
       admin.patch('/psychologists/:id', async (req, reply) => {
-        const { id } = z.object({ id: z.uuid() }).parse(req.params)
-        const { active } = status.parse(req.body)
-        const result = await db.query(
-          `WITH target AS MATERIALIZED (SELECT id FROM organizations WHERE id=$2 FOR UPDATE),
-           changed AS (UPDATE organizations o SET active=$3 FROM target t WHERE o.id=t.id RETURNING o.id,o.active)
-           SELECT d.psychologist_id,d.name,d.email,d.crp,d.plan,c.active,
-             billing_restricted(d.billing_blocked,d.billing_grace_until,$1,trial_expired(d.psychologist_id,$4)) AS billing_blocked,trial_status(d.psychologist_id,$4) AS trial
-           FROM changed c JOIN office_directory d ON d.psychologist_id=c.id`,
-          [today(), id, active, clock()],
-        )
-        if (!result.rowCount)
+        z.strictObject({}).parse(req.query)
+        const { id } = z.object({ id: z.uuid() }).parse(req.params),
+          { active } = status.parse(req.body)
+        const saved = await transaction(db, async (tx) => {
+          const {
+            rows: [previous],
+          } = await tx.query('SELECT active FROM organizations WHERE id=$1 FOR UPDATE', [id])
+          if (!(await adminSession(tx, req))) return undefined
+          if (!previous) return 'missing' as const
+          await tx.query('UPDATE organizations SET active=$2 WHERE id=$1', [id, active])
+          let job: string | undefined
+          if (active && !previous.active) {
+            const {
+              rows: [person],
+            } = await tx.query(
+              "SELECT a.id FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.organization_id=$1 AND m.role='owner' AND a.activation_pending FOR UPDATE OF a",
+              [id],
+            )
+            if (person) job = await issueActivation(tx, person.id)
+          }
+          const {
+            rows: [result],
+          } = await tx.query(
+            `SELECT ${directoryFields} FROM office_directory WHERE psychologist_id=$3`,
+            [today(), clock(), id],
+          )
+          return { result, job }
+        })
+        if (!saved) return reply.code(403).send({ message: 'Acesso revogado.' })
+        if (saved === 'missing')
           return reply.code(404).send({ message: 'Profissional não encontrado.' })
-        return result.rows[0]
+        if (saved.job) await mail.flush(saved.job)
+        return saved.result
       })
     },
     { prefix: '/api/admin' },

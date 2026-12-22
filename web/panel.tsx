@@ -69,7 +69,7 @@ const navigation = [
 ]
 type Directory = {
   zone: string
-  choices: { id: string; name: string; active: boolean; self: boolean; can_admit:boolean }[]
+  choices: { id: string; name: string; active: boolean; self: boolean; can_admit: boolean }[]
   restricted: boolean
 }
 function accessible(profile: Profile, title: string) {
@@ -266,7 +266,7 @@ function NewAccount({ close, save }: { close: () => void; save: (account: Accoun
       <div className="row sectionTitle">
         <div>
           <h2 id="new-title">Novo psicólogo</h2>
-          <p>Dados de acesso e do plano no Psique.</p>
+          <p>Cadastro do consultório e ativação pelo próprio profissional.</p>
         </div>
         <button disabled={pending} aria-label="Fechar" onClick={() => dialog.current?.close()}>
           <X />
@@ -275,11 +275,6 @@ function NewAccount({ close, save }: { close: () => void; save: (account: Accoun
       <form noValidate onSubmit={submit} autoComplete="off">
         {field('name', 'Nome completo')}
         {field('email', 'E-mail profissional', { type: 'email' })}
-        {field('password', 'Senha de acesso', {
-          type: 'password',
-          autoComplete: 'new-password',
-          placeholder: 'Mínimo de 12 caracteres',
-        })}
         <div className="pair">
           {field('crp', 'CRP', { placeholder: '00/12345' })}
           {field('plan', 'Plano')}
@@ -293,8 +288,9 @@ function NewAccount({ close, save }: { close: () => void; save: (account: Accoun
           ),
         })}
         <div className="notice">
-          <ShieldCheck />
-          Quando a conta está ativa, nome e CRP aparecem no formulário público.
+          <ShieldCheck />O profissional recebe um link privado para definir a própria senha e
+          confirmar o e-mail. Se estiver suspenso, o link é enviado ao ativar. A divulgação e novas
+          consultas dependem da revisão de registro e identidade.
         </div>
         <Feedback error={error} />
         <div className="actions">
@@ -617,6 +613,7 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
                 <span className={a.active ? 'badge' : 'badge off'}>
                   {a.active ? 'Ativo' : 'Suspenso'}
                 </span>
+                {a.activation_pending && <small>Primeiro acesso pendente</small>}
                 {a.billing_blocked && a.trial?.state !== 'expired' && (
                   <small>Restrição de novos cadastros por atraso</small>
                 )}
@@ -660,7 +657,11 @@ export function Panel() {
   const staffPage = staff && accessible(profile, section.title) && section.title !== 'Contatos'
   const staffContactsPage = staff && !staffPage
   const directory = useData<Directory>(
-    clinical || (staffContactsPage && !coordinator) || (!!profile && profile.role==='psychologist' && location.pathname==='/painel') ? 'care' : null,
+    clinical ||
+      (staffContactsPage && !coordinator) ||
+      (!!profile && profile.role === 'psychologist' && location.pathname === '/painel')
+      ? 'care'
+      : null,
     0,
     true,
   )
@@ -671,7 +672,11 @@ export function Panel() {
   )
   const readOnly = clinical && !selectedProfessional?.active
   const restricted = profile?.billing_blocked || !!directory.data?.restricted
-  const verificationRestricted = (clinical || (staffContactsPage && !coordinator) || (!!profile && profile.role==='psychologist' && location.pathname==='/painel')) && selectedProfessional?.can_admit!==true
+  const verificationRestricted =
+    (clinical ||
+      (staffContactsPage && !coordinator) ||
+      (!!profile && profile.role === 'psychologist' && location.pathname === '/painel')) &&
+    selectedProfessional?.can_admit !== true
   const creationRestricted = restricted || verificationRestricted
   const professional = clinical
     ? !!selectedProfessional && (!staff || !!selected)
@@ -896,7 +901,9 @@ export function Panel() {
                   <button
                     ref={add}
                     className="secondary"
-                    disabled={creationRestricted || !summary.data || (showPatients && !listing.data)}
+                    disabled={
+                      creationRestricted || !summary.data || (showPatients && !listing.data)
+                    }
                     onClick={() => setCreating(true)}
                   >
                     <UserPlus />
@@ -916,7 +923,17 @@ export function Panel() {
           </div>
         </header>
         <main>
-          {selectedProfessional && !selectedProfessional.can_admit && <p className="notice">Novas admissões e consultas para {selectedProfessional.name} aguardam revisão do registro e da identidade. Atendimentos e pagamentos existentes continuam disponíveis. {selectedProfessional.self?<a href="/painel/perfil">Conferir Meu Perfil</a>: 'Procure o profissional responsável.'}</p>}
+          {selectedProfessional && !selectedProfessional.can_admit && (
+            <p className="notice">
+              Novas admissões e consultas para {selectedProfessional.name} aguardam revisão do
+              registro e da identidade. Atendimentos e pagamentos existentes continuam disponíveis.{' '}
+              {selectedProfessional.self ? (
+                <a href="/painel/perfil">Conferir Meu Perfil</a>
+              ) : (
+                'Procure o profissional responsável.'
+              )}
+            </p>
+          )}
           {profile.profile_incomplete && !profilePage && location.pathname === '/painel' && (
             <section className="card profilePrompt">
               <div>

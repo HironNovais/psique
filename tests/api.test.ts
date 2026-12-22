@@ -9,7 +9,7 @@ import { tokenHash } from '../server/auth.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { fixture } from './fixture.ts'
+import { fixture, activateAdminOffice, adminActivationLetter } from './fixture.ts'
 import type { Account } from '../contracts.ts'
 
 test('Captação isolada, acesso por perfil e suspensão', async (t) => {
@@ -24,6 +24,7 @@ test('Captação isolada, acesso por perfil e suspensão', async (t) => {
     active: 'active',
   }
   const bia = { ...alice, name: 'Bia Teste', email: 'bia@example.test', crp: '01/10002' }
+  const officeInput = ({ password: _, ...input }: typeof alice) => input
   const path = '/api/admin/psychologists'
   const request = (
     url: string,
@@ -49,20 +50,27 @@ test('Captação isolada, acesso por perfil e suspensão', async (t) => {
   await login({ ...admin, password }, 401)
   const root = await login(admin)
   assert.equal((await request('/api/leads', root)).statusCode, 403)
-  assert.equal((await request(path, root, { ...alice, crp: 'invalido' })).statusCode, 400)
+  assert.equal(
+    (await request(path, root, { ...officeInput(alice), crp: 'invalido' })).statusCode,
+    400,
+  )
   const create = async (data: typeof alice) => {
-    const response = await request(path, root, data)
+    const response = await request(path, root, officeInput(data))
     assert.equal(response.statusCode, 201, response.body)
     assert.ok(!response.body.includes('password'))
+    await activateAdminOffice(app, db, outbox, data)
     return response.json<Account>().psychologist_id
   }
   const a = await create(alice)
   const b = await create(bia)
   assert.equal(
-    (await request(path, root, { ...alice, email: 'outro@example.test' })).statusCode,
+    (await request(path, root, { ...officeInput(alice), email: 'outro@example.test' })).statusCode,
     409,
   )
-  assert.equal((await request(path, root, { ...bia, crp: '01/00000' })).statusCode, 409)
+  assert.equal(
+    (await request(path, root, { ...officeInput(bia), crp: '01/00000' })).statusCode,
+    409,
+  )
   const directory = (await request('/api/professionals')).json()
   assert.equal(directory.length, 2)
   assert.deepEqual(Object.keys(directory[0]).sort(), ['crp', 'name', 'psychologist_id'])
@@ -169,8 +177,9 @@ test('Captação isolada, acesso por perfil e suspensão', async (t) => {
   })
   const setStatus = (active: boolean) => request(path + '/' + a, root, { active }, 'PATCH')
   const resetRequest = () => request('/api/password/request', '', { email: alice.email })
+  const previouslySent = await readdir(outbox)
   const accepted = await resetRequest()
-  const [receiptFile] = await readdir(outbox)
+  const [receiptFile] = (await readdir(outbox)).filter((f) => !previouslySent.includes(f))
   const beforeSuspension = JSON.parse(await readFile(join(outbox, receiptFile), 'utf8')).path.split(
     '#',
   )[1]
@@ -178,7 +187,7 @@ test('Captação isolada, acesso por perfil e suspensão', async (t) => {
   const suspended = await resetRequest()
   assert.equal(suspended.statusCode, 202)
   assert.equal(suspended.body, accepted.body)
-  assert.deepEqual(await readdir(outbox), [receiptFile])
+  assert.deepEqual((await readdir(outbox)).sort(), [...previouslySent, receiptFile].sort())
   assert.equal((await request('/api/leads', sessionA)).statusCode, 401)
   assert.equal((await request('/api/leads', '', contact)).statusCode, 409)
   assert.equal((await request('/api/professionals')).json().length, 1)
@@ -270,7 +279,7 @@ test('Apenas um Super Admin em inicializações concorrentes', async (t) => {
 
 test('Agenda por consultório, simultaneidade, duração e histórico', async (t) => {
   let now = new Date('2032-03-01T02:30:00Z')
-  const { app, db, admin } = await fixture(t, false, () => now)
+  const { app, db, admin, outbox } = await fixture(t, false, () => now)
   const url = '/api/appointments'
   const request = (
     path: string,
@@ -294,12 +303,14 @@ test('Agenda por consultório, simultaneidade, duração e histórico', async (t
   async function clinic(n: number) {
     const user = { email: 'prof' + n + '@example.test', password: randomBytes(16).toString('hex') }
     const account = await request('/api/admin/psychologists', root, {
-      ...user,
+      email: user.email,
       name: 'Teste ' + n,
       crp: '01/2345' + n,
       plan: 'Teste',
       active: 'active',
     })
+    assert.equal(account.statusCode, 201, account.body)
+    await activateAdminOffice(app, db, outbox, user)
     const token = await login(user)
     const patient = await request('/api/patients', token, {
       name: 'Pessoa ' + n,
@@ -326,7 +337,10 @@ test('Agenda por consultório, simultaneidade, duração e histórico', async (t
   assert.equal((await read(a.token)).today, '2032-02-29')
   now = new Date('2032-03-01T11:00:00Z')
   assert.equal((await create()).statusCode, 409)
-  await db.query("UPDATE patients SET portal_password='fixture' WHERE id IN ($1,$2)", [a.patient, b.patient])
+  await db.query("UPDATE patients SET portal_password='fixture' WHERE id IN ($1,$2)", [
+    a.patient,
+    b.patient,
+  ])
   assert.equal((await create()).statusCode, 409)
   for (const actor of [a, b])
     assert.equal((await request('/api/availability', actor.token, settings, 'PUT')).statusCode, 200)
@@ -452,12 +466,14 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   async function office(n: number) {
     const creds = { email: 'clinic' + n + '@example.test', password: password() }
     const created = await call('admin/psychologists', root, {
-      ...creds,
+      email: creds.email,
       name: 'Profissional ' + n,
       crp: '01/3344' + n,
       plan: 'Teste',
       active: 'active',
     })
+    assert.equal(created.statusCode, 201, created.body)
+    await activateAdminOffice(app, db, outbox, creds)
     const staff = await login(creds)
     const id = created.json().psychologist_id
     await call(
@@ -480,7 +496,12 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
     const id = (await call('patients', clinic.staff, data)).json().id
     const creds = { email: data.email, psychologist_id: clinic.id, password: password() }
     const schedule = () =>
-      call('appointments', clinic.staff, { patient_id: id, date: '2032-03-01', time, mode: 'Online' })
+      call('appointments', clinic.staff, {
+        patient_id: id,
+        date: '2032-03-01',
+        time,
+        mode: 'Online',
+      })
     return { id, data, creds, clinic, schedule, appointment: '' }
   }
   const x = await enroll(a, 1, '09:00'),
@@ -488,7 +509,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
     z = await enroll(b, 1, '09:00')
   const invite = (user: typeof x, actor = user.clinic.staff) =>
     call('patients/' + user.id + '/invite', actor, {})
-  const seen = new Set<string>()
+  const seen = new Set<string>(await readdir(outbox))
   async function receipt(kind = 'patient_invite') {
     const files = (await readdir(outbox)).filter((f) => !seen.has(f))
     assert.equal(files.length, 1)
@@ -734,4 +755,128 @@ test('encerramento HTTP libera pré-conexão ociosa e conclui resposta ativa com
     active.destroy()
     spare.destroy()
   }
+})
+
+test('Primeiro acesso administrativo sem senha do operador, ativação e suspensão seguras', async (t) => {
+  const { app, db, admin, outbox } = await fixture(t, false, undefined, null, null, undefined, {
+    enforceVerification: true,
+  })
+  const send = (
+    url: string,
+    payload?: object,
+    token = '',
+    method: 'GET' | 'POST' | 'PATCH' = payload ? 'POST' : 'GET',
+  ) =>
+    app.inject({
+      url: '/api/' + url,
+      method,
+      payload,
+      headers: { 'x-psique': '1' },
+      cookies: { psique: token },
+    })
+  const root = (await send('login', admin)).cookies[0].value
+  const data = {
+    name: 'Titular fictício',
+    email: 'initial@example.test',
+    crp: '12/12001',
+    plan: 'Teste',
+    active: 'active',
+  }
+  const password = randomBytes(28).toString('hex')
+  assert.equal((await send('admin/psychologists', { ...data, password }, root)).statusCode, 400)
+  assert.equal((await db.query('SELECT FROM accounts WHERE email=$1', [data.email])).rowCount, 0)
+  const created = await send('admin/psychologists', data, root)
+  assert.equal(created.statusCode, 201, created.body)
+  assert.equal(created.json().activation_pending, true)
+  assert.doesNotMatch(created.body, /password|reset_hash|redefinir#|token_hash/)
+  const row = (
+    await db.query('SELECT activation_pending,email_verified_at FROM accounts WHERE email=$1', [
+      data.email,
+    ])
+  ).rows[0]
+  assert.equal(row.activation_pending, true)
+  assert.equal(row.email_verified_at, null)
+  assert.equal((await send('login', { email: data.email, password })).statusCode, 401)
+  const first = await adminActivationLetter(db, outbox, data.email),
+    token = first.path.split('#')[1]
+  assert.equal((await send('professionals')).json().length, 0)
+  assert.ok((await send('admin/psychologists', undefined, root)).json()[0].activation_pending)
+  const pair = await Promise.all([
+    send('password/reset', { token, password }),
+    send('password/reset', { token, password }),
+  ])
+  assert.deepEqual(pair.map((r) => r.statusCode).sort(), [200, 400])
+  assert.equal((await send('password/reset', { token, password })).statusCode, 400)
+  const login = await send('login', { email: data.email, password })
+  assert.equal(login.statusCode, 200, login.body)
+  const confirmed = (
+    await db.query(
+      'SELECT activation_pending,email_verified_at,reset_hash FROM accounts WHERE email=$1',
+      [data.email],
+    )
+  ).rows[0]
+  assert.equal(confirmed.activation_pending, false)
+  assert.ok(confirmed.email_verified_at)
+  assert.equal(confirmed.reset_hash, null)
+  assert.equal(
+    (await send('profile/verification', undefined, login.cookies[0].value)).json().email_confirmed,
+    true,
+  )
+  assert.equal((await send('professionals')).json().length, 0)
+  const unique = { ...data, email: 'suspended@example.test', crp: '12/12002', active: 'suspended' },
+    before = await readdir(outbox),
+    suspended = await send('admin/psychologists', unique, root)
+  assert.equal(suspended.statusCode, 201)
+  const org = suspended.json().psychologist_id
+  assert.deepEqual((await readdir(outbox)).sort(), before.sort())
+  assert.equal((await send('password/request', { email: unique.email })).statusCode, 202)
+  assert.deepEqual((await readdir(outbox)).sort(), before.sort())
+  const toggle = (active: boolean) => send('admin/psychologists/' + org, { active }, root, 'PATCH')
+  assert.equal((await toggle(true)).statusCode, 200)
+  const old = (await adminActivationLetter(db, outbox, unique.email)).path.split('#')[1]
+  const count = (await readdir(outbox)).length
+  assert.equal((await toggle(true)).statusCode, 200)
+  assert.equal((await readdir(outbox)).length, count)
+  assert.equal((await toggle(false)).statusCode, 200)
+  assert.equal((await send('password/reset', { token: old, password })).statusCode, 400)
+  assert.equal((await toggle(true)).statusCode, 200)
+  const renewed = (await adminActivationLetter(db, outbox, unique.email)).path.split('#')[1]
+  assert.notEqual(renewed, old)
+  assert.equal((await send('password/reset', { token: renewed, password })).statusCode, 200)
+  const sent = (await readdir(outbox)).length
+  await toggle(false)
+  await toggle(true)
+  assert.equal((await readdir(outbox)).length, sent)
+})
+test('Primeiro acesso vencido pode ser reemitido pelo titular sem confirmar e-mail antes do link', async (t) => {
+  const { app, db, admin, outbox } = await fixture(t)
+  const post = (url: string, payload: object, token = '') =>
+    app.inject({
+      url: '/api/' + url,
+      method: 'POST',
+      payload,
+      headers: { 'x-psique': '1' },
+      cookies: { psique: token },
+    })
+  const root = (await post('login', admin)).cookies[0].value
+  const person = {
+    name: 'Titular fictício',
+    email: 'expired@example.test',
+    crp: '12/12005',
+    plan: 'Teste',
+    active: 'active',
+  }
+  assert.equal((await post('admin/psychologists', person, root)).statusCode, 201)
+  const first = (await adminActivationLetter(db, outbox, person.email)).path.split('#')[1]
+  await db.query(
+    "UPDATE accounts SET reset_expires_at=clock_timestamp()-interval '1 minute' WHERE email=$1",
+    [person.email],
+  )
+  const password = randomBytes(28).toString('hex')
+  assert.equal((await post('password/reset', { token: first, password })).statusCode, 400)
+  assert.equal((await post('password/request', { email: person.email })).statusCode, 202)
+  const next = (await adminActivationLetter(db, outbox, person.email)).path.split('#')[1]
+  assert.notEqual(next, first)
+  assert.equal((await post('password/reset', { token: next, password })).statusCode, 200)
+  assert.equal((await post('login', { email: person.email, password })).statusCode, 200)
 })

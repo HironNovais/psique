@@ -1,4 +1,4 @@
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import type { Account, Profile } from '../contracts.ts'
 
 // Permissão explícita por operação. O papel global de plataforma jamais
@@ -28,12 +28,12 @@ export function allowed(user: Omit<Profile, 'simulation'>, permission: Permissio
 }
 
 export const directoryFields = `psychologist_id,name,email,crp,plan,active,
-  billing_restricted(billing_blocked,billing_grace_until,$1,trial_expired(psychologist_id,$2)) AS billing_blocked, trial_status(psychologist_id,$2) AS trial`
+  billing_restricted(billing_blocked,billing_grace_until,$1,trial_expired(psychologist_id,$2)) AS billing_blocked, trial_status(psychologist_id,$2) AS trial,(SELECT a.activation_pending FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE m.organization_id=office_directory.psychologist_id AND m.role='owner') AS activation_pending`
 
 // O cadastro administrativo atual é específico de psicologia. Uma única
 // instrução impede que erro de e-mail ou de CRP deixe uma organização órfã.
 export async function registerPractice(
-  db: Pool,
+  db: Pool | PoolClient,
   data: Pick<Account, 'name' | 'email' | 'plan' | 'active' | 'crp'>,
   passwordHash: string,
 ) {

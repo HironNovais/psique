@@ -36,9 +36,10 @@ export async function login(
 ) {
   const {
     rows: [candidate],
-  } = await db.query('SELECT id,password_hash,session_version FROM accounts WHERE email=$1', [
-    email,
-  ])
+  } = await db.query(
+    'SELECT id,password_hash,session_version FROM accounts WHERE email=$1 AND NOT activation_pending',
+    [email],
+  )
   if (!(await verifyPassword(password, candidate?.password_hash))) return
   const token = randomBytes(32).toString('hex'),
     tx = await db.connect()
@@ -47,7 +48,7 @@ export async function login(
     const {
       rows: [account],
     } = await tx.query(
-      'SELECT id,password_hash,session_version,totp_sealed,totp_counter FROM accounts WHERE id=$1 AND email=$2 FOR UPDATE',
+      'SELECT id,password_hash,session_version,totp_sealed,totp_counter FROM accounts WHERE id=$1 AND email=$2 AND NOT activation_pending FOR UPDATE',
       [candidate.id, email],
     )
     if (
@@ -93,7 +94,7 @@ export async function current(db: Pool, request: FastifyRequest, today: string, 
       LEFT JOIN professional_profiles p ON p.account_id=a.id AND p.organization_id=a.organization_id
       JOIN sessions s ON s.account_id=a.id AND s.version=a.session_version
        AND s.organization_id IS NOT DISTINCT FROM a.organization_id
-      WHERE s.token_hash=$1 AND s.expires_at>now()`,
+      WHERE s.token_hash=$1 AND s.expires_at>now() AND NOT i.activation_pending`,
     [tokenHash(request.cookies.psique), today, now],
   )
   return rows[0]

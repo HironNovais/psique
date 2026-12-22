@@ -1,4 +1,4 @@
-import {ReportProfile} from './verification.tsx'
+import { ReportProfile } from './verification.tsx'
 import { useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ToastProvider, useToast } from './toast.tsx'
@@ -57,81 +57,81 @@ function ContactForm() {
     return <p role="status">No momento, não há profissionais disponíveis para receber contatos.</p>
   return (
     <>
-    <form
-      key={submission}
-      noValidate
-      onSubmit={form.submit}
-      data-palette={appearance?.palette}
-      onChange={(e) => {
-        if (e.target instanceof HTMLSelectElement) {
-          visual.setData(undefined)
-          select(e.target.value)
-        }
-      }}
-    >
-      {form.field('psychologist_id', 'Consultório', {
-        defaultValue: office,
-        choices: (
-          <>
-            <option value="">Escolha um consultório</option>
-            {data.map((p) => (
-              <option key={p.psychologist_id} value={p.psychologist_id}>
-                {p.name}
-                {p.crp && ' · CRP ' + p.crp}
-              </option>
-            ))}
-          </>
-        ),
-      })}
-      {appearance && (
-        <div className="brandPreview">
-          <Brand appearance={appearance} subtitle="Consultório selecionado" preview />
+      <form
+        key={submission}
+        noValidate
+        onSubmit={form.submit}
+        data-palette={appearance?.palette}
+        onChange={(e) => {
+          if (e.target instanceof HTMLSelectElement) {
+            visual.setData(undefined)
+            select(e.target.value)
+          }
+        }}
+      >
+        {form.field('psychologist_id', 'Consultório', {
+          defaultValue: office,
+          choices: (
+            <>
+              <option value="">Escolha um consultório</option>
+              {data.map((p) => (
+                <option key={p.psychologist_id} value={p.psychologist_id}>
+                  {p.name}
+                  {p.crp && ' · CRP ' + p.crp}
+                </option>
+              ))}
+            </>
+          ),
+        })}
+        {appearance && (
+          <div className="brandPreview">
+            <Brand appearance={appearance} subtitle="Consultório selecionado" preview />
+          </div>
+        )}
+        {form.field('name', 'Seu nome', {
+          autoComplete: 'name',
+          placeholder: 'Como podemos chamar você?',
+        })}
+        <p>Informe o e-mail, o telefone ou ambos.</p>
+        {form.field('email', 'Seu e-mail', {
+          required: false,
+          type: 'email',
+          autoComplete: 'email',
+          placeholder: 'nome@exemplo.com',
+        })}
+        {form.field('phone', 'Telefone ou WhatsApp', {
+          required: false,
+          type: 'tel',
+          autoComplete: 'tel',
+          placeholder: '+55 (11) 99999-0001',
+        })}
+        <div className="field">
+          <label htmlFor="message">Mensagem (opcional)</label>
+          <textarea
+            id="message"
+            name="message"
+            rows={3}
+            maxLength={500}
+            placeholder="Ex. Gostaria de saber se há horários à tarde."
+            aria-describedby="message-help"
+            aria-invalid={!!form.errors.message}
+            onChange={() => form.clearFieldError('message')}
+          />
+          <small id="message-help" className={form.errors.message ? 'error' : undefined}>
+            {form.errors.message?.[0] ?? 'Até 500 caracteres. Evite incluir informações de saúde.'}
+          </small>
         </div>
-      )}
-      {form.field('name', 'Seu nome', {
-        autoComplete: 'name',
-        placeholder: 'Como podemos chamar você?',
-      })}
-      <p>Informe o e-mail, o telefone ou ambos.</p>
-      {form.field('email', 'Seu e-mail', {
-        required: false,
-        type: 'email',
-        autoComplete: 'email',
-        placeholder: 'nome@exemplo.com',
-      })}
-      {form.field('phone', 'Telefone ou WhatsApp', {
-        required: false,
-        type: 'tel',
-        autoComplete: 'tel',
-        placeholder: '+55 (11) 99999-0001',
-      })}
-      <div className="field">
-        <label htmlFor="message">Mensagem (opcional)</label>
-        <textarea
-          id="message"
-          name="message"
-          rows={3}
-          maxLength={500}
-          placeholder="Ex. Gostaria de saber se há horários à tarde."
-          aria-describedby="message-help"
-          aria-invalid={!!form.errors.message}
-          onChange={() => form.clearFieldError('message')}
-        />
-        <small id="message-help" className={form.errors.message ? 'error' : undefined}>
-          {form.errors.message?.[0] ?? 'Até 500 caracteres. Evite incluir informações de saúde.'}
-        </small>
-      </div>
-      <div className="notice">
-        <ShieldCheck />O contato vai apenas para o consultório escolhido. O envio não cria uma conta
-        nem confirma uma consulta.
-      </div>
-      <Feedback error={form.error} />
-      <button className="primary" disabled={form.pending}>
-        <Send />
-        {form.pending ? 'Enviando…' : 'Enviar contato'}
-      </button>
-    </form>
-    {office&&<ReportProfile office={office} key={office}/>}
+        <div className="notice">
+          <ShieldCheck />O contato vai apenas para o consultório escolhido. O envio não cria uma
+          conta nem confirma uma consulta.
+        </div>
+        <Feedback error={form.error} />
+        <button className="primary" disabled={form.pending}>
+          <Send />
+          {form.pending ? 'Enviando…' : 'Enviar contato'}
+        </button>
+      </form>
+      {office && <ReportProfile office={office} key={office} />}
     </>
   )
 }
@@ -399,6 +399,12 @@ function Recovery({ reset = false }: { reset?: boolean }) {
                   placeholder: 'Mínimo de 12 caracteres',
                 })
               : form.field('email', 'E-mail da conta', { type: 'email', autoComplete: 'email' })}
+            {reset && (
+              <p>
+                Se este for seu primeiro acesso, definir a senha por este link também confirma o
+                endereço cadastrado.
+              </p>
+            )}
             {reset &&
               form.field('factor', 'Código de dois fatores (se ativado)', {
                 required: false,

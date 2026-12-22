@@ -1665,3 +1665,7 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER preserve_professional_review_event BEFORE UPDATE OR DELETE ON professional_review_events
  FOR EACH ROW EXECUTE FUNCTION preserve_professional_review();
+
+-- Cadastro administrativo não recebe senha definida por operador. Legados
+-- mantêm o estado anterior; só novos cadastros administrativos ficam pendentes.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS activation_pending boolean NOT NULL DEFAULT false;

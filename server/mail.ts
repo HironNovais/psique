@@ -264,7 +264,7 @@ export function createMail(
     }
     if (j.kind === 'account_reset') {
       const role = (
-        await tx.query('SELECT role FROM accounts WHERE id=$1 AND active FOR SHARE', [j.account_id])
+        await tx.query('SELECT role FROM accounts WHERE id=$1 AND active', [j.account_id])
       ).rows[0]?.role
       if (
         !role ||
@@ -280,11 +280,24 @@ export function createMail(
       const {
         rows: [a],
       } = await tx.query(
-        `SELECT email,reset_expires_at AS expires_at FROM accounts
+        `SELECT email,reset_expires_at AS expires_at,activation_pending FROM accounts
      WHERE id=$1 AND active AND id IN (SELECT id FROM account_access) AND reset_hash=$2 AND reset_expires_at>clock_timestamp() FOR SHARE`,
         [j.account_id, tokenHash(token(j.id))],
       )
-      if (a) return { ...base, ...a, ...reset, path: '/redefinir#' + token(j.id) }
+      if (a) {
+        const { activation_pending, ...entry } = a
+        return {
+          ...base,
+          ...entry,
+          ...(activation_pending
+            ? {
+                subject: 'Ative sua conta profissional no Psique',
+                text: 'Seu consultório foi cadastrado. Confirme seu endereço e defina sua primeira senha pelo link privado. Se não reconhecer o cadastro, ignore a mensagem.',
+              }
+            : reset),
+          path: '/redefinir#' + token(j.id),
+        }
+      }
       return
     }
     const keys = [j.psychologist_id, j.patient_id]

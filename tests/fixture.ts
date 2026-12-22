@@ -1,7 +1,9 @@
+import assert from 'node:assert/strict'
+import type { FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
 import { registerPractice } from '../server/organizations.ts'
 import { tokenHash, hashPassword } from '../server/auth.ts'
-import { readFile, mkdtemp, rm } from 'node:fs/promises'
+import { readFile, readdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -119,4 +121,21 @@ export async function seedMember(
       [organization, account.id],
     )
   return { id: account.id as string, email, password }
+}
+
+export async function adminActivationLetter(db:Pool,outbox:string,email:string){
+ const {rows:[account]}=await db.query('SELECT reset_hash,activation_pending FROM accounts WHERE email=$1',[email])
+ assert.ok(account?.activation_pending&&account?.reset_hash)
+ const letters=await Promise.all((await readdir(outbox)).filter(f=>f.endsWith('.json')).map(async file=>({file,...JSON.parse(await readFile(join(outbox,file),'utf8'))})))
+ const letter=letters.find(m=>m.type==='account_reset'&&m.email===email&&typeof m.path==='string'&&tokenHash(m.path.split('#')[1]??'')===account.reset_hash)
+ assert.ok(letter,'Link de primeiro acesso local não encontrado')
+ assert.match(letter.subject,/Ative sua conta/)
+ assert.match(letter.path,/^\/redefinir#[0-9a-f]{64}$/)
+ return letter as {file:string;email:string;path:string;subject:string;expires_at:string}
+}
+export async function activateAdminOffice(app:FastifyInstance,db:Pool,outbox:string,user:{email:string;password:string}){
+ const letter=await adminActivationLetter(db,outbox,user.email)
+ const response=await app.inject({method:'POST',url:'/api/password/reset',headers:{'x-psique':'1'},payload:{token:letter.path.split('#')[1],password:user.password}})
+ assert.equal(response.statusCode,200,response.body)
+ return letter
 }

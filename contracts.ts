@@ -82,6 +82,7 @@ export type Profile = {
 }
 export type Professional = { psychologist_id: string; name: string; crp: string | null }
 export type Account = Professional & {
+  activation_pending?: boolean
   trial?: Trial | null
   email: string
   plan: string

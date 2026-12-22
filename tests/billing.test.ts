@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { asaas, safeInvoice, safeCheckout } from '../server/asaas.ts'
 import { reconcile, syncBilling } from '../server/billing.ts'
 import { tokenHash } from '../server/auth.ts'
-import { fixture, seedOffice, seedSession } from './fixture.ts'
+import { fixture, seedOffice, seedSession, activateAdminOffice } from './fixture.ts'
 import { fakePlatform } from './platform-fake.ts'
 
 const input = { amount: '137,25', due: '2032-03-12', document: '12345678909' }
@@ -60,7 +60,16 @@ test('Asaas com transporte injetado, busca exata, paginação e destinos confiá
     { data: [item], hasMore: true },
     { data: [{ ...item, id: 'pay_two' }], hasMore: false },
   )
-  assert.equal(await provider.customer(plan.reference, 'Pagador Legal', input.document, 'payer@example.test', '+5547999991234'), plan.customer)
+  assert.equal(
+    await provider.customer(
+      plan.reference,
+      'Pagador Legal',
+      input.document,
+      'payer@example.test',
+      '+5547999991234',
+    ),
+    plan.customer,
+  )
   assert.equal(provider.directPix, false)
   assert.equal(await provider.customer(plan.reference), plan.customer)
   await assert.rejects(provider.subscribe(plan))
@@ -72,13 +81,24 @@ test('Asaas com transporte injetado, busca exata, paginação e destinos confiá
   assert.equal((await provider.get(sub.id)).value, 13725)
   assert.equal((await provider.invoices(sub.id)).length, 2)
   assert.deepEqual(JSON.parse(String(requests[0].init.body)), {
-    name: 'Pagador Legal', cpfCnpj: input.document, email: 'payer@example.test',
-    mobilePhone: '47999991234', externalReference: plan.reference, notificationDisabled: true,
+    name: 'Pagador Legal',
+    cpfCnpj: input.document,
+    email: 'payer@example.test',
+    mobilePhone: '47999991234',
+    externalReference: plan.reference,
+    notificationDisabled: true,
   })
-  const explicitlyEnabled = asaas('production', 'local', 'fake', async (_, init) => {
-    assert.equal(JSON.parse(String(init?.body)).billingType, 'PIX')
-    return Response.json({ ...sub, billingType: 'PIX' })
-  }, undefined, true)
+  const explicitlyEnabled = asaas(
+    'production',
+    'local',
+    'fake',
+    async (_, init) => {
+      assert.equal(JSON.parse(String(init?.body)).billingType, 'PIX')
+      return Response.json({ ...sub, billingType: 'PIX' })
+    },
+    undefined,
+    true,
+  )
   assert.equal(await explicitlyEnabled.subscribe({ ...plan, method: 'PIX' }), sub.id)
   assert.deepEqual(JSON.parse(String(requests[2].init.body)), {
     customer: client.id,
@@ -110,7 +130,7 @@ test('Asaas com transporte injetado, busca exata, paginação e destinos confiá
 test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagamento', async (t) => {
   const { provider, subscriptions, invoices, control } = fakePlatform()
   let now = new Date('2032-03-01T12:00Z')
-  const { app, db, admin } = await fixture(t, false, () => now, null, provider)
+  const { app, db, admin, outbox } = await fixture(t, false, () => now, null, provider)
   const call = (
     url: string,
     token = '',
@@ -131,13 +151,14 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
     const user = { email: 'test' + n + '@example.test', password: randomBytes(18).toString('hex') }
     const id = (
       await call('admin/psychologists', root, {
-        ...user,
+        email: user.email,
         name: 'Clínica ' + n,
         crp: '11/' + n,
         active: 'active',
         plan: 'Teste ' + n,
       })
     ).json().psychologist_id
+    await activateAdminOffice(app, db, outbox, user)
     return { id, user, token: await login(user), path: 'admin/subscriptions/' + id }
   }
   const a = await office(1),
@@ -337,7 +358,7 @@ test('Sem configuração a plataforma não inicia cobranças nem recebe eventos'
 test('Quatro competências, âncora fixa, regra prospectiva e carência reduzida somente por opção', async (t) => {
   let now = new Date('2032-03-01T12:00Z')
   const platform = fakePlatform()
-  const { app, db, admin } = await fixture(t, false, () => now, null, platform.provider)
+  const { app, db, admin, outbox } = await fixture(t, false, () => now, null, platform.provider)
   const send = (
     url: string,
     who = '',
@@ -355,13 +376,14 @@ test('Quatro competências, âncora fixa, regra prospectiva e carência reduzida
   const user = { email: 'owner@example.test', password: randomBytes(18).toString('hex') }
   const id = (
     await send('admin/psychologists', root, {
-      ...user,
+      email: user.email,
       name: 'Clínica Teste',
       crp: '12/34567',
       active: 'active',
       plan: 'Teste',
     })
   ).json().psychologist_id
+  await activateAdminOffice(app, db, outbox, user)
   const token = (await send('login', '', user)).cookies[0].value
   const finance = async () => (await send('subscription', root)).json()
   const account = async () => (await finance()).accounts[0]

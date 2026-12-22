@@ -15,7 +15,7 @@ import { syncBilling } from '../server/billing.ts'
 import { createApp } from '../server/app.ts'
 import { localDelivery } from '../server/mail.ts'
 import { remoteDelivery } from '../server/zoho.ts'
-import { fixture, seedOffice, seedMember } from './fixture.ts'
+import { fixture, seedOffice, seedMember, adminActivationLetter } from './fixture.ts'
 import { hashPassword } from '../server/auth.ts'
 import { totpCode } from '../server/security.ts'
 
@@ -139,6 +139,20 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
     await button(page, 'Entrar').click()
     await page.waitForURL(url + '/painel')
   }
+  const activationFiles=new Set<string>()
+  async function activateProfessional(user:{email:string;password:string}){
+    const letter=await adminActivationLetter(db,outbox,user.email)
+    activationFiles.add(letter.file)
+    const p=await open()
+    try{
+      await p.goto(url+letter.path)
+      await p.waitForURL(url+'/redefinir')
+      await p.getByLabel('Nova senha').fill(user.password)
+      await capture(p,'primeiro-acesso-profissional')
+      await button(p,'Salvar nova senha').click()
+      await p.getByText(/Senha alterada/).waitFor()
+    }finally{await p.close()}
+  }
   const root = await open()
   await root.getByText(/não há profissionais/).waitFor()
   await root.getByText('Área profissional').click()
@@ -151,11 +165,12 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   const account = { email: 'profissional@example.test', password: randomBytes(18).toString('hex') }
   await root.getByLabel('Nome completo').fill('Joana Exemplo')
   await root.getByLabel('E-mail profissional').fill(account.email)
-  await root.getByLabel('Senha de acesso').fill(account.password)
+  assert.equal(await root.getByRole('dialog').locator('input[type=password]').count(),0)
   await root.getByLabel('CRP', { exact: true }).fill('12/10000')
   await root.getByLabel('Plano', { exact: true }).fill('Plano de teste')
   await button(root, 'Cadastrar').click()
   await root.getByText('Cadastro de Joana Exemplo confirmado.').waitFor()
+  await activateProfessional(account)
   await root.reload()
   await button(root, 'Suspender').waitFor()
   await capture(root, 'admin')
@@ -216,7 +231,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await capture(visitor, 'avisos-vazio')
   await navigate('Equipe')
   const secretary = { email: 'equipe@example.test', password: randomBytes(18).toString('hex') }
-  const teamFiles = new Set<string>()
+  const teamFiles = new Set<string>(activationFiles)
   async function teamLetter() {
     const fresh = (await readdir(outbox)).filter((name) => !teamFiles.has(name))
     assert.equal(fresh.length, 1)
@@ -527,6 +542,8 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await button(root, 'Ativar').waitFor()
   await visitor.reload()
   await visitor.waitForURL(url + '/entrar?expirada')
+  const closeStatusToast = root.getByRole('button',{name:'Fechar notificação'})
+  if(await closeStatusToast.isVisible()) await closeStatusToast.click()
   await button(root, 'Ativar').click()
   await button(root, 'Suspender').waitFor()
   await enter(visitor, account)
@@ -566,11 +583,13 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await button(root, 'Novo psicólogo').click()
   await root.getByLabel('Nome completo').fill('Clara Exemplo')
   await root.getByLabel('E-mail profissional').fill(other.email)
-  await root.getByLabel('Senha de acesso').fill(other.password)
+  assert.equal(await root.getByRole('dialog').locator('input[type=password]').count(),0)
   await root.getByLabel('CRP', { exact: true }).fill('12/10001')
   await root.getByLabel('Plano', { exact: true }).fill('Plano de teste')
   await button(root, 'Cadastrar').click()
   await root.getByText('Cadastro de Clara Exemplo confirmado.').waitFor()
+  await activateProfessional(other)
+  for(const file of activationFiles)used.add(file)
   const otherOffice = await open()
   await otherOffice.getByText('Área profissional').click()
   await enter(otherOffice, other)
@@ -826,6 +845,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await recovery.waitForURL(url + '/portal/entrar?expirada')
   await recovery.goto(current)
   await recovery.getByText(/Link inválido/).waitFor()
+  if(await closeStatusToast.isVisible()) await closeStatusToast.click()
   await row.getByRole('button', { name: 'Ativar' }).click()
   await row.getByRole('button', { name: 'Suspender' }).waitFor()
   await recovery.goto(url + '/portal/entrar')
