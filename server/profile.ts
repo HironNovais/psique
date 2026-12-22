@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
-import { credentials, factor, patientDetails, taxId } from '../contracts.ts'
+import { credentials, factor, patientDetails, taxId, type Profile } from '../contracts.ts'
 import { registrationPatch, recordOptions } from './patient-record.ts'
 import { hashPassword, tokenHash, verifyPassword } from './auth.ts'
 import { transaction, lockOffice } from './owner-access.ts'
@@ -77,7 +77,7 @@ type Actor = {
   id: string
   role: 'admin' | 'member'
   organization_id: string | null
-  membership_role: string | null
+  membership_role: Profile['membership_role']
   password_hash: string
   session_version: number
   profile_revision: number
@@ -102,6 +102,7 @@ async function actor(tx: PoolClient, req: FastifyRequest): Promise<Actor | undef
     )
   ).rows[0]
 }
+const professionalRole = (role: Actor['membership_role']) => role === 'owner' || role === 'professional'
 async function auth(
   tx: PoolClient,
   a: Actor,
@@ -137,8 +138,8 @@ export function profileRoutes(
       const {
         rows: [p],
       } = await tx.query(
-        `SELECT a.name,a.email,a.email_verified_at,a.phone,a.photo,a.profile_revision,a.identity_revision,p.display_name,p.activity,p.crp,p.specialties,a.totp_sealed IS NOT NULL AS totp_enabled,(SELECT count(*)::int FROM account_recovery_codes WHERE account_id=a.id) AS recovery_remaining FROM accounts a LEFT JOIN professional_profiles p ON p.account_id=a.id AND p.organization_id=$2 WHERE a.id=$1`,
-        [a.id, a.organization_id],
+        `SELECT a.name,a.email,a.email_verified_at,a.phone,a.photo,a.profile_revision,a.identity_revision,p.display_name,p.activity,p.crp,p.specialties,a.totp_sealed IS NOT NULL AS totp_enabled,(SELECT count(*)::int FROM account_recovery_codes WHERE account_id=a.id) AS recovery_remaining FROM accounts a LEFT JOIN professional_profiles p ON p.account_id=a.id AND p.organization_id=$2 AND $3::boolean WHERE a.id=$1`,
+        [a.id, a.organization_id, professionalRole(a.membership_role)],
       )
       const {
         rows: [org],
@@ -181,12 +182,14 @@ export function profileRoutes(
     )
     return write(req, async (tx, a) => {
       if (a.profile_revision !== input.revision) throw stale()
-      const p = (
-        await tx.query(
-          'SELECT activity,crp,display_name,specialties FROM professional_profiles WHERE organization_id=$1 AND account_id=$2 FOR UPDATE',
-          [a.organization_id, a.id],
-        )
-      ).rows[0]
+      // O cadastro histórico pode sobreviver à troca de vínculo. A autorização
+      // é decidida pelo papel atual, já revalidado sob lock da organização.
+      const p = professionalRole(a.membership_role)
+        ? (await tx.query(
+            'SELECT activity,crp,display_name,specialties FROM professional_profiles WHERE organization_id=$1 AND account_id=$2 FOR UPDATE',
+            [a.organization_id, a.id],
+          )).rows[0]
+        : undefined
       if (
         !p &&
         (input.crp !== undefined ||
@@ -214,7 +217,8 @@ export function profileRoutes(
       const sensitive =
         a.name !== input.name ||
         crp !== p?.crp ||
-        (input.display_name !== undefined && input.display_name !== p?.display_name)
+        (input.display_name !== undefined && input.display_name !== p?.display_name) ||
+        (input.specialties !== undefined && input.specialties !== p?.specialties)
       if (sensitive && !(await auth(tx, a, input.password, input.factor, key, clock())))
         return fail(reply)
       await tx.query(

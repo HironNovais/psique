@@ -67,7 +67,7 @@ function Reauth({
   return (
     <>
       <label>
-        Senha atual{required ? '' : ' (se alterar nome civil, nome público ou CRP)'}
+        Senha atual{required ? '' : ' (para alterações sensíveis de identidade ou dados profissionais)'}
         <input
           name="password"
           type="password"
@@ -104,8 +104,8 @@ function Personal({ data, refresh }: { data: ProfileData; refresh: () => void })
   )
   return (
     <Card
-      title="Dados pessoais e profissionais"
-      description="Seu nome civil e contatos privados não são publicados. Confira como se apresenta no consultório."
+      title={data.activity ? "Dados pessoais e profissionais" : "Dados pessoais"}
+      description={data.activity ? "Seu nome civil e contatos privados não são publicados. Confira como se apresenta no consultório." : "Seu nome civil e contatos privados não são publicados."}
       icon={<UserRound size={19} />}
     >
       <form noValidate onSubmit={form.submit}>
@@ -499,7 +499,7 @@ export function MyProfile() {
     <div className="profileCards">
       <p role="status" className="notice">
         {data.complete
-          ? 'Dados essenciais preenchidos. A verificação da identidade e do registro profissional é independente.'
+          ? data.activity === 'psychology' ? 'Dados essenciais preenchidos. A verificação da identidade e do registro profissional é independente.' : 'Dados essenciais preenchidos.'
           : 'Complete os dados do perfil: ' + data.missing.join(', ') + '.'}
       </p>
       <Personal key={data.profile_revision} data={data} refresh={after} />

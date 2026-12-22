@@ -2774,7 +2774,7 @@ test('Meu Perfil: edição, segurança, confirmação de e-mail e acesso da equi
     await p.waitForURL(origin + '/painel')
     if(email==='perfil@example.test') await p.getByRole('heading',{name:'Complete seu perfil'}).waitFor()
     await p.goto(origin + '/painel/perfil')
-    await p.getByRole('heading', { name: 'Dados pessoais e profissionais' }).waitFor()
+    await p.getByRole('heading', { name: email===staff.email ? 'Dados pessoais' : 'Dados pessoais e profissionais', exact: true }).waitFor()
   }
   await login(page, 'perfil@example.test')
   await page.getByRole('heading', { name: 'Meu Perfil', exact: true }).waitFor()
@@ -2825,6 +2825,8 @@ test('Meu Perfil: edição, segurança, confirmação de e-mail e acesso da equi
   team.setDefaultTimeout(6500)
   await login(team,staff.email)
   assert.equal(await team.getByRole('heading',{name:'Dados do consultório'}).count(),0)
+  assert.equal(await team.getByRole('heading',{name:'Dados pessoais e profissionais'}).count(),0)
+  assert.equal(await team.getByLabel('Especialidades declaradas (opcional)').count(),0)
   await capture(team,'meu-perfil-equipe')
 })
 
@@ -2886,4 +2888,86 @@ test('Verificação profissional manual: fila, revisão, bloqueio seletivo e den
   await root.getByText('Nenhum relato pendente.').waitFor()
   await page.reload()
   await page.locator('header button:enabled').filter({hasText:'Novo paciente'}).waitFor()
+})
+
+test('Histórico profissional não habilita campos ou atendimento em secretaria e gestão', async (t) => {
+  const { app, db, outbox } = await fixture(t, true)
+  const password = 'senha fictícia de teste'
+  const owner = await seedOffice(db, 'titular-papeis@example.test', '12/65432')
+  await db.query('UPDATE accounts SET password_hash=$1 WHERE id=$2', [await hashPassword(password), owner.id])
+  const origin = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const titular = await browser.newPage({ locale: 'pt-BR' })
+  const worker = await browser.newPage({ locale: 'pt-BR' })
+  const email = 'prof-papeis@example.test'
+  async function login(page: Page, address: string) {
+    await page.goto(origin + '/entrar')
+    await page.getByLabel('E-mail', { exact: true }).fill(address)
+    await page.getByLabel('Senha', { exact: true }).fill(password)
+    await page.getByRole('button', { name: 'Entrar', exact: true }).click()
+    await page.waitForURL(origin + '/painel')
+  }
+  const seen = new Set<string>()
+  async function accept(role: string, first = false) {
+    const file = (await readdir(outbox)).find(n => n.endsWith('.json') && !seen.has(n))
+    assert.ok(file)
+    seen.add(file)
+    const letter = JSON.parse(await readFile(join(outbox, file), 'utf8'))
+    assert.equal(letter.type, 'team_invite')
+    const response = await worker.request.post(origin + '/api/team/invites/accept', {
+      data: { token: letter.path.split('#')[1], role, consent: 'yes', ...(first ? { password, confirmation: password } : {}) },
+      headers: { 'x-psique': '1' },
+    })
+    assert.equal(response.status(), 200, await response.text())
+  }
+  await login(titular, 'titular-papeis@example.test')
+  const create = await titular.request.post(origin + '/api/team/invites', {
+    headers: {'x-psique':'1'}, data: { name:'Profissional de teste', email, role:'professional', activity:'psychology', crp:'12/65433' },
+  })
+  assert.equal(create.status(),202,await create.text())
+  await accept('professional',true)
+  await login(worker,email)
+  await worker.goto(origin+'/painel/perfil')
+  await worker.getByRole('heading',{name:'Dados pessoais e profissionais',exact:true}).waitFor()
+  await worker.getByLabel('Nome público',{exact:true}).fill('Nome de atendimento')
+  await worker.getByLabel(/Senha atual \(para alterações sensíveis/).fill(password)
+  await worker.getByRole('button',{name:'Salvar meu perfil'}).click()
+  await worker.getByText('Perfil atualizado.',{exact:true}).waitFor()
+  const list = async () => (await (await titular.request.get(origin+'/api/team')).json()).members[0]
+  const member = await list()
+  async function change(role: string, extra = {}) {
+    const m = await list()
+    const r = await titular.request.post(origin+'/api/team/members/'+m.id+'/invite', {
+      headers:{'x-psique':'1'},data:{revision:m.revision,role,...extra},
+    })
+    assert.equal(r.status(),202,await r.text())
+    await worker.reload()
+    await worker.waitForURL(/\/entrar/)
+    await accept(role)
+    await login(worker,email)
+    await worker.goto(origin+'/painel/perfil')
+  }
+  for(const role of ['secretary','manager']) {
+    await change(role)
+    await worker.getByRole('heading',{name:'Dados pessoais',exact:true}).waitFor()
+    assert.equal(await worker.getByLabel('CRP (região/número)').count(),0)
+    assert.equal(await worker.getByLabel('Nome público',{exact:true}).count(),0)
+    assert.equal(await worker.getByLabel(/Especialidades declaradas/).count(),0)
+    assert.equal(await worker.getByRole('heading',{name:/Verificação profissional/}).count(),0)
+    await worker.getByLabel('Telefone com DDD').fill('47999999999')
+    await worker.getByRole('button',{name:'Salvar meu perfil'}).click()
+    await worker.getByText('Perfil atualizado.',{exact:true}).waitFor()
+    await worker.reload()
+    await worker.getByLabel('Telefone com DDD').waitFor()
+    assert.equal(await worker.getByLabel('Telefone com DDD').inputValue(),'+5547999999999')
+    await capture(worker,'perfil-papel-'+role)
+    await worker.setViewportSize({width:1440,height:900})
+  }
+  await change('professional',{activity:'psychology',crp:'12/65433'})
+  await worker.getByLabel('CRP (região/número)').waitFor()
+  assert.equal(await worker.getByLabel('CRP (região/número)').inputValue(),'12/65433')
+  assert.equal(await worker.getByLabel('Nome público',{exact:true}).inputValue(),'Nome de atendimento')
+  assert.equal((await db.query('SELECT display_name FROM professional_profiles WHERE organization_id=$1 AND account_id=$2',[owner.psychologist_id,member.id])).rows[0].display_name,'Nome de atendimento')
+  await capture(worker,'perfil-papel-restaurado')
 })

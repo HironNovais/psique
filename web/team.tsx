@@ -137,7 +137,7 @@ function TeamProfile({ person, close }: { person: TeamEntry; close: () => void }
   const info = data?.registration
   const values = [
     ['E-mail', person.email],
-    ['Atividade', person.activity && activityLabel(person.activity, person.crp)],
+    [person.role === 'professional' ? 'Atividade' : 'Atividade anterior (histórico)', person.activity && activityLabel(person.activity, person.crp)],
     ['CPF', formatCpf(info?.cpf)],
     ['Nascimento', info?.birth_date?.split('-').reverse().join('/')],
     ['Celular / WhatsApp', formatPhone(info?.mobile)],

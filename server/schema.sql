@@ -488,7 +488,7 @@ CREATE OR REPLACE VIEW account_access AS
    p.crp,p.activity,o.name AS organization_name,o.plan,o.billing_blocked,o.billing_grace_until
  FROM accounts a LEFT JOIN memberships m ON m.account_id=a.id
  LEFT JOIN organizations o ON o.id=m.organization_id
- LEFT JOIN professional_profiles p ON p.organization_id=m.organization_id AND p.account_id=m.account_id
+ LEFT JOIN professional_profiles p ON p.organization_id=m.organization_id AND p.account_id=m.account_id AND m.role IN ('owner','professional')
  WHERE a.active AND (a.role='admin' OR (a.role='member' AND m.active AND o.active
   AND (m.role IN ('secretary','manager') OR p.account_id IS NOT NULL)));
 

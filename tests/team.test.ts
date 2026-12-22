@@ -6,7 +6,7 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fixture, seedOffice, seedSession } from './fixture.ts'
 import { initialize } from '../server/db.ts'
-import { tokenHash } from '../server/auth.ts'
+import { hashPassword, tokenHash } from '../server/auth.ts'
 import type { TeamList } from '../contracts.ts'
 
 const secret = () => randomBytes(20).toString('hex')
@@ -40,7 +40,7 @@ async function setup(t: TestContext, offline = false) {
     url: string,
     token: string,
     payload?: object,
-    method: 'POST' | 'GET' | 'PATCH' = payload ? 'POST' : 'GET',
+    method: 'POST' | 'GET' | 'PATCH' | 'PUT' = payload ? 'POST' : 'GET',
   ) =>
     app.inject({
       url: '/api/' + url,
@@ -94,6 +94,89 @@ async function setup(t: TestContext, offline = false) {
     },
   }
 }
+
+test('Função ativa governa Meu Perfil e habilitação; dados profissionais históricos sobrevivem à secretaria e gestão', async (t) => {
+  const { app, db, call, login, accept, next, list, a, b, office } = await setup(t)
+  const person = { name: 'Profissional fictício', email: 'perfil-historico@example.test', role: 'professional', activity: 'psychology', crp: '11/777' }
+  const password = secret()
+  assert.equal((await call(path, a, person)).statusCode, 202)
+  assert.equal((await accept(await next(), 'professional', password)).statusCode, 200)
+  const signedIn = async () => {
+    const r = await login(person.email, password)
+    assert.equal(r.statusCode, 200, r.body)
+    return r.cookies[0].value
+  }
+  let token = await signedIn()
+  const read = async () => {
+    const r = await call('profile', token)
+    assert.equal(r.statusCode, 200, r.body)
+    return r.json()
+  }
+  const p = await read()
+  assert.equal(p.activity, 'psychology')
+  const initial = { name: p.name, phone: '', display_name: 'Nome público fictício', specialties: 'Área fictícia A', crp: p.crp, revision: p.profile_revision, password }
+  assert.equal((await call('profile', token, initial, 'PUT')).statusCode, 200)
+  const member = (await list()).members[0]
+  const admission = await call('patients?professional_id=self', token, { name: 'Paciente fictício', email: 'paciente-papel@example.test', frequency: 'Avulsa' })
+  assert.equal(admission.statusCode, 201, admission.body)
+  const patient = admission.json()
+  await db.query('UPDATE patients SET portal_password=$1 WHERE id=$2', [await hashPassword(password), patient.id])
+  const portal = await app.inject({ method:'POST',url:'/api/portal/login',payload:{ email: patient.email,password,psychologist_id:office.psychologist_id },headers:{'x-psique':'1'} })
+  assert.equal(portal.statusCode,200,portal.body)
+  const portalToken = portal.cookies[0].value
+  const portalProfile = () => app.inject({url:'/api/portal/me',cookies:{psique_patient:portalToken}})
+  assert.equal((await portalProfile()).statusCode,200)
+  const snapshot = async () => (await db.query(
+    'SELECT activity,crp,display_name,specialties FROM professional_profiles WHERE organization_id=$1 AND account_id=$2',
+    [office.psychologist_id, member.id],
+  )).rows[0]
+  const history = await snapshot()
+  async function change(role: string, fields: object = {}) {
+    const m = (await list()).members[0]
+    assert.equal(m.id, member.id)
+    assert.equal((await call('team/members/' + m.id + '/invite', a, { revision: m.revision, role, ...fields })).statusCode, 202)
+    assert.equal((await call('profile', token)).statusCode, 401)
+    assert.equal((await call('me', token)).statusCode, 401)
+    assert.equal((await accept(await next(), role)).statusCode, 200)
+    token = await signedIn()
+  }
+  for (const role of ['secretary', 'manager']) {
+    await change(role)
+    const current = await read()
+    const basic = { name: current.name, phone: '47999999999', revision: current.profile_revision }
+    // Mesmo com senha correta, o vínculo administrativo não autoriza o campo profissional.
+    for (const patch of [{ specialties: 'Modificação indevida' }, { crp: '11/778' }, { display_name: 'Nome público indevido' }]) {
+      const invalid = await call('profile', token, { ...basic, ...patch, password }, 'PUT')
+      assert.equal(invalid.statusCode, 403, invalid.body)
+      assert.deepEqual(await snapshot(), history)
+    }
+    for (const k of ['activity', 'crp', 'display_name', 'specialties']) assert.equal(current[k], null, k)
+    const me = (await call('me', token)).json()
+    assert.equal(me.membership_role, role)
+    assert.equal(me.activity, null)
+    assert.equal(me.crp, null)
+    assert.equal((await call('profile/verification', token)).statusCode, 403)
+    assert.equal((await call('patients?professional_id=self', token)).statusCode, 403)
+    const patients = await call('patients?professional_id=' + member.id, a)
+    assert.equal(patients.statusCode,200)
+    assert.ok(patients.json().some((v:{id:string})=>v.id===patient.id))
+    assert.equal((await portalProfile()).statusCode,200)
+    assert.equal((await call('team/' + member.id + '/record', b)).statusCode, 404)
+    assert.equal((await call('profile', token, basic, 'PUT')).statusCode, 200)
+    assert.equal((await read()).phone, '+5547999999999')
+    assert.deepEqual(await snapshot(), history)
+  }
+  await change('professional', { activity: person.activity, crp: person.crp })
+  assert.deepEqual(await snapshot(), history)
+  const restored = await read()
+  for (const k of ['activity', 'crp', 'display_name', 'specialties']) assert.equal(restored[k], history[k], k)
+  assert.equal(restored.phone, '+5547999999999')
+  const recovered = await call('patients?professional_id=self', token)
+  assert.equal(recovered.statusCode,200)
+  assert.ok(recovered.json().some((v:{id:string})=>v.id===patient.id))
+  assert.equal((await portalProfile()).statusCode,200)
+  assert.equal((await call('profile/verification', token)).statusCode, 200)
+})
 
 test('Ficha do integrante acompanha convite e vínculo somente para o titular do consultório', async (t) => {
   const { db, call, list, login, accept, check, next, a, b } = await setup(t)

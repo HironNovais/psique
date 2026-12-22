@@ -91,7 +91,7 @@ export async function current(db: Pool, request: FastifyRequest, today: string, 
            ELSE false END AS billing_blocked,
       CASE WHEN a.membership_role='owner' THEN a.billing_grace_until::text END AS grace_until
       FROM account_access a JOIN accounts i ON i.id=a.id
-      LEFT JOIN professional_profiles p ON p.account_id=a.id AND p.organization_id=a.organization_id
+      LEFT JOIN professional_profiles p ON p.account_id=a.id AND p.organization_id=a.organization_id AND a.membership_role IN ('owner','professional')
       JOIN sessions s ON s.account_id=a.id AND s.version=a.session_version
        AND s.organization_id IS NOT DISTINCT FROM a.organization_id
       WHERE s.token_hash=$1 AND s.expires_at>now() AND NOT i.activation_pending`,

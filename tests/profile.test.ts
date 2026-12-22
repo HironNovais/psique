@@ -90,6 +90,13 @@ test('Meu Perfil: identidade própria, reautenticação, organização, e-mail c
   assert.equal(q.phone, '+5547999999999')
   assert.equal(q.identity_revision, 2)
   assert.equal((await call('profile', a, 'PUT', { ...info, password })).statusCode, 409)
+  const specialization = {name:q.name, phone:q.phone, specialties:'Outra área declarada', revision:q.profile_revision}
+  assert.equal((await call('profile',a,'PUT',specialization)).statusCode,403)
+  assert.equal((await call('profile',a,'PUT',{...specialization,password})).statusCode,200)
+  const changedSpecialty = (await call('profile',a)).json()
+  assert.equal(changedSpecialty.identity_revision,q.identity_revision+1)
+  assert.equal(changedSpecialty.specialties,specialization.specialties)
+
   const office = {
     name: 'Consultório de teste',
     legal_name: 'Pessoa fictícia',
