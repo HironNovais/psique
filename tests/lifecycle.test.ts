@@ -52,6 +52,8 @@ async function setup(t: TestContext, independent?: ReturnType<typeof fakeReceive
         due: now.slice(0, 10),
         version: 1,
         cents: 9200,
+        payer_name: 'Pagador Exemplo',
+        payer_email: 'pagador@example.test',
         consent: 'monthly-v1',
         previous,
       },
@@ -331,6 +333,12 @@ test('Pix direto indisponível bloqueia cadastro e boleto liquidado via Pix conv
   p.directPix = false
   assert.equal((await buy('PIX')).statusCode, 400)
   assert.equal(fake.control.customers, 0)
+  const payload = { method: 'BOLETO', document: '12345678909', due: '2032-01-31',
+    version: 1, cents: 9200, consent: 'monthly-v1', payer_name: 'Pagador Legal', payer_email: 'pagador@example.test' }
+  for (const invalid of [{payer_name:''},{payer_email:'errado'},{payer_phone:'119999'}]) {
+    assert.equal((await send('subscription/order', {...payload,...invalid})).statusCode,400)
+  }
+  assert.equal(fake.control.customers, 0)
   assert.equal((await db.query('SELECT FROM platform_orders')).rowCount, 0)
   const order = await buy('BOLETO')
   assert.equal(order.statusCode, 201)
@@ -338,6 +346,8 @@ test('Pix direto indisponível bloqueia cadastro e boleto liquidado via Pix conv
   assert.equal(fake.control.customers, 1)
   assert.equal(fake.control.subscriptions, 1)
   assert.equal(fake.subscriptions.get('sub_test1')!.billingType, 'BOLETO')
+  assert.equal((await info()).payer_name, 'Pagador Exemplo')
+  assert.equal((await info()).payer_type, 'CPF')
   const bill = fake.invoices.get('sub_test1')![0]
   const initial = (await info()).invoices[0]
   assert.ok(initial.initial && initial.payable && !initial.viewable)

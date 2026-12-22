@@ -38,7 +38,16 @@ async function setup(t: TestContext, anchor = '20') {
   const buy = (user: string, version = 1, cents = 9000) =>
     call(
       'subscription/order',
-      { due: day, version, cents, document: '12345678909', method: 'PIX', consent: 'monthly-v1' },
+      {
+        due: day,
+        version,
+        cents,
+        document: '12345678909',
+        method: 'PIX',
+        payer_name: 'Pagador Exemplo',
+        payer_email: 'pagador@example.test',
+        consent: 'monthly-v1',
+      },
       user,
     )
   assert.equal((await buy('a')).statusCode, 201)

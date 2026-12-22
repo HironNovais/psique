@@ -13,7 +13,9 @@ export function checkEnvironment(env: NodeJS.ProcessEnv) {
       'GOOGLE_TOKEN_KEY',
     ) ||
     !complete('ASAAS_PLATFORM_ENV', 'ASAAS_PLATFORM_KEY', 'ASAAS_PLATFORM_WEBHOOK_TOKEN') ||
-    (env.ASAAS_PLATFORM_CHECKOUT_RETURN && !env.ASAAS_PLATFORM_ENV) ||
+    ((env.ASAAS_PLATFORM_CHECKOUT_RETURN || env.ASAAS_PLATFORM_DIRECT_PIX) &&
+      !env.ASAAS_PLATFORM_ENV) ||
+    !['true', 'false'].includes(env.ASAAS_PLATFORM_DIRECT_PIX || 'false') ||
     ((env.ASAAS_RECEIVER_ORIGIN || env.ASAAS_RECEIVER_ALERT_EMAIL) && !env.ASAAS_RECEIVER_ENV) ||
     (env.ASAAS_RECEIVER_ENV && env.ASAAS_PLATFORM_ENV !== env.ASAAS_RECEIVER_ENV) ||
     (env.LOCAL_CHARGE_SIMULATION === 'true' &&

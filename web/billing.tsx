@@ -446,6 +446,7 @@ function Order({
   const [method, choose] = useState<keyof typeof methods>(offer.directPix ? 'PIX' : 'BOLETO')
   const [accepted, accept] = useState(false)
   const [cnpj, setCnpj] = useState(false)
+  const [payerName, setPayerName] = useState(offer.payerDefaults?.name ?? '')
   const [documentValue, setDocumentValue] = useState('')
   const [touched, setTouched] = useState(false)
   const size = cnpj ? 14 : 11
@@ -498,7 +499,7 @@ function Order({
             }}
           >
             {offer.directPix && <option value="PIX">Pix</option>}
-            <option value="BOLETO">{offer.directPix ? 'Boleto' : 'Boleto com opção de Pix'}</option>
+            <option value="BOLETO">Boleto</option>
             {offer.card && <option value="CREDIT_CARD">Cartão de crédito</option>}
           </select>
         </label>
@@ -509,14 +510,26 @@ function Order({
           </p>
         ) : method === 'BOLETO' && !offer.directPix ? (
           <p>
-            Ao confirmar, você irá para a fatura do Asaas. Pague por boleto ou Pix, se disponível.
-            Não há débito automático.
+            Ao confirmar, você irá para a fatura do Asaas. O método contratado é boleto; a opção Pix
+            não está confirmada nesta conta. Não há débito automático.
           </p>
         ) : (
           <p>
             Ao confirmar, você irá para a fatura do Asaas. Pague por {methods[method]} a cada mês.
           </p>
         )}
+        {form.field('payer_name', 'Nome civil ou razão social do pagador', {
+          value: payerName,
+          onChange: (event) => { setPayerName(event.target.value); accept(false) },
+        })}
+        {form.field('payer_email', 'E-mail do pagador', {
+          type: 'email',
+          defaultValue: offer.payerDefaults?.email ?? '',
+        })}
+        {form.field('payer_phone', 'Telefone do pagador (opcional)', {
+          type: 'tel',
+          required: false,
+        })}
         <div className="orderDocument">
           <div>
             <label htmlFor="document-kind">Tipo</label>
@@ -526,6 +539,8 @@ function Order({
               value={kind}
               onChange={(event) => {
                 setCnpj(event.target.value === 'CNPJ')
+                setPayerName(event.target.value === 'CNPJ' ? '' : offer.payerDefaults?.name ?? '')
+                accept(false)
                 setDocumentValue('')
                 setTouched(false)
                 form.clearFieldError('document')
@@ -536,7 +551,7 @@ function Order({
             </select>
           </div>
           <div className="field">
-            <label htmlFor="document">{kind} do titular</label>
+            <label htmlFor="document">{kind} do pagador</label>
             <input
               key={kind}
               name="document"
@@ -570,8 +585,8 @@ function Order({
           </div>
         </div>
         <p>
-          O documento é enviado ao Asaas para criar o cadastro de cobrança. O Psique não guarda o
-          número.
+          Confira se o nome legal corresponde ao documento do pagador. O documento é enviado ao
+          Asaas; o Psique não guarda o número.
         </p>
         {offer.accounts[0].trial?.state === 'active' && (
           <p className="notice">
@@ -595,7 +610,7 @@ function Order({
           <button type="button" disabled={form.pending} onClick={close}>
             Cancelar
           </button>
-          <button className="primary" disabled={!valid || !accepted || form.pending}>
+          <button className="primary" disabled={!valid || !payerName.trim() || !accepted || form.pending}>
             {form.pending ? 'Solicitando…' : 'Confirmar contratação'}
           </button>
         </div>
@@ -824,6 +839,11 @@ function OrderStatus({
   return (
     <div className="offerInfo">
       {a.method && <p>Forma de pagamento · {methods[a.method]}</p>}
+      {a.payer_name && (
+        <p>
+          Pagador · {a.payer_name} ({a.payer_type})
+        </p>
+      )}
       {a.stopping ? (
         <EndStatus account={a} />
       ) : a.checkout ? (
@@ -832,12 +852,7 @@ function OrderStatus({
             Conclua no Asaas até {new Date(a.checkout_expires!).toLocaleString('pt-BR')}. O acesso
             depende da confirmação da fatura.
           </p>
-          <a
-            target="_blank"
-            rel="noreferrer"
-            className="button primary"
-            href={'/api/subscription/checkout/' + a.checkout}
-          >
+          <a className="button primary" href={'/api/subscription/checkout/' + a.checkout}>
             Abrir checkout do Asaas <ExternalLink />
           </a>
         </>
@@ -845,7 +860,7 @@ function OrderStatus({
         <p>
           O Asaas cadastrou o pagador, mas recusou a contratação. Nenhuma fatura foi gerada.
           {a.method === 'PIX'
-            ? ' Na nova contratação, escolha boleto e confira se a fatura oferece Pix.'
+            ? ' Escolha outro meio em uma nova contratação; Pix não foi aceito.'
             : ' Consulte o suporte antes de tentar novamente.'}
         </p>
       ) : a.status && a.status !== 'ACTIVE' ? (

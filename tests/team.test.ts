@@ -112,7 +112,7 @@ test('Ficha do integrante acompanha convite e vínculo somente para o titular do
   const payload = {
     ...invite,
     ...details,
-    cpf: '111.111.111-11',
+    cpf: '123.456.789-09',
     mobile: '(11) 99999-1111',
     landline: '(11) 3333-1111',
     fee: '125,25',
@@ -131,7 +131,7 @@ test('Ficha do integrante acompanha convite e vínculo somente para o titular do
   const expected = {
     registration: {
       ...details,
-      cpf: '11111111111',
+      cpf: '12345678909',
       mobile: '+5511999991111',
       landline: '+551133331111',
       fee_cents: 12525,
@@ -146,7 +146,7 @@ test('Ficha do integrante acompanha convite e vínculo somente para o titular do
   assert.equal((await record(id, b)).statusCode, 404)
   assert.doesNotMatch(
     JSON.stringify(pending) + (await check(initial)).body,
-    /registration|11111111111|workplace/,
+    /registration|12345678909|workplace/,
   )
   assert.equal((await call(path + '/' + id + '/resend', a, { revision })).statusCode, 202)
   const password = secret()

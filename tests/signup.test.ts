@@ -449,6 +449,8 @@ test('Pix durante a avaliação preserva o teste até o pagamento e não o reati
     version: 1,
     cents: 8990,
     due: '2032-02-09',
+    payer_name: 'Pagador Exemplo',
+    payer_email: 'pagador@example.test',
     consent: 'monthly-v1',
   }
   const buy = () => call('subscription/order', owner, order)
@@ -487,6 +489,8 @@ test('Preço vigente e contratação Pix no limite exato, perda de resposta, pro
     version: 1,
     cents: 10990,
     due: '2032-02-29',
+    payer_name: 'Pagador Exemplo',
+    payer_email: 'pagador@example.test',
     consent: 'monthly-v1',
   }
   const setPrice = (version: number, amount: string, user = root) =>
@@ -593,6 +597,8 @@ test('Checkout de cartão separado da liquidação, webhooks autenticados, expir
     method: 'CREDIT_CARD',
     due: '2032-02-29',
     document: cpf,
+    payer_name: 'Pagador Exemplo',
+    payer_email: 'pagador@example.test',
     consent: 'monthly-v1',
     cents: 7900,
   }
@@ -714,6 +720,8 @@ test('Boleto requer preço e aceite do titular. Recusa definitiva de cadastro pe
     cents: 8600,
     version: 1,
     due: '2032-01-30',
+    payer_name: 'Pagador Exemplo',
+    payer_email: 'pagador@example.test',
     consent: 'monthly-v1',
   }
   const buy = (user = 'titular') => call('subscription/order', user, order)
@@ -762,6 +770,8 @@ test('Recuperação tardia de cliente não cria recorrência com vencimento pass
     cents: 8600,
     version: 1,
     due: '2032-01-30',
+    payer_name: 'Pagador Exemplo',
+    payer_email: 'pagador@example.test',
     consent: 'monthly-v1',
   }
   assert.equal((await call('subscription/order', 'titular', order)).statusCode, 202)

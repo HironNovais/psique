@@ -200,6 +200,7 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
     { cpf: '1234567890' },
     { cpf: '123456789012' },
     { cpf: '1234567890a' },
+    { cpf: '000.000.000-00' },
     { photo: 'data:image/jpeg;base64,AAAA' },
     { emergency_name: 'Sem telefone' },
     { mobile: '0000' },
@@ -213,7 +214,7 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
       portal,
       {
         ...personal,
-        cpf: '000.000.000-00',
+        cpf: '123.456.789-09',
         mobile: '(11) 98888-1234',
         birth_date: '2000-02-29',
         address: 'Rua de Teste, 23',
@@ -224,7 +225,7 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
     ),
     200,
   )
-  assert.equal(record.registration.cpf, '00000000000')
+  assert.equal(record.registration.cpf, '12345678909')
   assert.equal((await call(chat + self, p)).headers.location, 'https://wa.me/5511988881234')
   assert.equal((await call(chat + target, a)).statusCode, 302)
   await status(call(chat, b), 404)

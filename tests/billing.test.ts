@@ -60,21 +60,31 @@ test('Asaas com transporte injetado, busca exata, paginação e destinos confiá
     { data: [item], hasMore: true },
     { data: [{ ...item, id: 'pay_two' }], hasMore: false },
   )
-  assert.equal(await provider.customer(plan.reference, 'Teste', input.document), plan.customer)
+  assert.equal(await provider.customer(plan.reference, 'Pagador Legal', input.document, 'payer@example.test', '+5547999991234'), plan.customer)
   assert.equal(provider.directPix, false)
   assert.equal(await provider.customer(plan.reference), plan.customer)
   await assert.rejects(provider.subscribe(plan))
-  assert.equal(await provider.subscribe({ ...plan, method: 'PIX' }), sub.id)
+  await assert.rejects(provider.subscribe({ ...plan, method: 'PIX' }))
+  assert.equal(asaas('production', 'local', 'fake').directPix, false)
+  assert.equal(await provider.subscribe({ ...plan, method: 'BOLETO' }), sub.id)
   assert.equal(await provider.find(plan), sub.id)
   await assert.rejects(provider.find(plan))
   assert.equal((await provider.get(sub.id)).value, 13725)
   assert.equal((await provider.invoices(sub.id)).length, 2)
-  assert.equal(JSON.parse(String(requests[0].init.body)).notificationDisabled, true)
+  assert.deepEqual(JSON.parse(String(requests[0].init.body)), {
+    name: 'Pagador Legal', cpfCnpj: input.document, email: 'payer@example.test',
+    mobilePhone: '47999991234', externalReference: plan.reference, notificationDisabled: true,
+  })
+  const explicitlyEnabled = asaas('production', 'local', 'fake', async (_, init) => {
+    assert.equal(JSON.parse(String(init?.body)).billingType, 'PIX')
+    return Response.json({ ...sub, billingType: 'PIX' })
+  }, undefined, true)
+  assert.equal(await explicitlyEnabled.subscribe({ ...plan, method: 'PIX' }), sub.id)
   assert.deepEqual(JSON.parse(String(requests[2].init.body)), {
     customer: client.id,
     value: 137.25,
     cycle: 'MONTHLY',
-    billingType: 'PIX',
+    billingType: 'BOLETO',
     pixAutomaticAuthorizationMode: 'DISABLED',
     nextDueDate: input.due,
     externalReference: plan.reference,
@@ -154,6 +164,9 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
   const bills = invoices.get('sub_test1')!
   const first = bills[0]
   assert.equal((await call(invoice, a.token)).headers.location, first.invoiceUrl)
+  first.status = 'RECEIVED'
+  assert.equal((await call(invoice, a.token)).statusCode, 404)
+  first.status = 'PENDING'
   const patient = 'patient'
   await db.query(
     `WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
@@ -300,6 +313,8 @@ test('Sem configuração a plataforma não inicia cobranças nem recebe eventos'
       '/api/subscription/order',
       {
         method,
+        payer_name: 'Pagador Exemplo',
+        payer_email: 'pagador@example.test',
         consent: 'monthly-v1',
         document: input.document,
         due: input.due,

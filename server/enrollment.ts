@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { z } from 'zod'
-import { subscriptionOrder, type Profile } from '../contracts.ts'
+import { subscriptionOrder, subscriptionPayer, type Profile } from '../contracts.ts'
 import { tokenHash } from './auth.ts'
 import { ownerWrite, transaction } from './owner-access.ts'
 import { Refused, safeCheckout, customerId, type Platform } from './asaas.ts'
@@ -14,7 +14,7 @@ const change = z.strictObject({
   amount: subscriptionOrder.shape.amount,
   reason: z.string().trim().min(3, 'Informe o motivo.').max(200),
 })
-const confirm = z.strictObject({
+const confirm = subscriptionPayer.extend({
   version: z.int().positive(),
   cents: z.int().positive(),
   due: z.iso.date(),
@@ -74,9 +74,12 @@ export function enrollmentRoutes(
     if (!provider || (data.method === 'CREDIT_CARD' && !provider.checkout))
       return reply.code(503).send({ message: 'Meio de pagamento indisponível.' })
     if (data.method === 'PIX' && !provider.directPix)
-      return reply.code(400).send({
-        message: 'Pix direto indisponível para assinaturas. Atualize a página e escolha boleto.',
-      })
+      return reply
+        .code(400)
+        .send({
+          message:
+            'Pix direto não está habilitado nesta conta. Atualize a página e escolha outro meio explicitamente.',
+        })
     const reference = 'psique-a-' + randomUUID()
     const reserved = await ownerWrite(db, org, req, async (tx, actor) => {
       const current = await tx.query(
@@ -99,8 +102,8 @@ export function enrollmentRoutes(
       )
       if (!result.rowCount) return false
       await tx.query(
-        `INSERT INTO platform_orders(reference,psychologist_id,owner_id,environment,method,version,cents,due,accepted_at,terms)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        `INSERT INTO platform_orders(reference,psychologist_id,owner_id,environment,method,version,cents,due,accepted_at,terms,payer_name,payer_type)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
         [
           reference,
           org,
@@ -112,6 +115,8 @@ export function enrollmentRoutes(
           data.due,
           now,
           data.consent,
+          data.payer_name,
+          data.document.length === 11 ? 'CPF' : 'CNPJ',
         ],
       )
       if (data.method === 'CREDIT_CARD')
@@ -122,14 +127,16 @@ export function enrollmentRoutes(
       return result.rows[0].ticket as string
     })
     if (!reserved)
-      return reply.code(409).send({
-        message: 'Confira a proposta vigente e se já há uma assinatura em andamento.',
-      })
+      return reply
+        .code(409)
+        .send({ message: 'Confira a proposta vigente e se já há uma assinatura em andamento.' })
     try {
       const customer = await provider.customer(
         reference,
-        user.organization_name || user.name,
+        data.payer_name,
         data.document,
+        data.payer_email,
+        data.payer_phone,
       )
       await linkCustomer(db, org, customer, reference)
     } catch (e) {
@@ -140,7 +147,10 @@ export function enrollmentRoutes(
         )
         return reply
           .code(400)
-          .send({ message: 'Cadastro recusado pelo Asaas. Confira os dados do titular.' })
+          .send({
+            message:
+              'Cadastro recusado pelo Asaas. Confira o nome legal, documento e contatos do pagador.',
+          })
       }
       await db.query(
         "UPDATE platform_subscriptions SET failed=true WHERE reference=$1 AND phase='customer'",

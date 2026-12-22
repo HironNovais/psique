@@ -745,6 +745,8 @@ CREATE TABLE IF NOT EXISTS platform_orders (
  FOREIGN KEY(psychologist_id,owner_id) REFERENCES memberships(organization_id,account_id),
  UNIQUE(psychologist_id,reference)
 );
+ALTER TABLE platform_orders ADD COLUMN IF NOT EXISTS payer_name text;
+ALTER TABLE platform_orders ADD COLUMN IF NOT EXISTS payer_type text CHECK(payer_type IN ('CPF','CNPJ'));
 CREATE TABLE IF NOT EXISTS platform_checkouts (
  reference text PRIMARY KEY REFERENCES platform_orders(reference),
  checkout_id uuid UNIQUE,

@@ -334,8 +334,10 @@ export const patientDetails = z
       .trim()
       .max(16)
       .transform((v) => v.replace(/[.\s-]/g, ''))
-      // Na ficha do paciente, a conferência dos dígitos verificadores fica para uma etapa futura.
-      .refine((v) => !v || /^\d{11}$/.test(v), 'Informe os 11 números do CPF ou deixe em branco.'),
+      .refine(
+        (v) => !v || (/^\d{11}$/.test(v) && validTaxId(v)),
+        'Confira os dígitos do CPF ou deixe em branco.',
+      ),
     birth_date: z.union([z.literal(''), z.iso.date()], 'Informe uma data válida.'),
     mobile: contactNumber,
     landline: contactNumber,
@@ -362,6 +364,11 @@ export type PatientRecord = {
   registration: PatientDetails
   profile_revision: number
 }
+export const subscriptionPayer = z.strictObject({
+  payer_name: name.refine((v) => !/[\x00-\x1f]/.test(v), 'Confira o nome legal do pagador.'),
+  payer_email: email,
+  payer_phone: contactNumber.refine((v) => !v || v.startsWith('+55'), 'Informe um telefone brasileiro com DDD.').optional(),
+})
 export const subscriptionOrder = z.strictObject({
   document: taxId,
   amount: fee.refine((c) => c > 0, 'Informe um valor maior que zero.'),
@@ -419,6 +426,8 @@ export type Membership = {
   review_checkout: string | null
   review: { action: string; note: string; date: string } | null
   method: 'PIX' | 'BOLETO' | 'CREDIT_CARD' | null
+  payer_name?: string | null
+  payer_type?: string | null
   converted: boolean
   checkout: string | null
   checkout_state: string | null
@@ -444,6 +453,7 @@ export type Membership = {
 }
 export type Finance = {
   directPix: boolean
+  payerDefaults?: { name: string; email: string }
   sandbox: boolean
   price: Price | null
   notices: PriceNotice[]

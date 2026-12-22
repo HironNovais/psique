@@ -71,7 +71,13 @@ export type Platform = {
   cancelCheckout: (id: string, reference: string) => Promise<'CANCELED' | 'EXPIRED'>
   mode: 'sandbox' | 'production'
   webhook: string
-  customer: (ref: string, name?: string, document?: string) => Promise<string>
+  customer: (
+    ref: string,
+    name?: string,
+    document?: string,
+    email?: string,
+    phone?: string,
+  ) => Promise<string>
   checkout?: (plan: Plan) => Promise<{ id: string; link: string }>
   checkoutPayments: (id: string) => Promise<Invoice[]>
   subscribe: (plan: Plan) => Promise<string>
@@ -120,6 +126,7 @@ export function asaas(
   webhook: string,
   http: typeof fetch = fetch,
   callback?: string,
+  directPix = false,
 ): Platform {
   const base =
     (mode === 'sandbox' ? 'https://api-sandbox.asaas.com' : 'https://api.asaas.com') + '/v3/'
@@ -167,8 +174,8 @@ export function asaas(
   return {
     mode,
     webhook,
-    // A conta de homologação recusou PIX em POST /subscriptions (invalid_billingType).
-    directPix: mode !== 'sandbox',
+    // A capacidade é opt-in por conta/ambiente após homologação, nunca inferida do host.
+    directPix,
     async walletForSeparation(candidate) {
       if (candidate === key || candidate === webhook) throw new Error('Credencial reservada')
       return request('wallets/')
@@ -222,12 +229,14 @@ export function asaas(
         })
         .parse(await request('checkouts/' + target + '/cancel', {})).status
     },
-    async customer(ref, name, document) {
+    async customer(ref, name, document, email, phone) {
       const row = client.parse(
         document && name
           ? await request('customers', {
               name,
               cpfCnpj: document,
+              ...(email ? { email } : {}),
+              ...(phone ? { [phone.length === 14 ? 'mobilePhone' : 'phone']: phone.slice(3) } : {}),
               externalReference: ref,
               notificationDisabled: true,
             })
@@ -281,7 +290,7 @@ export function asaas(
         ).data
     },
     async subscribe(plan) {
-      if (plan.method !== 'PIX' && plan.method !== 'BOLETO')
+      if ((plan.method !== 'PIX' || !directPix) && plan.method !== 'BOLETO')
         throw new Error('Selecione Pix ou boleto para a fatura.')
       return match(
         await request('subscriptions', {
@@ -336,5 +345,12 @@ export function platformFromEnv(): Platform | null {
       new URL(callback).href !== callback)
   )
     throw new Error('Revise o retorno HTTPS da assinatura.')
-  return asaas(mode === 'production' ? 'production' : 'sandbox', key, token, fetch, callback)
+  return asaas(
+    mode === 'production' ? 'production' : 'sandbox',
+    key,
+    token,
+    fetch,
+    callback,
+    process.env.ASAAS_PLATFORM_DIRECT_PIX === 'true',
+  )
 }

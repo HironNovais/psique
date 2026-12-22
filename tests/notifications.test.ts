@@ -96,6 +96,8 @@ async function setup(t: TestContext, delivery?: (d: Delivery) => Delivery) {
       version: 1,
       cents: 9000,
       document: '12345678909',
+      payer_name: 'Pagador Exemplo',
+      payer_email: 'pagador@example.test',
       consent: 'monthly-v1',
     })
     assert.equal(res.statusCode, 201, res.body)
