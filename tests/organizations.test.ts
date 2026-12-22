@@ -120,6 +120,8 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
     )
   }
   const before = await snapshot(tables)
+  for (const name of ['patient_charges','simulated_payments'])
+    for (const {record} of before[tables.indexOf(name)]) record.method='pix'
   for (const { record } of before[tables.indexOf('leads')]) record.revision = 1
   for (const { record } of before[tables.indexOf('patient_charges')]) record.source = 'simulation'
   for (const { record } of before[tables.indexOf('patients')])
@@ -149,6 +151,8 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
   for (const { record } of before[tables.indexOf('platform_invoices')]) {
     record.notice_verified = null
     record.settlement_method = null
+    record.refunded_cents=0
+    record.refund_pending=false
   }
   await initialize(db)
   assert.deepEqual(await snapshot(tables), before)

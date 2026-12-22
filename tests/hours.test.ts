@@ -266,7 +266,7 @@ test('Fuso local, transições DST, cobrança registrada, portal, Meet manual e 
         appointment_id: id,
         patient_id: a.patient_id,
         revision: 2,
-        method: 'Pix',
+        method: 'pix',
         amount: '125',
         due: '2032-03-08',
       })

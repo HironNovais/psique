@@ -60,8 +60,8 @@ export async function stopCheckout(
 }
 
 const due = (i: Invoice) => i.originalDueDate ?? i.dueDate
-const paid = (i: Invoice) => ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH'].includes(i.status)
-const removed = (i: Invoice) => i.deleted || i.status === 'DELETED'
+const paid = (i: Invoice) => ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH'].includes(remoteInvoiceState(i))
+const removed = (i: Invoice) => remoteInvoiceState(i) === 'DELETED'
 const invalid = () => new Error('Encerramento em revisão')
 
 // Não há DELETE de assinatura. Releia toda cobrança candidata por ID antes
@@ -170,7 +170,7 @@ export async function stopRenewal(
       continue
     }
     const eligible = (b: Invoice) =>
-      b.status === 'PENDING' &&
+      remoteInvoiceState(b) === 'PENDING' &&
       !b.paymentDate &&
       !b.clientPaymentDate &&
       !removed(b) &&

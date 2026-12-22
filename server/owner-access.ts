@@ -4,7 +4,9 @@ import { tokenHash } from './auth.ts'
 
 // Releitura após a espera pela organização, com locks até o fim da escrita.
 // O cookie determina a identidade. O UUID autorizado não basta por si só.
-export async function requireOwner(tx: PoolClient, org: string, req: FastifyRequest) {
+export async function requireOwner(
+  tx: PoolClient, org: string, req: FastifyRequest, lock = true,
+) {
   const {
     rows: [actor],
   } = await tx.query<{ id: string; version: number }>(
@@ -14,8 +16,7 @@ export async function requireOwner(tx: PoolClient, org: string, req: FastifyRequ
  JOIN sessions s ON s.account_id=a.id AND s.organization_id=m.organization_id
  JOIN professional_profiles p ON p.organization_id=m.organization_id AND p.account_id=m.account_id
  WHERE m.organization_id=$1 AND s.token_hash=$2 AND s.version=a.session_version
- AND s.expires_at>clock_timestamp() AND a.active AND m.active AND m.role='owner'
- FOR SHARE OF m,a,s,p`,
+ AND s.expires_at>clock_timestamp() AND a.active AND m.active AND m.role='owner'` + (lock ? ' FOR SHARE OF m,a,s,p' : ''),
     [org, tokenHash(req.cookies.psique ?? '')],
   )
   if (!actor) throw Object.assign(new Error('Acesso revogado'), { statusCode: 403 })

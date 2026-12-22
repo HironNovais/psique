@@ -4,7 +4,8 @@ import { applyRate, reserveRate, rateJob, recordRate } from './repricing.ts'
 import { deliverNotices } from './pricing.ts'
 import { stopping, stopRenewal, stopCheckout, finishStop, audit } from './termination.ts'
 import type { Pool, PoolClient } from 'pg'
-import { activeCompetences, anchored, invoiceCompetence, knownState, payableInvoice, remoteInvoiceState, reversingInvoice, settledInvoice, stateConflict, terminalInvoice, type InvoiceReview, type KnownInvoice } from './platform-invoice-policy.ts'
+import { platformSyncKey } from './platform-lock.ts'
+import { activeCompetences, anchored, invoiceCompetence, knownState, payableInvoice, refundObservation, remoteInvoiceState, reversingInvoice, settledInvoice, stateConflict, terminalInvoice, type InvoiceReview, type KnownInvoice } from './platform-invoice-policy.ts'
 import {
   Refused,
   invoiceMethodMatches,
@@ -31,6 +32,15 @@ const fields = `psychologist_id,phase,reference,customer_id AS customer,subscrip
   (SELECT first_payment FROM platform_checkouts c WHERE c.reference=platform_subscriptions.reference) AS first_payment,
   EXISTS(SELECT FROM platform_conversions cv WHERE cv.psychologist_id=platform_subscriptions.psychologist_id AND cv.subscription_id=platform_subscriptions.subscription_id) AS converted`
 const invalid = () => new Error('A conciliação requer revisão.')
+
+function firstCheckoutPayment(row: Row, payments: Invoice[]) {
+  const item = payments[0]
+  if (payments.length !== 1 || !item ||
+      item.checkoutSession !== row.checkout_id || item.customer !== row.customer ||
+      item.billingType !== row.method || item.value !== row.cents ||
+      (item.originalDueDate ?? item.dueDate) !== row.due) return
+  return item
+}
 
 // O estado anterior ao POST fica confirmado no banco mesmo se o processo cair.
 // Só a transição prepared -> confirming permite um POST de assinatura.
@@ -117,7 +127,7 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
     ids.add(item.id)
   }
   const previous = (await tx.query<KnownInvoice>(
-    'SELECT payment_id,due::text,status,cents,paid_on::text,financial_verified,integrity_review,observed_status,settlement_method FROM platform_invoices WHERE psychologist_id=$1 AND subscription_id=$2',
+    'SELECT payment_id,due::text,status,cents,paid_on::text,financial_verified,integrity_review,observed_status,settlement_method,refunded_cents,refund_pending FROM platform_invoices WHERE psychologist_id=$1 AND subscription_id=$2',
     [owner,row.subscription_id],
   )).rows
   const old = new Map(previous.map(i=>[i.payment_id,i]))
@@ -130,8 +140,9 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
   // permite reconhecer outro instrumento único do MESMO contrato/competência.
   // O identificador inicial fica no histórico; checkout de cartão é imutável.
   const retiredFirst = !!first && row.method!=='CREDIT_CARD' && items.some(i=>i.id===first &&
-    invoiceCompetence(i,old.get(i.id))===row.due && terminalInvoice(remoteInvoiceState(i)) &&
-    !stateConflict(old.get(first)?.status??remoteInvoiceState(i),remoteInvoiceState(i)))
+    invoiceCompetence(i,old.get(i.id))===row.due && terminalInvoice(remoteInvoiceState(i,old.get(i.id))) &&
+    !refundObservation(i,old.get(i.id)).invalid &&
+    !stateConflict(old.get(first)?.status??remoteInvoiceState(i),remoteInvoiceState(i,old.get(i.id))))
   const dueById = new Map(items.map(i=>[i.id,invoiceCompetence(i,old.get(i.id))]))
   const amounts = row.method ? new Map<string,number>((await tx.query(
     'SELECT x.id,contract_cents($1,x.due,x.id) AS cents FROM unnest($2::text[],$3::date[]) x(id,due)',
@@ -140,10 +151,11 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
   let problem = false
   // Aplicar desfechos terminais antes de novas obrigações da mesma competência,
   // independente da ordem paginada devolvida pelo provedor.
-  const ordered = [...items].sort((a,b)=>Number(terminalInvoice(remoteInvoiceState(b)))-Number(terminalInvoice(remoteInvoiceState(a))))
+  const ordered = [...items].sort((a,b)=>Number(terminalInvoice(remoteInvoiceState(b,old.get(b.id))))-Number(terminalInvoice(remoteInvoiceState(a,old.get(a.id)))))
   for (const item of ordered) {
     const prior = old.get(item.id)
-    const observed = remoteInvoiceState(item), due = dueById.get(item.id)!
+    const refund=refundObservation(item,prior)
+    const observed = refund.state, due = dueById.get(item.id)!
     const verifiedMethod = !item.deleted && ['RECEIVED','CONFIRMED'].includes(observed) &&
       ['PIX','BOLETO','CREDIT_CARD'].includes(item.billingType??'') ? item.billingType! : null
     // Contrato legado não possui aceite versionado. Nova competência usa a
@@ -151,10 +163,11 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
     // valor histórico mesmo após mudança legítima da recorrência.
     const expected = row.method ? amounts.get(item.id) ?? null
       : prior?.financial_verified && prior.integrity_review!=='amount' ? prior.cents : legacyCents
-    const contradiction = prior && (stateConflict(prior.status,observed) ||
+    const refundRecovered=!!prior?.refund_pending && prior.refunded_cents===0 && refund.cancelled && settledInvoice(observed)
+    const contradiction = prior && ((!refundRecovered && stateConflict(prior.status,observed)) ||
       (prior.settlement_method && verifiedMethod && prior.settlement_method!==verifiedMethod))
     let review: InvoiceReview | null = null
-    if (contradiction) review='state_conflict'
+    if (contradiction || refund.invalid) review='state_conflict'
     else if (!anchored(row.due,due) || (prior && prior.due!==due) ||
       (first && !retiredFirst && due===row.due && item.id!==first && !terminalInvoice(observed))) review='competence'
     else if (!knownState(observed)) review='unknown_status'
@@ -168,7 +181,7 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
     const preserve = !!prior && (!!contradiction || (!!review && prior.financial_verified && !adverse))
     const status = preserve || (prior?.financial_verified && prior.status==='OVERDUE' && observed==='PENDING')
       ? prior!.status : observed
-    const cents = prior && (preserve || (prior.financial_verified && settledInvoice(prior.status))) ? prior.cents : item.value
+    const cents = prior && (preserve || prior.refunded_cents>0 || refund.done>0 || (prior.financial_verified && settledInvoice(prior.status))) ? prior.cents : item.value
     const verified = !review || !!prior?.financial_verified
     const paidOn = !review && settledInvoice(observed) ? (item.clientPaymentDate??item.paymentDate??prior?.paid_on??null) : prior?.paid_on??null
     const settlement = prior?.settlement_method ?? (!review ? verifiedMethod : null)
@@ -176,16 +189,16 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
     const notice = !review && !(prior?.status==='OVERDUE'&&observed==='PENDING')
     const saved = await tx.query(
       `INSERT INTO platform_invoices AS old
-       (payment_id,psychologist_id,subscription_id,cents,due,status,invoice_url,paid_on,seen_overdue,notice_verified,settlement_method,financial_verified,integrity_review,observed_status)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+       (payment_id,psychologist_id,subscription_id,cents,due,status,invoice_url,paid_on,seen_overdue,notice_verified,settlement_method,financial_verified,integrity_review,observed_status,refunded_cents,refund_pending)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
        ON CONFLICT(payment_id) DO UPDATE SET cents=excluded.cents,status=excluded.status,
         invoice_url=excluded.invoice_url,paid_on=excluded.paid_on,seen_overdue=old.seen_overdue OR excluded.seen_overdue,
         notice_verified=excluded.notice_verified,settlement_method=excluded.settlement_method,
-        financial_verified=excluded.financial_verified,integrity_review=excluded.integrity_review,observed_status=excluded.observed_status
+        financial_verified=excluded.financial_verified,integrity_review=excluded.integrity_review,observed_status=excluded.observed_status,refunded_cents=excluded.refunded_cents,refund_pending=excluded.refund_pending
        WHERE old.psychologist_id=excluded.psychologist_id AND old.subscription_id=excluded.subscription_id`,
       [item.id,owner,row.subscription_id,cents,prior?.due??due,status,
         visible?safeInvoice(provider.mode,item.invoiceUrl):null,paidOn,(!review||adverse)&&status==='OVERDUE',
-        notice,settlement,verified,review,review?observed:null],
+        notice,settlement,verified,review,review?refund.raw:null,refund.done,refund.pending],
     )
     if (!saved.rowCount) throw invalid()
     if (!review) eligible.add(item.id)
@@ -245,7 +258,7 @@ export async function reconcile(
   let held = false
   let advisory = false
   let writeVersion: number | undefined, jobVersion: number | undefined
-  const mutex = "hashtextextended('psique:sync:A:' || $1::text, 0)"
+  const mutex = platformSyncKey
   try {
     if (trigger === 'timer') {
       const result = await tx.query<{ ok: boolean }>(
@@ -255,42 +268,6 @@ export async function reconcile(
       if (!result.rows[0].ok) return false
     } else await tx.query(`SELECT pg_advisory_lock(${mutex})`, [owner])
     advisory = true
-    // A leitura ordinária do provedor não deve travar o consultório.
-    // Apenas a aplicação do extrato e dos eventos usa o lock da organização.
-    const candidate = (
-      await tx.query<Row>(
-        `SELECT ${fields},xmin::text AS snapshot FROM platform_subscriptions
- WHERE platform_subscriptions.psychologist_id=$1 AND platform_subscriptions.environment=$2 AND platform_subscriptions.phase='linked' AND platform_subscriptions.subscription_id IS NOT NULL
- AND CASE WHEN $3::text IS NULL THEN platform_subscriptions.retired_at IS NULL ELSE platform_subscriptions.reference=$3 END
- AND ($4::boolean IS FALSE OR ${dueWork.replaceAll('s.', 'platform_subscriptions.')})
- AND NOT EXISTS(SELECT FROM platform_stops x WHERE x.reference=platform_subscriptions.reference)
- AND NOT EXISTS(SELECT FROM platform_acceptances a JOIN platform_schedules d USING(version)
- WHERE a.reference=platform_subscriptions.reference AND d.starts<=$5)`,
-        [owner, provider.mode, reference ?? null, trigger === 'timer', today()],
-      )
-    ).rows[0]
-    const prefetched = candidate?.subscription_id
-      ? await (async () => {
-          const id = candidate.subscription_id!
-          const events = (
-            await tx.query<{ event_id: string }>(
-              'SELECT event_id FROM platform_events WHERE psychologist_id=$1 AND subscription_id=$2 AND processed_at IS NULL',
-              [owner, id],
-            )
-          ).rows
-          const status = await provider.get(id).then(
-            (value) => ({ value }),
-            () => undefined,
-          )
-          const invoices =
-            status &&
-            (await provider.invoices(id).then(
-              (value) => ({ value }),
-              () => undefined,
-            ))
-          return { candidate, events, status, invoices }
-        })()
-      : undefined
     const {
       rows: [pendingCustomer],
     } = await tx.query<{ reference: string }>(
@@ -307,6 +284,57 @@ export async function reconcile(
         )
       : undefined
     for (let step = 0; step < 3; step++) {
+      // Repetir a pré-leitura em cada etapa: createOnce pode ter vinculado
+      // a assinatura há poucos instantes. A agenda não espera o extrato inicial.
+      // Apenas a aplicação do extrato e dos eventos usa o lock da organização.
+      const candidate = (
+        await tx.query<Row>(
+          `SELECT ${fields},xmin::text AS snapshot FROM platform_subscriptions
+   WHERE platform_subscriptions.psychologist_id=$1 AND platform_subscriptions.environment=$2 AND platform_subscriptions.phase IN ('linked','confirming')
+   AND CASE WHEN $3::text IS NULL THEN platform_subscriptions.retired_at IS NULL
+       ELSE platform_subscriptions.reference=$3 AND (platform_subscriptions.retired_at IS NULL OR platform_subscriptions.phase='linked') END
+   AND ($4::boolean IS FALSE OR ${dueWork.replaceAll('s.', 'platform_subscriptions.')})
+   AND NOT EXISTS(SELECT FROM platform_stops x WHERE x.reference=platform_subscriptions.reference)
+   AND NOT EXISTS(SELECT FROM platform_acceptances a JOIN platform_schedules d USING(version)
+   WHERE a.reference=platform_subscriptions.reference AND d.starts<=$5)`,
+          [owner, provider.mode, target ?? null, trigger === 'timer' && step === 0, today()],
+        )
+      ).rows[0]
+      const prefetched = candidate
+        ? await (async () => {
+            let id = candidate.subscription_id ?? undefined
+            let checkoutPayments: Invoice[] | undefined
+            // A mesma pré-leitura protege a recuperação de POST incerto e
+            // retorno de checkout. Só consultar assinatura após vínculo exato.
+            if (candidate.phase === 'confirming') {
+              if (candidate.method === 'CREDIT_CARD') {
+                if (candidate.checkout_id)
+                  checkoutPayments=await provider.checkoutPayments(candidate.checkout_id).catch(()=>undefined)
+                const payment=checkoutPayments && firstCheckoutPayment(candidate,checkoutPayments)
+                id=payment?.subscription
+              } else id=await provider.find(candidate).catch(()=>undefined)
+            }
+            const events = id
+              ? (
+                await tx.query<{ event_id: string }>(
+                  'SELECT event_id FROM platform_events WHERE psychologist_id=$1 AND subscription_id=$2 AND processed_at IS NULL',
+                  [owner, id],
+                )
+              ).rows
+              : []
+            const status = id && await provider.get(id).then(
+              (value) => ({ value }),
+              () => undefined,
+            )
+            const invoices =
+              id && status &&
+              (await provider.invoices(id).then(
+                (value) => ({ value }),
+                () => undefined,
+              ))
+            return { candidate, events, status: status || undefined, invoices: invoices || undefined, checkoutPayments, linked: id }
+          })()
+        : undefined
       await tx.query('BEGIN ISOLATION LEVEL READ COMMITTED')
       if (
         !(
@@ -353,7 +381,7 @@ export async function reconcile(
           return false
         }
       }
-      const prepared = step === 0 ? prefetched : undefined
+      const prepared = prefetched
       if (prepared && (stop || job || JSON.stringify(row) !== JSON.stringify(prepared.candidate))) {
         await tx.query('ROLLBACK')
         return false
@@ -387,7 +415,8 @@ export async function reconcile(
         let id: string
         if (card) {
           if (!row.checkout_id) throw invalid()
-          const payments = await provider.checkoutPayments(row.checkout_id)
+          const payments = prepared ? prepared.checkoutPayments : await provider.checkoutPayments(row.checkout_id)
+          if (!payments) throw invalid()
           if (!payments.length) {
             const done = stop
               ? await stopCheckout(tx, provider, target, row.checkout_id, stop)
@@ -399,16 +428,8 @@ export async function reconcile(
             await tx.query('COMMIT')
             return done
           }
-          const item = payments[0]
-          if (
-            payments.length !== 1 ||
-            item.checkoutSession !== row.checkout_id ||
-            item.customer !== row.customer ||
-            item.billingType !== row.method ||
-            item.value !== row.cents ||
-            (item.originalDueDate ?? item.dueDate) !== row.due
-          )
-            throw invalid()
+          const item = firstCheckoutPayment(row,payments)
+          if (!item) throw invalid()
           checkoutPayment = item
           id = item.subscription
           row.first_payment = item.id
@@ -416,7 +437,11 @@ export async function reconcile(
             'UPDATE platform_checkouts SET first_payment=$2,link=NULL WHERE reference=$1',
             [row.reference, item.id],
           )
-        } else id = await provider.find(row)
+        } else {
+          const found = prepared ? prepared.linked : await provider.find(row)
+          if(!found) throw invalid()
+          id=found
+        }
         await tx.query(
           `UPDATE platform_subscriptions SET subscription_id=$2,phase='linked' WHERE reference=$1`,
           [target, id],
@@ -438,7 +463,7 @@ export async function reconcile(
             [owner, id],
           )
         ).rows
-      if (prepared && !prepared.status) throw invalid()
+      if (prepared && (prepared.linked !== id || !prepared.status)) throw invalid()
       let state = prepared?.status?.value ?? (await provider.get(id))
       if (
         state.id !== id ||
@@ -556,7 +581,7 @@ export async function reconcile(
           imported.eligible.has(paid.id) &&
           paid.value === row.cents &&
           invoiceMethodMatches(row.method, paid) &&
-          ['RECEIVED', 'CONFIRMED'].includes(paid.status) &&
+          ['RECEIVED', 'CONFIRMED'].includes(remoteInvoiceState(paid)) &&
           (card
             ? paid.id === row.first_payment && paid.checkoutSession === row.checkout_id
             : !paid.checkoutSession)

@@ -203,7 +203,7 @@ test('Encerramento concorrente, fim de mês, dívida, portal e recontratação e
     (
       await send('receiver/charges', {
         ...visit,
-        method: 'Pix',
+        method: 'pix',
         amount: '125',
         payer: 'Pagador Exemplo',
         document: '12345678909',
@@ -709,3 +709,428 @@ test('A: primeira mensalidade substituída no provedor exige desfecho canônico 
  assert.equal((await db.query('SELECT payment_id FROM platform_conversions')).rows[0].payment_id,replacement.id)
  assert.equal((await db.query('SELECT count(*)::int n FROM platform_invoices')).rows[0].n,2)
 })
+
+test('A: estorno parcial canônico preserva valor bruto e nunca comprova quitação integral',async(t)=>{
+ const {db,fake,buy,sync,info,send}=await setup(t)
+ assert.equal((await buy('BOLETO')).statusCode,201)
+ const bill=fake.invoices.get('sub_test1')![0] as import('../server/asaas.ts').Invoice
+ bill.status='RECEIVED'
+ bill.refunds=[{status:'DONE',value:25},{status:'CANCELLED',value:10}]
+ assert.equal(await sync(),true)
+ assert.equal((await info()).converted,false)
+ const invoice=(await info()).invoices[0]
+ assert.equal(invoice.payable,false)
+ assert.equal((await send('subscription/invoices/'+invoice.id+'/paid')).statusCode,404)
+ const recorded=async()=> (await db.query('SELECT cents,status,refunded_cents,refund_pending FROM platform_invoices WHERE payment_id=$1',[bill.id])).rows[0]
+ assert.deepEqual(await recorded(),{cents:9200,status:'PARTIALLY_REFUNDED',refunded_cents:2500,refund_pending:false})
+ bill.refunds=[]
+ assert.equal(await sync(),false)
+ assert.equal((await recorded()).refunded_cents,2500)
+ assert.equal((await info()).converted,false)
+ bill.refunds=[{status:'DONE',value:25},{status:'PENDING',value:67}]
+ assert.equal(await sync(),true)
+ assert.equal((await recorded()).refund_pending,true)
+ bill.refunds=[{status:'DONE',value:25},{status:'DONE',value:67}]
+ assert.equal(await sync(),true)
+ assert.equal((await recorded()).status,'REFUNDED')
+ assert.equal((await recorded()).refunded_cents,9200)
+})
+
+test('A: nenhuma via de fatura pendente durante estorno; cancelamento explícito restaura baixa sem nova cobrança',async(t)=>{
+ const {db,fake,buy,sync,info,send}=await setup(t)
+ assert.equal((await buy('PIX')).statusCode,201)
+ const bill=fake.invoices.get('sub_test1')![0]
+ const invoice=(await info()).invoices[0]
+ assert.equal((await send('subscription/invoices/'+invoice.id)).statusCode,302)
+ bill.refunds=[{status:'PENDING',value:92}]
+ assert.equal((await send('subscription/invoices/'+invoice.id)).statusCode,404)
+ bill.status='RECEIVED'
+ assert.equal(await sync(),true)
+ assert.equal((await info()).converted,false)
+ bill.refunds=null
+ assert.equal(await sync(),false)
+ assert.equal((await info()).converted,false)
+ bill.refunds=[{status:'CANCELLED',value:92}]
+ assert.equal(await sync(),true)
+ assert.equal((await info()).converted,true)
+ assert.equal((await db.query('SELECT refunded_cents,refund_pending FROM platform_invoices')).rows[0].refund_pending,false)
+})
+
+test(
+  'A: releitura da recontratação não bloqueia remarcação independente durante GET lento',
+  { timeout: 15000 },
+  async (t) => {
+    const f = await setup(t)
+    assert.equal((await f.buy()).statusCode, 201)
+    f.fake.invoices.get('sub_test1')![0].status = 'RECEIVED'
+    assert.equal(await f.sync(), true)
+    assert.equal(
+      (
+        await f.send(
+          'availability',
+          {
+            days: [1, 2, 3, 4, 5, 6, 7],
+            starts_at: '08:00',
+            ends_at: '20:00',
+            duration: '50',
+            fee: '120',
+          },
+          'a',
+          'PUT',
+        )
+      ).statusCode,
+      200,
+    )
+    const patient = (
+      await f.db.query(
+        "INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES($1,'Pessoa','p@example.test','single','x') RETURNING id",
+        [f.a.psychologist_id],
+      )
+    ).rows[0].id
+    const booked = await f.send('appointments', {
+      date: '2032-03-01',
+      time: '09:00',
+      mode: 'online',
+      patient_id: patient,
+    })
+    assert.equal(booked.statusCode, 201, booked.body)
+    assert.equal((await f.stop(await f.info())).statusCode, 200)
+    f.at('2032-02-29T03:00Z')
+    const old = await f.info()
+    assert.equal(old.renewable, true)
+    let arrived!: () => void, release!: () => void
+    const entered = new Promise<void>((r) => (arrived = r)),
+      barrier = new Promise<void>((r) => (release = r))
+    const get = f.p.get
+    f.p.get = async (id) => {
+      if (id === 'sub_test1') {
+        arrived()
+        await barrier
+      }
+      return get(id)
+    }
+    const renewing = f.buy('BOLETO', old.ticket!)
+    let moving: ReturnType<typeof f.send> | undefined
+    try {
+      await entered
+      moving = f.send(
+        'appointments/' + booked.json().id,
+        { date: '2032-03-01', time: '10:00', mode: 'online', revision: 1 },
+        'a',
+        'PUT',
+      )
+      let timer: NodeJS.Timeout | undefined
+      try {
+        const result = await Promise.race([
+          moving,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(Error('Agenda não concluiu antes de liberar GET Asaas')),
+              3000,
+            )
+          }),
+        ])
+        assert.equal(result.statusCode, 200, result.body)
+        assert.equal(result.json().revision, 2)
+      } finally {
+        clearTimeout(timer)
+      }
+    } finally {
+      release()
+      await Promise.allSettled([renewing, moving])
+    }
+    assert.equal((await renewing).statusCode, 201)
+    assert.equal(f.fake.control.subscriptions, 2)
+    const rows = (
+      await f.db.query(
+        'SELECT retired_at,phase FROM platform_subscriptions WHERE psychologist_id=$1 ORDER BY retired_at NULLS LAST',
+        [f.a.psychologist_id],
+      )
+    ).rows
+    assert.equal(rows.length, 2)
+    assert.ok(rows[0].retired_at)
+    assert.equal(rows[1].retired_at, null)
+  },
+)
+
+test(
+  'A: revogar sessão durante prova de encerramento impede nova contratação sem retirar anterior',
+  { timeout: 15000 },
+  async (t) => {
+    const f = await setup(t)
+    assert.equal((await f.buy()).statusCode, 201)
+    f.fake.invoices.get('sub_test1')![0].status = 'RECEIVED'
+    assert.equal(await f.sync(), true)
+    assert.equal((await f.stop(await f.info())).statusCode, 200)
+    f.at('2032-02-29T03:00Z')
+    const old = await f.info()
+    assert.equal(old.renewable, true)
+    let arrived!: () => void, release!: () => void
+    const entered = new Promise<void>((r) => (arrived = r)),
+      barrier = new Promise<void>((r) => (release = r))
+    const get = f.p.get
+    f.p.get = async (id) => {
+      if (id === 'sub_test1') {
+        arrived()
+        await barrier
+      }
+      return get(id)
+    }
+    const renewing = f.buy('BOLETO', old.ticket!)
+    try {
+      await entered
+      // Revogação deve progredir sem esperar a leitura; a confirmação final
+      // precisa reler a sessão. Não basta a primeira autorização da rota.
+      const revoked = await f.db.query('DELETE FROM sessions WHERE token_hash=$1', [tokenHash('a')])
+      assert.equal(revoked.rowCount, 1)
+    } finally {
+      release()
+      await renewing
+    }
+    assert.equal((await renewing).statusCode, 403)
+    assert.equal(f.fake.control.subscriptions, 1)
+    assert.equal(f.fake.control.customers, 1)
+    const rows = (await f.db.query('SELECT retired_at FROM platform_subscriptions')).rows
+    assert.deepEqual(rows, [{ retired_at: null }])
+  },
+)
+
+test('A: falha em GET de encerramento e nova tentativa preservam contrato anterior até prova', async (t) => {
+  const f = await setup(t)
+  assert.equal((await f.buy()).statusCode, 201)
+  f.fake.invoices.get('sub_test1')![0].status = 'RECEIVED'
+  assert.equal(await f.sync(), true)
+  assert.equal((await f.stop(await f.info())).statusCode, 200)
+  f.at('2032-02-29T03:00Z')
+  const old = await f.info()
+  assert.equal(old.renewable, true)
+  const get = f.p.get
+  f.p.get = async (id) => {
+    if (id === 'sub_test1') throw Error('Resposta perdida')
+    return get(id)
+  }
+  const failure = await f.buy('BOLETO', old.ticket!)
+  assert.equal(failure.statusCode, 503, failure.body)
+  assert.equal(f.fake.control.subscriptions, 1)
+  assert.deepEqual((await f.db.query('SELECT retired_at FROM platform_subscriptions')).rows, [
+    { retired_at: null },
+  ])
+  f.p.get = get
+  assert.equal((await f.buy('BOLETO', old.ticket!)).statusCode, 201)
+  assert.equal(f.fake.control.subscriptions, 2)
+})
+
+test(
+  'A: primeira conciliação após criar assinatura não bloqueia remarcação em GET lento',
+  { timeout: 15000 },
+  async (t) => {
+    const f = await setup(t)
+    assert.equal(
+      (
+        await f.send(
+          'availability',
+          {
+            days: [1, 2, 3, 4, 5, 6, 7],
+            starts_at: '08:00',
+            ends_at: '20:00',
+            duration: '50',
+            fee: '120',
+          },
+          'a',
+          'PUT',
+        )
+      ).statusCode,
+      200,
+    )
+    const patient = (
+      await f.db.query(
+        "INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES($1,'Pessoa','p@example.test','single','x') RETURNING id",
+        [f.a.psychologist_id],
+      )
+    ).rows[0].id
+    const booked = await f.send('appointments', {
+      date: '2032-03-01',
+      time: '09:00',
+      mode: 'online',
+      patient_id: patient,
+    })
+    assert.equal(booked.statusCode, 201, booked.body)
+    let arrived!: () => void, release!: () => void
+    const entered = new Promise<void>((r) => (arrived = r)),
+      barrier = new Promise<void>((r) => (release = r))
+    const get = f.p.get
+    f.p.get = async (id) => {
+      arrived()
+      await barrier
+      return get(id)
+    }
+    const enrolling = f.buy('BOLETO')
+    let moving: ReturnType<typeof f.send> | undefined
+    try {
+      await entered
+      moving = f.send(
+        'appointments/' + booked.json().id,
+        { date: '2032-03-01', time: '10:00', mode: 'online', revision: 1 },
+        'a',
+        'PUT',
+      )
+      let timer: NodeJS.Timeout | undefined
+      try {
+        const result = await Promise.race([
+          moving,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(Error('Agenda não concluiu antes de liberar GET da primeira conciliação')),
+              3000,
+            )
+          }),
+        ])
+        assert.equal(result.statusCode, 200, result.body)
+        assert.equal(result.json().revision, 2)
+      } finally {
+        clearTimeout(timer)
+      }
+    } finally {
+      release()
+      await Promise.allSettled([enrolling, moving])
+    }
+    assert.equal((await enrolling).statusCode, 201)
+    assert.equal(f.fake.control.subscriptions, 1)
+  },
+)
+
+for (const method of ['BOLETO', 'CREDIT_CARD'] as const) {
+  test(
+    'A: recuperação de assinatura ou checkout não bloqueia remarcação por leitura lenta · ' +
+      method,
+    { timeout: 15000 },
+    async (t) => {
+      const f = await setup(t)
+      assert.equal(
+        (
+          await f.send(
+            'availability',
+            {
+              days: [1, 2, 3, 4, 5, 6, 7],
+              starts_at: '08:00',
+              ends_at: '20:00',
+              duration: '50',
+              fee: '120',
+            },
+            'a',
+            'PUT',
+          )
+        ).statusCode,
+        200,
+      )
+      const patient = (
+        await f.db.query(
+          "INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES($1,'Pessoa','p@example.test','single','x') RETURNING id",
+          [f.a.psychologist_id],
+        )
+      ).rows[0].id
+      const booked = await f.send('appointments', {
+        date: '2032-03-01',
+        time: '09:00',
+        mode: 'online',
+        patient_id: patient,
+      })
+      assert.equal(booked.statusCode, 201, booked.body)
+      if (method === 'BOLETO') f.fake.control.loseSubscription = true
+      assert.equal((await f.buy(method)).statusCode, 202)
+      f.fake.control.loseSubscription = false
+      if (method === 'CREDIT_CARD') await f.fake.complete((await f.info()).checkout!)
+      let arrived!: () => void, release!: () => void
+      const entered = new Promise<void>((r) => (arrived = r)),
+        barrier = new Promise<void>((r) => (release = r))
+      if (method === 'BOLETO') {
+        const find = f.p.find
+        f.p.find = async (plan) => {
+          arrived()
+          await barrier
+          return find(plan)
+        }
+      } else {
+        const read = f.p.checkoutPayments
+        f.p.checkoutPayments = async (id) => {
+          arrived()
+          await barrier
+          return read(id)
+        }
+      }
+      const recovery = f.send('subscription/sync', {})
+      let moving: ReturnType<typeof f.send> | undefined
+      try {
+        await entered
+        moving = f.send(
+          'appointments/' + booked.json().id,
+          { date: '2032-03-01', time: '10:00', mode: 'online', revision: 1 },
+          'a',
+          'PUT',
+        )
+        let timer: NodeJS.Timeout | undefined
+        try {
+          const result = await Promise.race([
+            moving,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(Error('Agenda não concluiu antes de liberar GET de recuperação')),
+                3000,
+              )
+            }),
+          ])
+          assert.equal(result.statusCode, 200, result.body)
+          assert.equal(result.json().revision, 2)
+        } finally {
+          clearTimeout(timer)
+        }
+      } finally {
+        release()
+        await Promise.allSettled([recovery, moving])
+      }
+      assert.equal((await recovery).json().confirmed, true)
+      assert.equal(f.fake.control.subscriptions, 1)
+      assert.equal((await f.info()).phase, 'linked')
+    },
+  )
+}
+
+test(
+  'A: webhook autenticado durante pré-leitura do checkout invalida snapshot anterior',
+  { timeout: 15000 },
+  async (t) => {
+    const f = await setup(t)
+    assert.equal((await f.buy('CREDIT_CARD')).statusCode, 202)
+    const checkout = (await f.info()).checkout!
+    const invoice = await f.fake.complete(checkout)
+    const read = f.p.checkoutPayments
+    let arrived!: () => void, release!: () => void
+    const entered = new Promise<void>((r) => (arrived = r)),
+      barrier = new Promise<void>((r) => (release = r))
+    f.p.checkoutPayments = async (id) => {
+      arrived()
+      await barrier
+      return read(id)
+    }
+    const first = f.send('subscription/sync', {})
+    try {
+      await entered
+      const event = await f.event('checkout_preflight_race', 'CHECKOUT_PAID', {
+        checkout: { id: checkout, customer: invoice.customer },
+      })
+      assert.equal(event.statusCode, 200, event.body)
+    } finally {
+      release()
+      await first
+    }
+    assert.equal((await first).json().confirmed, false)
+    assert.equal((await f.info()).phase, 'confirming')
+    f.p.checkoutPayments = read
+    assert.equal(await f.sync(), true)
+    assert.equal((await f.info()).phase, 'linked')
+    assert.equal(f.fake.control.subscriptions, 1)
+    assert.equal((await f.db.query('SELECT FROM checkout_events')).rowCount, 1)
+    assert.equal((await f.db.query('SELECT FROM platform_conversions')).rowCount, 0)
+  },
+)

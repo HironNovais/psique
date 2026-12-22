@@ -1,10 +1,11 @@
+import { remoteInvoiceState } from './platform-invoice-policy.ts'
 import type { PoolClient } from 'pg'
 import { invoiceMethodMatches, Refused, type Platform, type Subscriber, type Invoice } from './asaas.ts'
 
 const due = (i: Invoice) => i.originalDueDate ?? i.dueDate
-const paid = (i: Invoice) => ['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(i.status)
+const paid = (i: Invoice) => ['CONFIRMED', 'RECEIVED', 'RECEIVED_IN_CASH'].includes(remoteInvoiceState(i))
 const pending = (i: Invoice, day: string) =>
-  i.status === 'PENDING' &&
+  remoteInvoiceState(i) === 'PENDING' &&
   !i.deleted &&
   !i.paymentDate &&
   !i.clientPaymentDate &&
@@ -118,7 +119,7 @@ export async function reserveRate(
       throw invalid()
     if (
       !i.deleted &&
-      i.status === 'PENDING' &&
+      remoteInvoiceState(i) === 'PENDING' &&
       i.dueDate !== due(i) &&
       (due(i) >= j.first_due || i.dueDate >= j.first_due)
     )
@@ -127,7 +128,7 @@ export async function reserveRate(
     if (dates.has(due(i)) || i.dueDate !== due(i) || i.value !== j.old_cents) throw invalid()
     dates.add(due(i))
     const prev = known.find((k) => k.payment_id === i.id)
-    if (paid(i) || ['REFUNDED', 'CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE'].includes(i.status)) {
+    if (paid(i) || ['REFUNDED', 'CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE'].includes(remoteInvoiceState(i))) {
       protectedItems[i.id] = due(i)
       continue
     }
@@ -263,7 +264,7 @@ export async function applyRate(
     for (const i of items) {
       if (
         !i.deleted &&
-        i.status === 'PENDING' &&
+        remoteInvoiceState(i) === 'PENDING' &&
         i.dueDate !== due(i) &&
         (due(i) >= j.first_due || i.dueDate >= j.first_due)
       )
@@ -279,7 +280,7 @@ export async function applyRate(
       if (
         i.value === j.old_cents &&
         (targets[i.id] === due(i) || j.protected[i.id] === due(i)) &&
-        (paid(i) || ['REFUNDED', 'CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE'].includes(i.status))
+        (paid(i) || ['REFUNDED', 'CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE'].includes(remoteInvoiceState(i)))
       ) {
         await tx.query(
           'INSERT INTO platform_rate_exceptions VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',

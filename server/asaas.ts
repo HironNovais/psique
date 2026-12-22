@@ -54,6 +54,7 @@ const invoice = z.object({
   clientPaymentDate: z.iso.date().nullish(),
   paymentDate: z.iso.date().nullish(),
   invoiceUrl: z.string().nullish(),
+  refunds: z.array(z.unknown()).nullish(),
   deleted: z.boolean().optional(),
 })
 export type Method = 'PIX' | 'BOLETO' | 'CREDIT_CARD'
@@ -74,7 +75,7 @@ export function invoiceMethodMatches(method: string, item: Invoice) {
     (method === 'BOLETO' &&
       item.billingType === 'PIX' &&
       !item.checkoutSession &&
-      ['RECEIVED', 'CONFIRMED', 'REFUNDED', 'REFUND_REQUESTED', 'REFUND_IN_PROGRESS'].includes(
+      ['RECEIVED', 'CONFIRMED', 'REFUNDED', 'REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'PARTIALLY_REFUNDED'].includes(
         item.status,
       ))
   )

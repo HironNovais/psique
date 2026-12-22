@@ -1,3 +1,4 @@
+import { hostedMethods, receiptMethods } from './server/payment-options.ts'
 import { parsePhoneNumberFromString } from 'libphonenumber-js/max'
 import { z } from 'zod'
 import { educationLevels, maritalStatuses } from './server/patient-options.ts'
@@ -382,6 +383,9 @@ export const subscriptionOrder = z.strictObject({
 })
 export type InvoiceReview = 'competence' | 'amount' | 'duplicate' | 'state_conflict' | 'unknown_status' | 'missing'
 export type Bill = {
+  refunded_cents?: number
+  refund_pending?: boolean
+  refund_state?: 'partial'|'full'|'pending'|null
   review_reason?: InvoiceReview | null
   recorded_state?: 'paid' | 'open' | 'late' | 'other' | 'removed' | null
   contracted_method?: 'PIX' | 'BOLETO' | 'CREDIT_CARD' | null
@@ -492,17 +496,19 @@ export const chargeOrder = z.strictObject({
   appointment_id: z.uuid('Escolha uma consulta.'),
   patient_id: z.uuid('Escolha um paciente.'),
   revision: z.int().positive(),
-  method: z.enum(['Pix', 'Boleto', 'Cartão'], 'Escolha o meio de pagamento.'),
+  method: z.enum(hostedMethods, 'Escolha o meio de pagamento.'),
   amount: fee.refine((c) => c > 0, 'Informe um valor maior que zero.'),
   due: z.iso.date('Informe o vencimento.'),
 })
 export const manualCharge = chargeOrder.extend({
   due: chargeOrder.shape.due.refine((d) => !d.startsWith('0000-'), 'Confira a data de vencimento.'),
-  method: z.enum(['Pix', 'Boleto', 'Cartão', 'Dinheiro', 'Transferência']),
+  method: z.enum(receiptMethods),
   state: z.enum(['open', 'paid']),
 })
 export type ChargeMethod = z.infer<typeof chargeOrder>['method']
 export type Charge = {
+  refunded_cents?: number | null
+  refund_pending?: boolean | null
   shared?: boolean
   id: string
   source: 'manual' | 'simulation' | 'asaas'

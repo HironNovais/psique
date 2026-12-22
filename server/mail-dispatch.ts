@@ -19,7 +19,7 @@ type Reservation = Job & {
   reserved_at: Date | null
   channel: string | null
 }
-type Render = (tx: PoolClient, job: Job) => Promise<Letter | undefined>
+type Render = (tx: PoolClient, job: Job) => Promise<Letter | undefined | 'busy'>
 const limit = 6
 const windowMs = 23 * 3600000
 const forever = 'infinity'
@@ -107,7 +107,22 @@ export function dispatcher(db: Pool, setup: MailSetup, clock: () => Date, render
           return 'unavailable' as const
         }
       }
+      // A disputa de lock não é tentativa de entrega. Antes da reserva,
+      // ou após uma reserva deste processo sem chamada ao provedor, a
+      // mesma mensagem volta ao estado original com espera curta.
+      async function deferBusy() {
+        const retry = new Date(+clock()+10000+randomInt(1,6)*1000)
+        if(!inWindow(first,retry)) return stop('failed')
+        await tx.query(
+          `UPDATE mail_outbox SET state=$2,attempts=$3,retry_at=$4,
+           payload_tag=$5,reserved_at=$6,channel=$7 WHERE id=$1`,
+          [job.id,job.state,job.attempts,retry,job.payload_tag,job.reserved_at,job.channel],
+        )
+        await tx.query('COMMIT')
+        return true
+      }
       const preview = await check(job)
+      if(preview==='busy') return deferBusy()
       if (preview === 'unavailable')
         return await stop('pending', schedule(uncertain, delay(attempt, 300)))
       if (!preview) return await stop('discarded')
@@ -135,6 +150,7 @@ export function dispatcher(db: Pool, setup: MailSetup, clock: () => Date, render
       }
       // Readquirir os vínculos depois do commit. Manter os locks até gravar o resultado.
       const current = await check(held)
+      if(current==='busy') return deferBusy()
       if (current === 'unavailable')
         return await stop('pending', schedule(uncertain, delay(attempt, 300)))
       if (!current) return await stop('discarded')

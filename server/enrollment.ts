@@ -1,3 +1,4 @@
+import { lockFinancial } from './platform-lock.ts'
 import { reservePayer, resolvePayer, bindPayer, type PayerTag } from './platform-payer.ts'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
@@ -5,9 +6,9 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { z } from 'zod'
 import { subscriptionOrder, subscriptionPayer, type Profile } from '../contracts.ts'
 import { tokenHash } from './auth.ts'
-import { ownerWrite, transaction } from './owner-access.ts'
+import { lockOffice, requireOwner, transaction } from './owner-access.ts'
 import { Refused, safeCheckout, customerId, type Platform } from './asaas.ts'
-import { retire } from './lifecycle.ts'
+import { inspectRetirement, retire } from './lifecycle.ts'
 import { linkCustomer, reconcile } from './billing.ts'
 
 const change = z.strictObject({
@@ -83,27 +84,36 @@ export function enrollmentRoutes(
             'Pix direto não está habilitado nesta conta. Atualize a página e escolha outro meio explicitamente.',
         })
     const reference = 'psique-a-' + randomUUID()
-    const reserved = await ownerWrite(db, org, req, async (tx, actor) => {
-      const current = await tx.query(
-        'SELECT ticket FROM platform_subscriptions WHERE psychologist_id=$1 AND retired_at IS NULL',
-        [org],
-      )
-      if (current.rows[0]?.ticket !== data.previous) return false
+    const reserved = await transaction(db, async (tx) => {
+      await lockFinancial(tx, org)
+      // Readquirir autorização sem travar a organização antes da leitura
+      // externa; a escrita revalida com seus locks logo abaixo.
+      if (!(await tx.query('SELECT FROM organizations WHERE id=$1 AND active', [org])).rowCount)
+        throw Object.assign(new Error('Consultório indisponível'), { statusCode: 403 })
+      await requireOwner(tx, org, req, false)
+      if (data.due !== today()) return false
+      const observed = await price(tx, clock())
+      if (!observed || observed.version !== data.version || observed.cents !== data.cents)
+        return false
+      const proof = await inspectRetirement(tx, org, provider, data.due, data.previous)
+      if (!proof || proof === 'unavailable') return proof
+      // Nenhuma chamada externa após adquirir os locks de agenda/preço.
+      if (!(await lockOffice(tx, org)))
+        throw Object.assign(new Error('Consultório indisponível'), { statusCode: 403 })
+      const actor = await requireOwner(tx, org, req)
       await tx.query('LOCK TABLE platform_prices IN SHARE MODE')
       const now = clock()
       if (data.due !== today()) return false
       const offer = await price(tx, now)
       if (!offer || offer.version !== data.version || offer.cents !== data.cents) return false
-      if (!(await retire(tx, org, provider, data.due, data.previous, actor.id))) return false
-      if (today() !== data.due)
-        throw Object.assign(new Error('Proposta vencida'), { statusCode: 409 })
+      if (!(await retire(tx, org, proof, actor.id))) return false
       const binding = await reservePayer(tx, org, provider.mode, payerTag, data)
       const result = await tx.query(
         `INSERT INTO platform_subscriptions(psychologist_id,environment,reference,cents,first_due,phase,retry_at,billing_zone)
        VALUES($1,$2,$3,$4,$5,'customer',now()+interval '1 minute',$6) RETURNING ticket`,
         [org, provider.mode, reference, offer.cents, data.due, zone],
       )
-      if (!result.rowCount) return false
+      if (!result.rowCount) throw new Error('Reserva da assinatura não confirmada')
       await tx.query(
         `INSERT INTO platform_orders(reference,psychologist_id,owner_id,environment,method,version,cents,due,accepted_at,terms,payer_name,payer_type,payer_id)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
@@ -130,6 +140,8 @@ export function enrollmentRoutes(
         )
       return { ticket: result.rows[0].ticket as string, ...binding }
     })
+    if (reserved === 'unavailable')
+      return reply.code(503).send({ message: 'O Asaas não confirmou a retirada anterior. Atualize a assinatura antes de contratar novamente.' })
     if (!reserved)
       return reply
         .code(409)

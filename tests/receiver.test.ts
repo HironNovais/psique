@@ -75,7 +75,7 @@ async function setup(t: TestContext, hosted = false) {
       revision: 1,
       amount: '157,40',
       due: '2032-03-04',
-      method: 'Dinheiro',
+      method: 'cash',
       state: 'open',
     }
   }
@@ -357,7 +357,7 @@ test('Reserva incerta, baixa manual e simulador disputam o mesmo atendimento sem
   t.after(() => app.close())
   const sim = client(app)
   const { state, ...data } = await order()
-  const input = { ...data, method: 'Pix' }
+  const input = { ...data, method: 'pix' }
   assert.equal((await sim('charges', input)).statusCode, 202)
   const [pending] = (await sim('charges')).json().items
   assert.equal((await call('charges/manual', { ...input, state })).statusCode, 409)
@@ -450,7 +450,7 @@ test('Cancelamento, estorno da transação de auditoria e cobrança de provedor 
   const sim = (
     await db.query(
       `INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,state,payment_id)
- VALUES($1,$2,$3,15740,'Pix',current_date,'open','sim_b_test') RETURNING id`,
+ VALUES($1,$2,$3,15740,'pix',current_date,'open','sim_b_test') RETURNING id`,
       [a.psychologist_id, q.patient_id, q.appointment_id],
     )
   ).rows[0]
@@ -472,7 +472,7 @@ async function billing(t: TestContext, offline = false) {
   const enable = (user = 'a', version = 1) => f.call('receiver/webhook', f.simple(version), user)
   await connect()
   if (!offline) assert.equal((await enable()).statusCode, 200)
-  const create = async (user = 'a', method = 'Pix') => {
+  const create = async (user = 'a', method = 'pix') => {
     const { state, ...order } = await f.order(user)
     return {
       ...order,
@@ -572,7 +572,7 @@ test('B • emissão concorrente, pagador separado, extrato, reenvio, isolamento
   const b = randomUUID()
   await f.connect('b', b)
   await f.enable('b')
-  const second = await f.create('b', 'Boleto')
+  const second = await f.create('b', 'boleto')
   await f.order('q')
   await f.db.query(
     "UPDATE organizations SET billing_blocked=true,billing_grace_until='2030-01-01' WHERE id=$1",
@@ -657,7 +657,7 @@ for (const kind of ['customers', 'payments']) {
 }
 test('B • cartão recusado, vínculo divergente, confirmação, disputa e estorno preservam reserva', async (t) => {
   const f = await billing(t)
-  const data = await f.create('a', 'Cartão')
+  const data = await f.create('a', 'card')
   await f.emit(data)
   const [item] = await f.items()
   const pay = f.resource(),
@@ -861,7 +861,7 @@ test('B • autorização vinculada ao contato e à fatura, fila antiga bloquead
   assert.deepEqual(f.settings.posts, ['webhooks', 'customers', 'payments'])
 })
 
-for (const method of ['Pix', 'Boleto', 'Cartão']) {
+for (const method of ['pix', 'boleto', 'card']) {
   test(
     'B • vencimento exige pagabilidade canônica e preserva baixa posterior de ' + method,
     async (t) => {
@@ -873,13 +873,13 @@ for (const method of ['Pix', 'Boleto', 'Cartão']) {
       remote.status = 'OVERDUE'
       assert.equal((await f.via(item.id)).statusCode, 404)
       assert.equal((await f.action(item.id, 'resend')).json().queued, false)
-      if (method === 'Boleto') {
+      if (method === 'boleto') {
         remote.canBePaidAfterDueDate = true
         remote.daysAfterDueDateToRegistrationCancellation = 2
       }
-      if (method === 'Pix') f.settings.pixExpiration = '2032-03-06 23:59:59'
-      assert.equal((await f.via(item.id)).statusCode, method === 'Cartão' ? 404 : 302)
-      assert.equal((await f.action(item.id, 'resend')).json().queued, method !== 'Cartão')
+      if (method === 'pix') f.settings.pixExpiration = '2032-03-06 23:59:59'
+      assert.equal((await f.via(item.id)).statusCode, method === 'card' ? 404 : 302)
+      assert.equal((await f.action(item.id, 'resend')).json().queued, method !== 'card')
       assert.equal((await f.portal())[0].state, 'late')
       f.advance()
       f.advance()
@@ -984,7 +984,7 @@ test('B • primeira leitura indisponível fixa IDs e impede substituição por 
 test('B • clientes reutilizados por documento na mesma conta, resposta perdida e dois pagamentos independentes', async (t) => {
   const f = await billing(t)
   const a = await f.create(),
-    b = await f.create('q', 'Boleto')
+    b = await f.create('q', 'boleto')
   f.settings.hidden = f.settings.lost = 'customers'
   assert.equal((await f.emit(a)).statusCode, 202)
   assert.equal((await f.emit(b)).statusCode, 202)
@@ -1028,7 +1028,7 @@ test('B • clientes reutilizados por documento na mesma conta, resposta perdida
 
 test('B • boleto pago por Pix somente após leitura canônica compatível, método contratado preservado', async (t) => {
   const f = await billing(t)
-  assert.equal((await f.emit(await f.create('a', 'Boleto'))).statusCode, 201)
+  assert.equal((await f.emit(await f.create('a', 'boleto'))).statusCode, 201)
   const [item] = await f.items(),
     p = f.resource()
   p.billingType = 'PIX'
@@ -1051,21 +1051,21 @@ test('B • boleto pago por Pix somente após leitura canônica compatível, mé
   await f.action(item.id)
   let row = (await f.items())[0]
   assert.equal(row.state, 'confirmed')
-  assert.equal(row.method, 'Boleto')
-  assert.equal(row.settlement_method, 'Pix')
+  assert.equal(row.method, 'boleto')
+  assert.equal(row.settlement_method, 'pix')
   assert.equal((await f.via(item.id)).statusCode, 404)
   p.status = 'RECEIVED'
   await f.action(item.id)
   row = (await f.portal())[0]
   assert.equal(row.state, 'paid')
-  assert.equal(row.method, 'Boleto')
-  assert.equal(row.settlement_method, 'Pix')
+  assert.equal(row.method, 'boleto')
+  assert.equal(row.settlement_method, 'pix')
   p.status = 'REFUNDED'
   delete p.paymentDate
   await f.action(item.id)
   row = (await f.items())[0]
   assert.equal(row.state, 'refunded')
-  assert.equal(row.settlement_method, 'Pix')
+  assert.equal(row.settlement_method, 'pix')
   assert.equal((await f.via(item.id)).statusCode, 404)
   assert.equal(f.settings.posts.filter((x) => x === 'payments').length, 1)
 })
@@ -1147,7 +1147,7 @@ test('B • retirada antiga restaurada no Asaas não permite substituir por lan�
     revision,
     amount,
     due,
-    method: 'Dinheiro',
+    method: 'cash',
     state: 'open',
   }
   assert.equal((await f.call('charges/manual', manual)).statusCode, 409)
@@ -1381,7 +1381,7 @@ test(
       revision,
       amount,
       due,
-      method: 'Dinheiro',
+      method: 'cash',
       state: 'open',
     }
     const operation = f.call('charges/manual', manual)
@@ -1439,7 +1439,7 @@ test(
       revision,
       amount,
       due,
-      method: 'Dinheiro',
+      method: 'cash',
       state: 'open',
     }
     let replacement: ReturnType<typeof f.call> | undefined

@@ -52,7 +52,7 @@ export type Order = {
   event_count: string
 }
 export type Payer = { payer: string; document: string }
-const types = { Pix: 'PIX', Boleto: 'BOLETO', Cartão: 'CREDIT_CARD' }
+const types = { pix: 'PIX', boleto: 'BOLETO', card: 'CREDIT_CARD' }
 const page = z.object({
   offset: z.int(),
   hasMore: z.boolean(),
@@ -221,14 +221,14 @@ export async function inspectInvoice(
     status.startsWith('REFUND_') ||
     status.includes('CHARGEBACK') ||
     refundRisk
-  const crossPix = row.method === 'Boleto' && p.billingType === 'PIX'
+  const crossPix = row.method === 'boleto' && p.billingType === 'PIX'
   const paymentDate = [p.paymentDate, p.clientPaymentDate].some(
     (v) =>
       typeof v === 'string' &&
       (z.iso.date().safeParse(v).success || z.iso.datetime({ offset: true }).safeParse(v).success),
   )
   const crossVerified =
-    crossPix && (settled || reversing) && (paymentDate || row.settlement_method === 'Pix')
+    crossPix && (settled || reversing) && (paymentDate || row.settlement_method === 'pix')
   const matches =
     p.id === id &&
     p.customer === row.customer_id &&
@@ -238,8 +238,8 @@ export async function inspectInvoice(
     p.dueDate === row.due &&
     (!p.originalDueDate || p.originalDueDate === row.due)
   const observed: ChargeMethod | undefined = crossVerified
-    ? 'Pix'
-    : settled && row.method !== 'Boleto'
+    ? 'pix'
+    : settled && row.method !== 'boleto'
       ? row.method
       : undefined
   const result = (state: string, url?: string, remove = false) => ({
@@ -329,12 +329,12 @@ export async function inspectInvoice(
   if (status === 'OVERDUE' || today > row.due) {
     if (!url) return result('late')
     // invoiceUrl por si só não comprova que o instrumento ainda recebe pagamentos.
-    if (row.method === 'Boleto' && !row.bank_slip_cancelled && p.canBePaidAfterDueDate === true) {
+    if (row.method === 'boleto' && !row.bank_slip_cancelled && p.canBePaidAfterDueDate === true) {
       const cutoff = p.daysAfterDueDateToRegistrationCancellation
       const elapsed = (Date.parse(today) - Date.parse(row.due)) / 86400000
       if (cutoff == null || elapsed < cutoff) return result('late', url)
     }
-    if (row.method === 'Pix') {
+    if (row.method === 'pix') {
       try {
         const qr = z
           .object({

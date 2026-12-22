@@ -970,7 +970,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
       await visitor.getByText('Informe um valor maior que zero.').waitFor()
     }
     await amount.fill('137,90')
-    await visitor.getByLabel('Forma de pagamento').selectOption(method)
+    await visitor.getByLabel('Forma de pagamento').selectOption({label:method})
     await visitor.getByLabel('Vencimento', { exact: true }).fill('2032-03-' + (12 + i))
     if (i === 1) await capture(visitor, 'cobranca-criar')
     await generate.click()
@@ -2062,7 +2062,7 @@ test('Início do portal reflete a agenda, o saldo e as preferências do paciente
       SELECT psychologist_id,id,'2032-03-03T14:00Z','2032-03-03T14:50Z','online'
       FROM patients WHERE psychologist_id=$1 RETURNING *)
      INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,source,state,reference)
-     SELECT psychologist_id,patient_id,id,15000,'Pix','2032-02-27','manual','open','manual-b-'||id FROM a`,
+     SELECT psychologist_id,patient_id,id,15000,'pix','2032-02-27','manual','open','manual-b-'||id FROM a`,
     [owner.psychologist_id],
   )
   await db.query(
@@ -2383,7 +2383,7 @@ test('Busca no cabeçalho encontra cadastros sem cobranças e separa homônimos 
       WHERE name='José Alves' RETURNING *)
      INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,source,state,reference)
      SELECT psychologist_id,patient_id,id,CASE WHEN starts_at='2032-03-01T12:00Z' THEN 10000 ELSE 15000 END,
-       'Pix','2032-03-02','manual','open','manual-b-'||id FROM a`,
+       'pix','2032-03-02','manual','open','manual-b-'||id FROM a`,
   )
   await page.reload()
   const rows = page.locator('.charges tbody tr')
@@ -2471,7 +2471,7 @@ test('Conta independente do consultório, verificação, recebimento manual e ex
   await page.getByText('Conta verificada no Asaas.').waitFor()
   await page.getByRole('link', { name: 'Ver lançamentos' }).click()
   await btn('Novo lançamento').click()
-  await modal.getByLabel('Forma de pagamento').selectOption('Dinheiro')
+  await modal.getByLabel('Forma de pagamento').selectOption({label:'Dinheiro'})
   await modal.getByLabel('Vencimento').fill('2032-03-04')
   await capture(page, 'receber-novo')
   await submit('Salvar lançamento')

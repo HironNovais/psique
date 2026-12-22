@@ -225,7 +225,8 @@ export async function billingRoutes(
  'viewable',NOT $1 AND i.financial_verified AND i.integrity_review IS NULL AND i.status IN ${paidOnline} AND i.invoice_url IS NOT NULL AND coalesce(past.environment=$3,false)
  AND po.reference IS NOT NULL AND po.method IN ('PIX','BOLETO') AND i.cents=contract_cents(past.reference,i.due,i.payment_id),
  'contracted_method',po.method,'settlement_method',i.settlement_method,'previous',past.retired_at IS NOT NULL,
- 'review_reason',i.integrity_review,
+ 'review_reason',i.integrity_review,'refunded_cents',i.refunded_cents,'refund_pending',i.refund_pending,
+ 'refund_state',CASE WHEN i.status='REFUNDED' THEN 'full' WHEN i.status='PARTIALLY_REFUNDED' OR i.refunded_cents>0 THEN 'partial' WHEN i.refund_pending OR i.status IN ('REFUND_REQUESTED','REFUND_IN_PROGRESS') THEN 'pending' END,
  'recorded_state',CASE WHEN i.integrity_review IS NOT NULL AND i.financial_verified THEN CASE
  WHEN i.status IN ${settled} THEN 'paid' WHEN i.status='DELETED' THEN 'removed' WHEN i.status='OVERDUE' THEN 'late' WHEN i.status='PENDING' THEN 'open' ELSE 'other' END END,'state',CASE WHEN i.integrity_review IS NOT NULL OR NOT i.financial_verified THEN 'review' WHEN i.status='DELETED' THEN 'removed'
  WHEN po.reference IS NOT NULL AND i.status IN ('PENDING','OVERDUE','CONFIRMED','RECEIVED') AND i.cents<>contract_cents(past.reference,i.due,i.payment_id) THEN 'review'
@@ -340,7 +341,7 @@ export async function billingRoutes(
         remote.value !== row.cents ||
         (remote.originalDueDate ?? remote.dueDate) !== row.due ||
         (row.method && !invoiceMethodMatches(row.method, remote)) ||
-        !(paid ? ['RECEIVED', 'CONFIRMED'] : ['PENDING', 'OVERDUE']).includes(remote.status)
+        !(paid ? ['RECEIVED', 'CONFIRMED'] : ['PENDING', 'OVERDUE']).includes(remoteInvoiceState(remote))
       )
         return unavailableInvoice()
       // O recurso individual não demonstra que não exista outra cobrança
@@ -352,7 +353,7 @@ export async function billingRoutes(
           if (list.filter(i=>i.id===row.payment_id).length!==1 || matches.length!==1 || matches[0].id!==row.payment_id || matches[0].customer!==row.customer_id ||
               matches[0].subscription!==row.subscription_id || matches[0].value!==row.cents ||
               (row.method && !invoiceMethodMatches(row.method,matches[0])) ||
-              !['PENDING','OVERDUE'].includes(matches[0].status)) return unavailableInvoice()
+              !['PENDING','OVERDUE'].includes(remoteInvoiceState(matches[0]))) return unavailableInvoice()
         } catch {
           return reply.code(503).send({message:'O Asaas não confirmou a competência. Atualize a assinatura.'})
         }

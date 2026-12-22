@@ -2,7 +2,8 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import type { Platform } from './asaas.ts'
-import { ownerWrite, transaction } from './owner-access.ts'
+import { holdActiveOffice, ownerWrite, transaction } from './owner-access.ts'
+import {tryNoticeLock} from './platform-lock.ts'
 import { deliverNotices } from './pricing.ts'
 
 type Mode = Platform['mode'] | null
@@ -205,15 +206,14 @@ export async function noticeLetter(
   zone: string,
 ) {
   const org = job.psychologist_id
-  // Primeiro esperar a conciliação. Uma segunda leitura enxerga as baixas já confirmadas.
-  if (
-    !(await tx.query('SELECT FROM organizations WHERE id=$1 AND active FOR SHARE', [org])).rowCount
-  )
-    return
-  await tx.query('LOCK TABLE platform_prices IN SHARE MODE')
+  // Proteger suspensão e transições financeiras, sem bloquear agendamento.
+  // O job já está reservado: não esperar por uma conciliação que pode estar
+  // enfileirando avisos. A fila adia pela mesma referência, sem novo envio.
+  if (!(await holdActiveOffice(tx,org))) return
+  if (!(await tryNoticeLock(tx,org))) return 'busy' as const
   const account = (
     await tx.query(
-      `SELECT a.id,a.email FROM owner_inbox n
+      `SELECT a.id,a.email,n.version FROM owner_inbox n
  JOIN memberships m ON m.organization_id=n.organization_id AND m.account_id=n.recipient
  JOIN accounts a ON a.id=m.account_id JOIN professional_profiles p ON p.organization_id=m.organization_id AND p.account_id=m.account_id
  WHERE n.id=$1 AND n.organization_id=$2 AND m.role='owner' AND m.active AND a.active AND a.session_version=$3
@@ -222,6 +222,7 @@ export async function noticeLetter(
     )
   ).rows[0]
   if (!account) return
+  if(account.version!=null) await tx.query('LOCK TABLE platform_prices IN SHARE MODE')
   const now = clock(),
     day = new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(now)
   const result = await tx.query<Entry>(

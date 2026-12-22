@@ -177,7 +177,7 @@ test('Asaas B: timeout de conciliação não impede nova reserva nem remarcaçã
     revision: 1,
     amount: '157,40',
     due: '2032-03-01',
-    method: 'Pix',
+    method: 'pix',
     payer: 'Pagador Teste',
     document: '12.abc.345/01de-35',
     version: 1,

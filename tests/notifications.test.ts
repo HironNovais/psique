@@ -406,3 +406,56 @@ test('Worker pula organização em conciliação e não publica cópia antiga ou
   assert.ok(!(await feed()).items.some((n) => n.category === 'settled'))
   assert.ok((await jobs()).every((j) => j.state === 'discarded'))
 })
+
+test('Aviso financeiro em transporte lento não bloqueia agenda no mesmo consultório nem em outro', async(t)=>{
+ let arrive!:()=>void,release!:()=>void
+ const entered=new Promise<void>(r=>arrive=r), gate=new Promise<void>(r=>release=r)
+ const f=await setup(t,d=>({...d,channel:'zeptomail',idempotent:true,route:'a'.repeat(64),publish:async()=>{arrive();await gate;return {requestId:'ficticio'}}}))
+ await f.trial()
+ f.at('2032-01-24')
+ await f.mail.notices()
+ const [job]=await f.jobs()
+ const weekday=new Date('2032-01-24T12:00Z').getUTCDay()||7
+ const patients=[]
+ for(const [u,office] of [['a',f.a],['b',f.b]] as const){
+  const avail=await f.call('availability',{days:[weekday],starts_at:'08:00',ends_at:'20:00',duration:'50',fee:'120'},u,'PUT')
+  assert.equal(avail.statusCode,200,avail.body)
+  patients.push((await f.db.query("INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES($1,'Paciente fictício','p@example.test','single','fixture') RETURNING id",[office.psychologist_id])).rows[0].id)
+ }
+ const sent=f.mail.run(job.id)
+ let calls:Promise<unknown>[]=[]
+ try {
+  await Promise.race([entered,new Promise((_,reject)=>setTimeout(()=>reject(Error('Transporte não iniciou')),1500))])
+  calls=patients.map((id,i)=>f.call('appointments',{date:'2032-01-24',time:'10:00',mode:'online',patient_id:id},i===0?'a':'b').then(r=>assert.equal(r.statusCode,201,r.body)))
+  await Promise.race([Promise.all(calls),new Promise((_,reject)=>setTimeout(()=>reject(Error('Agenda bloqueada enquanto o transporte aguarda')),1000))])
+ } finally {
+  release()
+  await Promise.allSettled([sent,...calls])
+ }
+ assert.equal((await f.jobs())[0].state,'accepted')
+ assert.equal((await f.db.query('SELECT count(*)::int n FROM appointments')).rows[0].n,2)
+})
+
+test('Aviso ocupado pela conciliação espera sem descartar ou contar tentativa de envio',async(t)=>{
+ let requests=0
+ const f=await setup(t,d=>({...d,channel:'zeptomail',idempotent:true,route:'a'.repeat(64),publish:async()=>{requests++;return {requestId:'ficticio'}}}))
+ await f.trial()
+ f.at('2032-01-24')
+ await f.mail.notices()
+ const [j]=await f.jobs()
+ const tx=await f.db.connect()
+ try{
+  await tx.query("SELECT pg_advisory_lock(hashtextextended('psique:sync:A:'||$1::text,0))",[f.a.psychologist_id])
+  await f.mail.run(j.id)
+  assert.equal(requests,0)
+  assert.equal((await f.jobs())[0].state,'pending')
+  assert.equal((await f.jobs())[0].attempts,0)
+ } finally {
+  await tx.query("SELECT pg_advisory_unlock(hashtextextended('psique:sync:A:'||$1::text,0))",[f.a.psychologist_id])
+  tx.release()
+ }
+ f.at('2032-01-25')
+ await f.mail.run(j.id)
+ assert.equal(requests,1)
+ assert.equal((await f.jobs())[0].state,'accepted')
+})

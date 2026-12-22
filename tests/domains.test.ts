@@ -84,3 +84,15 @@ test('CPF legado inválido fica protegido e não impede edição independente pe
     await assert.rejects(db.query("UPDATE patients SET registration=registration || '{\"cpf\":\"12345678909\"}' WHERE id=$1",[id]),{code:'23514'})
   }
 })
+
+test('Métodos B: códigos fechados na API e persistência, rótulo V1 preservado',async t=>{
+ const { db }=await fixture(t)
+ const office=await seedOffice(db,'methods@example.test','10/122')
+ const {rows:[p]}=await db.query("INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Fictício','p@example.test','single') RETURNING id",[office.psychologist_id])
+ const {rows:[a]}=await db.query("INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,'2032-01-01 10:00Z','2032-01-01 11:00Z','online') RETURNING id",[office.psychologist_id,p.id])
+ const insert=(method:string)=>db.query("INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,method,cents,due,state,source,reference) VALUES($1,$2,$3,$4,10000,'2032-01-01','open','manual','manual-b-'||gen_random_uuid()) RETURNING id",[office.psychologist_id,p.id,a.id,method])
+ for(const method of ['Dinheiro','Cartão','arbitrary','PIX']) await assert.rejects(insert(method),{code:'23514'})
+ const {rows:[c]}=await insert('cash')
+ await assert.rejects(db.query("UPDATE patient_charges SET method='bank_transfer' WHERE id=$1",[c.id]))
+ assert.equal((await db.query('SELECT method,payment_label_v1(method) AS label FROM patient_charges WHERE id=$1',[c.id])).rows[0].label,'Dinheiro')
+})

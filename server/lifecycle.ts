@@ -1,9 +1,10 @@
+import {ownerFinancialWrite,lockFinancial} from './platform-lock.ts'
 import type { PayerTag } from './platform-payer.ts'
 import { z } from 'zod'
 import type { Pool, PoolClient } from 'pg'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Profile } from '../contracts.ts'
-import { ownerWrite, transaction } from './owner-access.ts'
+import { transaction } from './owner-access.ts'
 import { tokenHash } from './auth.ts'
 import { invoiceMethodMatches, type Platform } from './asaas.ts'
 import { reconcile } from './billing.ts'
@@ -38,21 +39,23 @@ const conflict = (reply: FastifyReply) =>
     .send({ message: 'Confira a situação atual, as faturas e a data de encerramento.' })
 
 // O reenvio do aceite original nunca substitui uma contratação anterior.
-export async function retire(
+// O lock financeiro precede esta prova. Só a assinatura antiga fica
+// bloqueada durante o GET; a agenda usa outro domínio de sincronização.
+type RetirementProof = { reference: string | null }
+export async function inspectRetirement(
   tx: PoolClient,
   org: string,
   provider: Platform,
   day: string,
   previous: string | undefined,
-  actor: string,
-) {
+): Promise<RetirementProof | false | 'unavailable'> {
   const current = (
     await tx.query(
       'SELECT reference FROM platform_subscriptions WHERE psychologist_id=$1 AND retired_at IS NULL FOR UPDATE',
       [org],
     )
   ).rows[0]
-  if (!current) return !previous
+  if (!current) return previous ? false : { reference: null }
   if (!previous) return false
   const old = (
     await tx.query(
@@ -64,10 +67,14 @@ export async function retire(
   ).rows[0]
   if (!old) return false
   if (old.phase === 'confirming') {
-    if (!old.checkout_id || (await provider.checkoutPayments(old.checkout_id)).length) return false
+    if (!old.checkout_id) return false
+    const payments = await provider.checkoutPayments(old.checkout_id).catch(() => undefined)
+    if (!payments) return 'unavailable'
+    if (payments.length) return false
   }
   if (old.phase === 'linked') {
-    const remote = await provider.get(old.subscription_id)
+    const remote = await provider.get(old.subscription_id).catch(() => undefined)
+    if (!remote) return 'unavailable'
     if (
       remote.value !== old.cents ||
       remote.cycle !== 'MONTHLY' ||
@@ -83,11 +90,12 @@ export async function retire(
     // Se o extrato mudou, atualizar antes de solicitar outro aceite.
     const known = (
       await tx.query(
-        'SELECT payment_id,status,cents,due::text FROM platform_invoices WHERE subscription_id=$1',
-        [old.subscription_id],
+        'SELECT payment_id,status,cents,due::text FROM platform_invoices WHERE subscription_id=$1 AND psychologist_id=$2',
+        [old.subscription_id, org],
       )
     ).rows
-    const items = await provider.invoices(old.subscription_id)
+    const items = await provider.invoices(old.subscription_id).catch(() => undefined)
+    if (!items) return 'unavailable'
     if (
       items.some(
         (i) =>
@@ -107,12 +115,20 @@ export async function retire(
     )
       return false
   }
-  await tx.query('UPDATE platform_subscriptions SET retired_at=now() WHERE reference=$1', [
-    old.reference,
-  ])
+  return { reference: old.reference }
+}
+
+// Só apos revalidar a sessão, o consultório, o preço e o dia. A prova e a
+// mudança estão na mesma transação com exclusão financeira e da assinatura.
+export async function retire(tx: PoolClient, org: string, proof: RetirementProof, actor: string) {
+  if (!proof.reference) return true
+  const result = await tx.query(
+    'UPDATE platform_subscriptions SET retired_at=now() WHERE reference=$1 AND psychologist_id=$2 AND retired_at IS NULL',
+    [proof.reference, org],
+  )
+  if (!result.rowCount) return false
   await tx.query("INSERT INTO platform_audit(reference,actor,action) VALUES($1,$2,'replaced')", [
-    old.reference,
-    actor,
+    proof.reference, actor,
   ])
   return true
 }
@@ -137,7 +153,7 @@ export function lifecycleRoutes(
     const org = user.organization_id
     const data = input.parse(req.body)
     z.strictObject({}).parse(req.query)
-    const saved = await ownerWrite(db, org, req, async (tx, actor) => {
+    const saved = await ownerFinancialWrite(db, org, req, async (tx, actor) => {
       await tx.query(
         'SELECT reference FROM platform_subscriptions WHERE psychologist_id=$1 AND retired_at IS NULL FOR UPDATE',
         [org],
@@ -195,6 +211,7 @@ export function lifecycleRoutes(
     const org = z.strictObject({ id: z.uuid() }).parse(req.params).id
     const data = review.parse(req.body)
     const result = await transaction(db, async (tx) => {
+      await lockFinancial(tx,org)
       const row = (
         await tx.query(
           `SELECT s.reference,s.phase,c.checkout_id,c.state,x.kind,x.state AS stop

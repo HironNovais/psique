@@ -70,7 +70,7 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
           appointment_id,
           patient_id,
           amount: '120,30',
-          method: 'Pix',
+          method: 'pix',
           revision: 1,
           due: '2032-03-01',
         }
@@ -185,7 +185,7 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
   assert.equal((await call(path + '/resend', a.staff, {})).statusCode, 404)
   assert.equal((await call(patientPath, p.token)).statusCode, 404)
   lose = true
-  const boleto = { ...(await p.appointment()), method: 'Boleto', due: '2032-03-03' }
+  const boleto = { ...(await p.appointment()), method: 'boleto', due: '2032-03-03' }
   assert.equal((await create(boleto)).statusCode, 202)
   assert.equal((await create(boleto)).statusCode, 409)
   const recovery = 'charges/' + (await list()).items[1].id + '/reconcile'
@@ -200,14 +200,14 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
   assert.equal((await call(recovery, a.staff, {})).statusCode, 200)
   assert.equal(posts, 2)
   const recovered = (await preview())[0]
-  assert.equal(recovered.method, 'Boleto')
+  assert.equal(recovered.method, 'boleto')
   const settle = () => call('portal/charges/' + recovered.id + '/simulate', p.token, {})
   assert.deepEqual(
     (await Promise.all([settle(), settle()])).map((r) => r.statusCode).sort(),
     [200, 404],
   )
   lose = false
-  const card = { ...(await p.appointment()), method: 'Cartão', due: '2032-03-04' }
+  const card = { ...(await p.appointment()), method: 'card', due: '2032-03-04' }
   assert.equal((await create(card)).statusCode, 201)
   const hosted = 'portal/charges/' + (await preview())[0].id
   assert.equal((await call(hosted, p.token)).json().simulation, true)
@@ -221,4 +221,54 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
   assert.equal((await call('me', a.staff)).json().billing_blocked, true)
   assert.equal((await call('charges', a.staff)).statusCode, 200)
   assert.equal((await call('portal/me', p.token)).statusCode, 200)
+})
+
+test('Simulador libera organização durante criação e reconcilia em ordem organização → cobrança',async t=>{
+  let entered!:()=>void, release!:()=>void
+  const posting=new Promise<void>(r=>{entered=r})
+  const allow=new Promise<void>(r=>{release=r})
+  const {app,db}=await fixture(t,false,()=>new Date('2032-03-01T12:00Z'),null,null,pool=>{
+    const local=localCharges(pool)
+    return {...local,async create(order){await local.create(order);entered();await allow}}
+  },{simulation:'true'})
+  const owner=await seedOffice(db,'ordered-sim@example.test','11/111')
+  await seedSession(db,'ordered-simulator',owner.id)
+  const {rows:[{patient_id,appointment_id}]}=await db.query(
+    "WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Paciente','ordered-p@example.test','weekly') RETURNING id), a AS (INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) SELECT $1,id,'2032-02-25T12:00Z','2032-02-25T13:00Z','online' FROM p RETURNING id,patient_id) SELECT id AS appointment_id,patient_id FROM a",
+    [owner.psychologist_id]
+  )
+  const client=await db.connect()
+  const response=app.inject({
+    url:'/api/charges',method:'POST',headers:{'x-psique':'1'},cookies:{psique:'ordered-simulator'},
+    payload:{patient_id,appointment_id,amount:'100',method:'pix',due:'2032-03-01',revision:1},
+  })
+  try{
+    await Promise.race([posting,new Promise((_,reject)=>setTimeout(()=>reject(new Error('simulated create not reached')),3000).unref())])
+    // Provider callback remains paused. An independent office operation still
+    // gets the lock before any attempt to reconcile it.
+    await client.query("BEGIN; SET LOCAL statement_timeout='2s'")
+    const pid=(await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+    await client.query('SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE',[owner.psychologist_id])
+    release()
+    const start=Date.now()
+    let blocked=false
+    while(Date.now()-start<3000){
+      blocked=(await db.query("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1::int=ANY(pg_blocking_pids(pid))) AS blocked",[pid])).rows[0].blocked
+      if(blocked)break
+      await new Promise(r=>setTimeout(r,10))
+    }
+    assert.equal(blocked,true)
+    // The duplicate-reservation path must remain able to share-lock the
+    // existing charge while reconciliation is waiting on the organization.
+    const held=await client.query('SELECT id FROM patient_charges WHERE appointment_id=$1 FOR SHARE',[appointment_id])
+    assert.equal(held.rowCount,1)
+    await client.query('COMMIT')
+    const result=await response
+    assert.equal(result.statusCode,201,result.body)
+  }finally{
+    release()
+    await client.query('ROLLBACK').catch(()=>{})
+    client.release()
+    await response.catch(()=>{})
+  }
 })

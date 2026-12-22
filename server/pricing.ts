@@ -1,3 +1,4 @@
+import {ownerFinancialWrite} from './platform-lock.ts'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
@@ -191,7 +192,7 @@ export function pricingRoutes(
     const org = u.organization_id
     z.strictObject({}).parse(req.query)
     const d = accept.parse(req.body)
-    const saved = await ownerWrite(db, org, req, async (tx, a) => {
+    const saved = await ownerFinancialWrite(db, org, req, async (tx, a) => {
       await tx.query('LOCK TABLE platform_prices IN SHARE MODE')
       const current = await tx.query(
         `SELECT f.reference,f.stage FROM price_offers($1) f JOIN platform_subscriptions s USING(reference)

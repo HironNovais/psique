@@ -39,7 +39,7 @@ export const chargeState = ` CASE WHEN c.source='asaas' AND c.state IN ('open','
  WHEN c.source='asaas' AND c.state NOT IN ('open','late') THEN c.state
  WHEN c.state='paid' THEN 'paid' WHEN ap.status='cancelled' THEN 'cancelled'
  WHEN c.state='open' AND c.due<($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date THEN 'late' ELSE c.state END`
-const projection = `c.id,c.source,CASE WHEN c.source='asaas' THEN invoice_shared(c.id) END AS shared,c.due::text,c.cents,c.method,ro.settlement_method,coalesce(ro.mode,ap.mode) AS mode,ro.environment,
+const projection = `c.id,c.source,CASE WHEN c.source='asaas' THEN invoice_shared(c.id) END AS shared,c.due::text,c.cents,c.method,ro.settlement_method,ro.refunded_cents,ro.refund_pending,coalesce(ro.mode,ap.mode) AS mode,ro.environment,
  ${session.replace('ap.starts_at', 'coalesce(ro.starts_at,ap.starts_at)')} AS session,
  ${chargeState} AS state`
 export const statement = (
@@ -51,6 +51,11 @@ export const statement = (
  ORDER BY c.due DESC,c.id) item) AS charges`
 
 async function locked(tx: PoolClient, owner: string, key: string, byReference = false) {
+  // Match ownerWrite's lock order: lock organization before touching charge.
+  // Otherwise a concurrent duplicate request can hold the organization while
+  // waiting on the charge this reconciliation has already locked.
+  const active = await tx.query('SELECT id FROM organizations WHERE id=$1 AND active FOR SHARE', [owner])
+  if (!active.rowCount) return
   return (
     await tx.query<Stored>(
       `SELECT c.*,c.due::text FROM patient_charges c

@@ -50,7 +50,7 @@ function records(role: Actor['role'], simulation: boolean) {
     ? `UNION ALL
  SELECT json_build_object('tipo','lancamento','paciente',x.n,'origem',c.source,'ambiente',ro.environment,
  'sessao',coalesce(ro.starts_at,ap.starts_at),'modalidade',mode_label_v1(coalesce(ro.mode,ap.mode)),'centavos',c.cents,
- 'vencimento',c.due,'meio',c.method,'situacao',${chargeState})::text
+ 'vencimento',c.due,'meio',payment_label_v1(c.method),'situacao',${chargeState})::text
  FROM patient_charges c ${chargeJoins}
  JOIN people x ON x.psychologist_id=c.psychologist_id AND x.id=c.patient_id
  WHERE c.source ${simulation ? "='simulation'" : "<>'simulation'"} ${individual ? "AND c.state<>'confirming'" : ''}`

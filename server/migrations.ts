@@ -16,6 +16,8 @@ const versions = [
   { version: 5, path: "./migrations/0005_registration_availability.sql", sha256: "6e8a93200e3d93768d7b720bc933c2b36f7884efe99267303f7def4751e0bdfe" },
   { version: 6, path: "./migrations/0006_appointment_codes.sql", sha256: "16239f04774421bc7f66f86a0c02e1060b6ee4590d4ebed8d694502d48c7c587" },
   { version: 7, path: "./migrations/0007_legacy_cpf.sql", sha256: "d9b22d0f35dcec96f9c84cb2c187dde4532ffe3f3946b7c024de90540d49208a" },
+  {version:8,path:"./migrations/0008_payment_methods.sql",sha256:"4defb710a0f38d27bfba5aa71e634975c4890a48d5e411bd5b9fe701e663d7b6"},
+  {version:9,path:"./migrations/0009_platform_refunds.sql",sha256:"8d60a648a7e684f1b551f5a4a986b20a5c723ca8bec0dddd1d8e356c7c1d0dc2"},
 ] as const;
 
 const tables = (
@@ -37,7 +39,7 @@ const views =
     " ",
   );
 const functions = (
-  "advance_lead_revision valid_crp validate_professional_classification legacy_plan_guard specialty_history_guard legacy_specialty_guard registration_labels registration_keys cpf_valid valid_civil_date registration_value_valid registration_public registration_export_v1 registration_mapped registration_guard availability_windows_valid availability_rules_valid frequency_label_v1 mode_label_v1 registration_merge assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
+  "guard_platform_refund payment_code payment_label_v1 advance_lead_revision valid_crp validate_professional_classification legacy_plan_guard specialty_history_guard legacy_specialty_guard registration_labels registration_keys cpf_valid valid_civil_date registration_value_valid registration_public registration_export_v1 registration_mapped registration_guard availability_windows_valid availability_rules_valid frequency_label_v1 mode_label_v1 registration_merge assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
   "eligible_anchor enqueue_owner_notice guard_membership has_plan_access invalidate_identity invalidate_membership " +
   "invalidate_organization invoice_shared late_cycles monthly_anchor next_anchor pin_platform_customer_owner " +
   "preserve_platform_history preserve_platform_payer preserve_professional_review prevent_registry_alias price_offers " +
@@ -45,6 +47,7 @@ const functions = (
   "slot_issue stop_changed_invoice track_patient_contact track_patient_profile trial_expired trial_status unique_local"
 ).split(" ");
 const guards = [
+  ["platform_invoices","guard_platform_refund","guard_platform_refund"],
   ["accounts","identity_status","invalidate_identity"],
   ["memberships","membership_status","invalidate_membership"],
   ["organizations","organization_status","invalidate_organization"],

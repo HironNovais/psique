@@ -1028,8 +1028,10 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
                         (i.state === 'paid' ? '' : i.state === 'late' ? 'cancelled' : 'off')
                       }
                     >
-                      {label[i.state]}
+                      {i.state === 'other' && i.refund_state ? ({partial:'Estorno parcial',full:'Estornada',pending:'Estorno pendente'})[i.refund_state] : label[i.state]}
                     </span>
+                    {(i.refunded_cents??0)>0 && <small>Devolução comprovada: {money(i.refunded_cents!)}.</small>}
+                    {i.refund_pending && <small>Estorno ainda em análise.</small>}
                     {i.review_reason && <small>{reviewReason[i.review_reason]} Confira no Asaas e atualize a situação.</small>}
                     {i.recorded_state && <small>Último registro confirmado: {label[i.recorded_state]}.</small>}
                   </td>

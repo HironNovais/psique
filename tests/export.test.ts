@@ -65,7 +65,7 @@ async function setup(t: TestContext) {
       [organization, member, p.id, who === 'Bia' ? 1 : 0],
     )
     await db.query(
-      `INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,reference,method,cents,due,state,source) VALUES($1,$2,$3,'manual-b-'||gen_random_uuid(),'Dinheiro',12050,'2033-04-10','open','manual')`,
+      `INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,reference,method,cents,due,state,source) VALUES($1,$2,$3,'manual-b-'||gen_random_uuid(),'cash',12050,'2033-04-10','open','manual')`,
       [organization, p.id, a.id],
     )
     return p.id as string

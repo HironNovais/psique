@@ -211,7 +211,7 @@ test('Cobranças ficam fechadas por padrão e com Asaas de produção', async (t
       rows: [row],
     } = await db.query(
       `INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,state,payment_id)
- VALUES($1,$2,$3,1000,'Pix',current_date,'open','sim_b_one') RETURNING *`,
+ VALUES($1,$2,$3,1000,'pix',current_date,'open','sim_b_one') RETURNING *`,
       [a.id, a.patient, appointment],
     )
     const tx = await db.connect()
@@ -276,7 +276,7 @@ test('Cobrança na fila só conta entregas confirmadas e descarta avisos após a
     appointment_id: appointment,
     patient_id: a.patient,
     revision: 1,
-    method: 'Pix',
+    method: 'pix',
     amount: '12,30',
     due: '2032-03-02',
   })

@@ -1,3 +1,4 @@
+import { receiptLabels } from '../server/payment-options.ts'
 import { modeLabels } from '../server/patient-options.ts'
 import { formatCpf, formatCnpj } from './document-mask.ts'
 import { validTaxId } from '../server/tax-id.ts'
@@ -152,13 +153,13 @@ function NewCharge({
           {form.field('method', 'Forma de pagamento', {
             choices: (
               <>
-                <option>Pix</option>
-                <option>Boleto</option>
-                <option>Cartão</option>
+                <option value="pix">Pix</option>
+                <option value="boleto">Boleto</option>
+                <option value="card">Cartão</option>
                 {manual && (
                   <>
-                    <option>Dinheiro</option>
-                    <option>Transferência</option>
+                    <option value="cash">Dinheiro</option>
+                    <option value="bank_transfer">Transferência</option>
                   </>
                 )}
               </>
@@ -278,7 +279,7 @@ function ManualHistory({
     >
       <form onSubmit={form.submit}>
         <h2>
-          {money(item.cents)} · {item.method}
+          {money(item.cents)} · {receiptLabels[item.method]}
         </h2>
         <p>Vencimento em {day(item.due)}</p>
         {item.history.map((h) => (
@@ -331,7 +332,7 @@ function Sharing({
     >
       <form onSubmit={form.submit}>
         <h2>
-          {money(item.cents)} · {item.method}
+          {money(item.cents)} · {receiptLabels[item.method]}
         </h2>
         <p>
           Confira o cadastro atual do paciente e os dados da fatura no Asaas. O compartilhamento
@@ -556,9 +557,9 @@ export function Charges({
                   <td>
                     Sessão · {day(c.session)}
                     <small>
-                      {c.session.slice(11)} · {c.method}
+                      {c.session.slice(11)} · {receiptLabels[c.method]}
                       {c.settlement_method && c.settlement_method !== c.method
-                        ? ' · Liquidado via ' + c.settlement_method
+                        ? ' · Liquidado via ' + receiptLabels[c.settlement_method]
                         : ''}
                       {c.source === 'asaas'
                         ? c.environment === 'sandbox'
@@ -568,6 +569,8 @@ export function Charges({
                           ? ' · Manual'
                           : ''}
                     </small>
+                      {(c.refunded_cents??0)>0 && <small>Devolução comprovada: {money(c.refunded_cents!)}.</small>}
+                      {c.refund_pending && <small>Estorno em análise.</small>}
                   </td>
                   <td data-label="Vencimento">{day(c.due)}</td>
                   <td data-label="Valor">
@@ -693,7 +696,7 @@ function Checkout({ id, close, paid }: { id: string; close: () => void; paid: ()
   const form = useForm(path + '/simulate', paid)
   return (
     <Modal
-      title={data?.method === 'Cartão' ? 'Checkout simulado' : 'Segunda via'}
+      title={data?.method === 'card' ? 'Checkout simulado' : 'Segunda via'}
       subtitle="Simulação local · Sem valor para pagamento real."
       pending={form.pending}
       close={close}
@@ -706,16 +709,16 @@ function Checkout({ id, close, paid }: { id: string; close: () => void; paid: ()
         <form onSubmit={form.submit}>
           <div>
             <h2>
-              {data.method} · {money(data.cents)}
+              {receiptLabels[data.method]} · {money(data.cents)}
             </h2>
             <p>Sessão de {session(data.session)}</p>
             <p>Vencimento em {day(data.due)}</p>
           </div>
           <div className="notice">
-            {data.method === 'Cartão'
+            {data.method === 'card'
               ? 'O checkout hospedado ainda não está conectado. Nenhum dado de cartão será solicitado.'
               : 'Referência fictícia de ' +
-                data.method +
+                receiptLabels[data.method] +
                 ' · TESTE-' +
                 id.slice(0, 8).toUpperCase()}
           </div>
@@ -774,15 +777,15 @@ export function Statement({
             <tbody>
               {charges.map((c) => {
                 const Icon =
-                  c.method === 'Pix' ? QrCode : c.method === 'Boleto' ? Barcode : CreditCard
+                  c.method === 'pix' ? QrCode : c.method === 'boleto' ? Barcode : CreditCard
                 return (
                   <tr key={c.id}>
                     <td>
                       <b>Sessão · {day(c.session)}</b>
                       <small>
-                        {c.session.slice(11)} · {modeLabels[c.mode]} · {c.method}
+                        {c.session.slice(11)} · {modeLabels[c.mode]} · {receiptLabels[c.method]}
                         {c.settlement_method && c.settlement_method !== c.method
-                          ? ' · Liquidado via ' + c.settlement_method
+                          ? ' · Liquidado via ' + receiptLabels[c.settlement_method]
                           : ''}
                         {c.source === 'asaas'
                           ? c.environment === 'sandbox'
@@ -790,6 +793,8 @@ export function Statement({
                             : ' · Asaas'
                           : ''}
                       </small>
+                        {(c.refunded_cents??0)>0 && <small>Devolução comprovada: {money(c.refunded_cents!)}.</small>}
+                        {c.refund_pending && <small>Estorno em análise.</small>}
                     </td>
                     <td data-label="Vencimento">{day(c.due)}</td>
                     <td data-label="Valor">
@@ -810,7 +815,7 @@ export function Statement({
                             rel="noopener noreferrer"
                           >
                             <Icon />
-                            Pagar no Asaas · {c.method}
+                            Pagar no Asaas · {receiptLabels[c.method]}
                           </a>
                         ) : (
                           <small className="invoiceHint">
@@ -820,7 +825,7 @@ export function Statement({
                       ) : unpaid(c) ? (
                         <button className="primary" onClick={() => select(c.id)}>
                           <Icon />
-                          {c.method === 'Cartão' ? 'Checkout simulado' : '2ª via ' + c.method}
+                          {c.method === 'card' ? 'Checkout simulado' : '2ª via ' + receiptLabels[c.method]}
                         </button>
                       ) : (
                         <small>Sem ações</small>

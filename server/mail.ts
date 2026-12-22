@@ -199,11 +199,11 @@ export function createMail(
       )
     ).rowCount
   }
-  async function render(tx: PoolClient, j: Job): Promise<Letter | undefined> {
+  async function render(tx: PoolClient, j: Job): Promise<Letter | undefined | 'busy'> {
     const base = { type: j.kind, created_at: j.created_at }
     if (j.kind === 'account_notice') {
       const notice = await noticeLetter(tx, j, mode, clock, zone)
-      return notice ? { ...base, ...notice } : undefined
+      return notice === 'busy' ? notice : notice ? { ...base, ...notice } : undefined
     }
     const reset = {
       subject: 'Redefinição de senha',
