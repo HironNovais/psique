@@ -7,6 +7,7 @@ import { PortalRecord } from './patient-record.tsx'
 import { Statement, unpaid, total } from './charges.tsx'
 import { useEffect, useRef, useState } from 'react'
 import {
+  Activity,
   Bell,
   CalendarClock,
   CalendarDays,
@@ -20,6 +21,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Receipt,
+  Sparkles,
   UserCircle,
   Video,
   Wallet,
@@ -112,15 +114,33 @@ function Balance({ data }: { data: PortalData }) {
     ['review', 'confirming', 'stopping', 'dispute'].includes(item.state),
   )
   return (
-    <section className={'card portalMetric portalBalance '+(due.length?'portalMetricOwing':'')}>
-      <div className="row metricHeading">
-        <h2>{due.length ? 'Pendências financeiras' : 'Financeiro'}</h2>
-        <span className="icon"><Wallet size={18} /></span>
+    <section className="card portalBalance">
+      <div className="row homeHeading">
+        <h2>
+          <Wallet size={18} />
+          Financeiro
+        </h2>
+        <a href="/portal/financeiro">{data.simulation ? 'Ver extrato simulado' : 'Ver extrato'}</a>
       </div>
-      <strong className="metricValue">{due.length ? total(due) : reviewing ? 'Em análise' : 'Tudo em dia!'}</strong>
-      {due.length > 0 && <p>{due.length === 1 ? '1 cobrança em aberto' : due.length + ' cobranças em aberto'}{late > 0 && (late === 1 ? ' · 1 vencida' : ' · ' + late + ' vencidas')}</p>}
-      {reviewing && <p>Há cobranças em análise. Confira o extrato.</p>}
-      <a href="/portal/financeiro">{data.simulation ? 'Ver extrato simulado' : 'Ver extrato'} <span aria-hidden="true">→</span></a>
+      {due.length ? (
+        <div className="balanceStatus owing">
+          <strong>{total(due)}</strong>
+          <span>
+            {due.length === 1 ? '1 cobrança em aberto' : due.length + ' cobranças em aberto'}
+            {late > 0 && (late === 1 ? ' · 1 vencida' : ' · ' + late + ' vencidas')}
+          </span>
+        </div>
+      ) : (
+        !reviewing && (
+          <div className="balanceStatus">
+            <CircleCheck size={22} />
+            <strong>Tudo em dia!</strong>
+          </div>
+        )
+      )}
+      {reviewing && (
+        <p className="balanceStatus reviewing">Há cobranças em análise. Confira o extrato.</p>
+      )}
     </section>
   )
 }
@@ -146,63 +166,94 @@ function Overview({
     .slice(0, 3)
   return (
     <>
-      <div className="portalGreeting row">
-        <div>
-          <span className="eyebrow">{dateText(data.today)}</span>
-          <h1>Olá, {data.name.trim()}</h1>
-          <p>Acompanhamento com <strong>{data.professional}</strong>{data.crp && <> · CRP {data.crp}</>}</p>
-          <ReportProfile/>
+      <div className="welcome">
+        <span className="eyebrow">
+          <Sparkles size={15} />
+          Boas-vindas ao seu portal
+        </span>
+        <h1>Olá, {data.name.trim().split(/\s+/)[0]}</h1>
+        <div className="careProvider">
+          <UserCircle size={18} />
+          <span>Profissional</span>
+          <strong>{data.professional}</strong>
+          {data.crp && <span>CRP {data.crp}</span>}
         </div>
-        {canRequest && <button onClick={() => open(next)} className="greetingRequest">
-          <CalendarClock size={18}/> Solicitar Reagendamento
-        </button>}
+        <p>{dateText(data.today)}</p>
+        <ReportProfile/>
       </div>
       <div className="portalHome">
         <section className="nextSession">
+          <div className="row homeHeading">
+            <h2>
+              <CalendarDays size={19} />
+              {next?.ended
+                ? 'Acesso à sessão'
+                : next?.started
+                  ? 'Sessão em andamento'
+                  : 'Próxima sessão'}
+            </h2>
+            <a href="/portal/sessoes">Ver agenda completa</a>
+          </div>
           {next ? (
             <div className="card sessionHighlight">
-              <div className="sessionHighlightInfo">
-                <span className="sessionFlag"><CircleCheck size={14}/>{next.ended ? 'Acesso à sessão' : next.started ? 'Sessão em andamento' : 'Próxima sessão agendada'}</span>
-                <h3>{dateText(next.date)} · {next.time}</h3>
-                <div className="sessionMeta">
-                  <span><Clock size={16} />{next.duration} minutos</span>
-                  <span>{next.mode === 'online' ? <Video size={16} /> : <MapPin size={16} />}{modeLabels[next.mode]} · {data.zone}</span>
-                </div>
-                <Response item={next} />
+              <h3>
+                {dateText(next.date)} · {next.time}
+              </h3>
+              <div className="sessionMeta">
+                <span>
+                  <Clock size={16} />
+                  {next.duration} minutos
+                </span>
+                <span>
+                  {next.mode === 'online' ? <Video size={16} /> : <MapPin size={16} />}
+                  {modeLabels[next.mode]} · {data.zone}
+                </span>
               </div>
+              <Response item={next} />
               {(next.mode === 'online' || canRequest) && (
                 <div className="nextActions">
                   <Call item={next} />
-                  {canRequest && <button onClick={() => open(next)}><CalendarClock /> Reagendar</button>}
+                  {canRequest && (
+                    <button onClick={() => open(next)}>
+                      <CalendarClock />
+                      Reagendar
+                    </button>
+                  )}
                 </div>
               )}
             </div>
           ) : (
             <div className="card sessionEmpty">
-              <span className="icon"><CalendarDays /></span>
+              <span className="icon">
+                <CalendarDays />
+              </span>
               <h3>Nenhuma sessão agendada</h3>
               <p>As próximas sessões com {data.professional} aparecerão aqui.</p>
             </div>
           )}
         </section>
-        <div className="portalMetrics">
-          <section className="card portalMetric">
-            <div className="row metricHeading"><h2>Próxima sessão</h2><span className="icon"><CalendarDays /></span></div>
-            <strong className="metricValue">{next ? dateText(next.date,'short')+' · '+next.time : 'Sem agendamento'}</strong>
-            {next && <p>{status(next)} · {modeLabels[next.mode]}</p>}
-            <a href="/portal/sessoes">Ver agenda completa <span aria-hidden="true">→</span></a>
-          </section>
-          <Balance data={data}/>
-          <section className="card portalMetric">
-            <div className="row metricHeading"><h2>Sessões realizadas</h2><span className="icon metricDone"><CheckCheck /></span></div>
-            <strong className="metricValue">{done === 1 ? '1 sessão' : done + ' sessões'}</strong>
-            <a href="/portal/sessoes#realizadas">Ver histórico <span aria-hidden="true">→</span></a>
+        <div className="homeSummary">
+          <Balance data={data} />
+          <section className="card profileShortcut">
+            <h2>Precisa mudar algo?</h2>
+            <p>
+              Mantenha seu telefone e endereço atualizados para facilitar o contato com o
+              consultório.
+            </p>
+            <a className="button" href="/portal/perfil">
+              Meus dados
+            </a>
           </section>
         </div>
         {activity.length > 0 && (
           <section className="portalStats">
+            <div className="row homeHeading">
+              <h2>
+                <Activity size={19} />
+                Resumo de atividades
+              </h2>
+            </div>
             <div className="card activities">
-              <div className="row activityHeading"><h2>Resumo de atividades</h2><a href="/portal/sessoes">Ver todas as sessões →</a></div>
               {activity.map((item) => (
                 <div className="row" key={item.id}>
                   <div className="person">
@@ -254,11 +305,6 @@ function Overview({
               </small>
             </a>
           </div>
-        </section>
-        <section className="card profileShortcut">
-          <h2>Precisa mudar algo?</h2>
-          <p>Mantenha seu telefone e endereço atualizados para facilitar o contato com o consultório.</p>
-          <a className="button" href="/portal/perfil">Meus dados</a>
         </section>
       </div>
     </>

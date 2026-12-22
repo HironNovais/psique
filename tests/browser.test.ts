@@ -2046,7 +2046,7 @@ test('Início do portal reflete a agenda, o saldo e as preferências do paciente
   page.setDefaultTimeout(6000)
   await page.context().addCookies([{ url, name: 'psique_patient', value: key }])
   await page.goto(url + '/portal')
-  await page.getByRole('heading', { name: 'Olá, Ana Exemplo', exact: true }).waitFor()
+  await page.getByRole('heading', { name: 'Olá, Ana', exact: true }).waitFor()
   await page.getByText('Nenhuma sessão agendada').waitFor()
   await page.getByText('Tudo em dia!').waitFor()
   await page.getByRole('button', { name: 'Recolher menu' }).click()
