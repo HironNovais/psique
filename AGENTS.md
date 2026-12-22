@@ -2,7 +2,7 @@
 
 ## Escopo obrigatório
 
-Leia [o checklist](docs/MVP.md) e [a retomada](docs/context/RETOMADA.md) antes de começar. O [PDF original](docs/MVP.pdf) define a base histórica; as [decisões expressas do proprietário de 21/12/2026](docs/context/OWNER_SETUP.md) complementam e prevalecem onde houver divergência. A continuidade integral dessas decisões e do MVP foi autorizada. Considere também o mapa de telas e os três pontos de atenção. Preserve as seis frentes, o texto e a ordem dos 21 itens.
+Leia [o checklist](docs/MVP.md) e [a retomada](docs/context/RETOMADA.md) antes de começar. O [PDF original](docs/MVP.pdf) define a base histórica; as [decisões expressas do proprietário de 21/12/2026](docs/context/OWNER_SETUP.md) complementam e prevalecem onde houver divergência. A continuidade integral dessas decisões e do MVP foi autorizada; leia também o [refinamento final de 22/12/2026](docs/context/OWNER_SETUP.md#10-refinamento-final-do-mvp--autorizado-em-22122026) (pagamento hospedado, métodos Asaas, Meu Perfil, cadastro e revisão de registro/identidade profissional). Considere também o mapa de telas e os três pontos de atenção. Preserve as seis frentes, o texto e a ordem dos 21 itens.
 
 **Expansão futura bloqueada:** o [plano Caminos ERP](docs/expansao/CAMINOS_ERP.md) é documentação de planejamento, não escopo de execução. Concluir exclusivamente o MVP vigente. Não criar branch de expansão, tarefa ERP, código, migração ou integração futura até Hiron confirmar a conclusão do MVP e liberar expressamente a transição. A expansão começará então em branch isolada, sem esperar uma quantidade de clientes; a main só receberá funcionalidades ERP após aprovação e homologação. A marca atual e as regras deste MVP permanecem inalteradas.
 
@@ -31,3 +31,5 @@ Use dados fictícios. Proteja credenciais, contatos, informações de saúde e a
 1. Confira o resultado da mudança pelo perfil correto. Para documentação, revise links, consistência com o PDF e diff. Para produto, siga [Aceite](docs/ACEITE.md).
 2. Registre evidências no item correspondente do checklist quando houver avanço funcional. Diferencie implementação, teste e homologação. A edição de documentação não conclui uma função.
 3. Quando autorizado a enviar, inclua a documentação pertinente no mesmo commit, confirme o SHA remoto e relate em português o que mudou, como conferir, verificações e limites. Encerre a tarefa.
+
+Ao concluir as pendências locais do refinamento e dos 21 itens, pause novas implementações e apresente somente o que depende de homologação, decisões finais e credenciais. Não estenda a missão para o ERP.

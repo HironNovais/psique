@@ -9,6 +9,8 @@ Use somente o [checklist do MVP](MVP.md) para registrar andamento. Preserve o te
 
 O [roteiro de homologação](HOMOLOGACAO.md) reúne pré-requisitos, procedimentos e limites das 21 linhas. Guardar as evidências privadas por versão e perfil. Para a base técnica, demonstrar prontidão com o banco disponível e indisponível, migração e restauração com a caixa original. Em B, repetir a tentativa de abrir ou reenviar após mudança de contato, nova autorização do titular, vencimento e baixa posterior. Conferir o conteúdo da fatura de terceiros no ambiente autorizado.
 
+Os complementos aprovados em 22/12 seguem a [seção 10 das decisões](context/OWNER_SETUP.md#10-refinamento-final-do-mvp--autorizado-em-22122026) e os cenários correspondentes do roteiro de homologação. Para as linhas 1–4, 6–7 e 19, demonstrar Meu Perfil, validação de campos, verificação manual de registro e identidade, estados e permissões de atendimento, denúncia, sessões e 2FA. Para 12, 16–18 e 20, demonstrar fluxo hospedado, dados legais do pagador, métodos condicionados à capacidade comprovada, recusa segura e conciliação com testes adversos. Não aceitar simulador de conselho como prova de identidade, redirecionamento como pagamento, teste de boleto como prova de Pix nem uma caixa marcada por número de testes.
+
 ## O que demonstrar por frente
 
 | Frente | Exemplo de verificação vinculada ao PDF |
