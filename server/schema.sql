@@ -1669,3 +1669,105 @@ CREATE OR REPLACE TRIGGER preserve_professional_review_event BEFORE UPDATE OR DE
 -- Cadastro administrativo não recebe senha definida por operador. Legados
 -- mantêm o estado anterior; só novos cadastros administrativos ficam pendentes.
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS activation_pending boolean NOT NULL DEFAULT false;
+
+-- Identidade do cliente A é protegida e reaproveitada só na mesma organização/ambiente.
+CREATE TABLE IF NOT EXISTS platform_customer_owners (
+ environment text NOT NULL CHECK(environment IN ('sandbox','production')),
+ customer_id text NOT NULL,
+ organization_id uuid NOT NULL REFERENCES organizations(id),
+ PRIMARY KEY(environment,customer_id), UNIQUE(environment,customer_id,organization_id)
+);
+INSERT INTO platform_customer_owners(environment,customer_id,organization_id)
+ SELECT environment,customer_id,psychologist_id FROM platform_subscriptions WHERE customer_id IS NOT NULL ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS platform_payer_key (
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), fingerprint text NOT NULL CHECK(fingerprint ~ '^[0-9a-f]{64}$')
+);
+CREATE TABLE IF NOT EXISTS platform_payers (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),organization_id uuid NOT NULL REFERENCES organizations(id),
+ environment text NOT NULL CHECK(environment IN ('sandbox','production')),payer_tag text NOT NULL CHECK(payer_tag ~ '^[0-9a-f]{64}$'),
+ remote_reference text NOT NULL UNIQUE,customer_id text,state text NOT NULL DEFAULT 'creating' CHECK(state IN ('creating','linked','refused')),
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(), linked_at timestamptz,
+ UNIQUE(organization_id,environment,payer_tag),UNIQUE(id,organization_id,environment),UNIQUE(environment,customer_id),
+ FOREIGN KEY(environment,customer_id,organization_id) REFERENCES platform_customer_owners(environment,customer_id,organization_id),
+ CHECK((state='linked')=(customer_id IS NOT NULL) AND (customer_id IS NULL)=(linked_at IS NULL))
+);
+ALTER TABLE platform_orders ADD COLUMN IF NOT EXISTS payer_id uuid;
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='platform_orders'::regclass AND conname='payer_scope') THEN
+  ALTER TABLE platform_orders ADD CONSTRAINT payer_scope FOREIGN KEY(payer_id,psychologist_id,environment) REFERENCES platform_payers(id,organization_id,environment);
+ END IF;
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='platform_subscriptions'::regclass AND conname='customer_owner_scope') THEN
+  ALTER TABLE platform_subscriptions ADD CONSTRAINT customer_owner_scope FOREIGN KEY(environment,customer_id,psychologist_id) REFERENCES platform_customer_owners(environment,customer_id,organization_id);
+ END IF;
+END $$;
+ALTER TABLE platform_subscriptions DROP CONSTRAINT IF EXISTS platform_subscriptions_customer_id_key;
+CREATE OR REPLACE FUNCTION pin_platform_customer_owner() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+  IF (OLD.psychologist_id,OLD.environment,OLD.reference) IS DISTINCT FROM (NEW.psychologist_id,NEW.environment,NEW.reference) OR (OLD.customer_id IS NOT NULL AND OLD.customer_id IS DISTINCT FROM NEW.customer_id) THEN
+   RAISE EXCEPTION 'Identidade financeira imutável' USING ERRCODE='23514';
+  END IF;
+ END IF;
+ IF NEW.customer_id IS NULL THEN RETURN NEW; END IF;
+ IF EXISTS(SELECT FROM platform_orders o WHERE o.reference=NEW.reference AND o.payer_id IS NOT NULL AND NOT EXISTS(SELECT FROM platform_payers m WHERE m.id=o.payer_id AND m.organization_id=NEW.psychologist_id AND m.environment=NEW.environment AND m.customer_id=NEW.customer_id AND m.state='linked')) THEN
+  RAISE EXCEPTION 'Cliente da assinatura divergente' USING ERRCODE='23514';
+ END IF;
+ INSERT INTO platform_customer_owners(environment,customer_id,organization_id) VALUES(NEW.environment,NEW.customer_id,NEW.psychologist_id) ON CONFLICT DO NOTHING;
+ IF NOT EXISTS(SELECT FROM platform_customer_owners x WHERE x.environment=NEW.environment AND x.customer_id=NEW.customer_id AND x.organization_id=NEW.psychologist_id) THEN
+  RAISE EXCEPTION 'Cliente vinculado a outra organização' USING ERRCODE='23503';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER platform_customer_owner BEFORE INSERT OR UPDATE OF customer_id,psychologist_id,environment,reference ON platform_subscriptions FOR EACH ROW EXECUTE FUNCTION pin_platform_customer_owner();
+CREATE OR REPLACE FUNCTION preserve_platform_payer() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='DELETE' THEN RAISE EXCEPTION 'Histórico de pagador imutável' USING ERRCODE='23514'; END IF;
+ IF (OLD.id,OLD.organization_id,OLD.environment,OLD.payer_tag,OLD.remote_reference,OLD.created_at) IS DISTINCT FROM (NEW.id,NEW.organization_id,NEW.environment,NEW.payer_tag,NEW.remote_reference,NEW.created_at) OR (OLD.state='linked' AND (OLD.customer_id,OLD.state,OLD.linked_at) IS DISTINCT FROM (NEW.customer_id,NEW.state,NEW.linked_at)) THEN
+  RAISE EXCEPTION 'Histórico de pagador imutável' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER platform_payer_immutable BEFORE UPDATE OR DELETE ON platform_payers FOR EACH ROW EXECUTE FUNCTION preserve_platform_payer();
+CREATE OR REPLACE TRIGGER platform_customer_owner_immutable BEFORE UPDATE OR DELETE ON platform_customer_owners FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+CREATE OR REPLACE TRIGGER platform_payer_key_immutable BEFORE UPDATE OR DELETE ON platform_payer_key FOR EACH ROW EXECUTE FUNCTION preserve_platform_history();
+-- Não reescrever a modalidade contratada quando o boleto foi liquidado por Pix.
+ALTER TABLE platform_invoices ADD COLUMN IF NOT EXISTS settlement_method text CHECK(settlement_method IN ('PIX','BOLETO','CREDIT_CARD'));
+
+-- Cliente Asaas B pertence à mesma conta recebedora, não à consulta.
+CREATE TABLE IF NOT EXISTS receiver_customers (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(), organization_id uuid NOT NULL, environment text NOT NULL, wallet text NOT NULL,
+ identity_tag text, reference text NOT NULL, customer_id text, creator_charge_id uuid NOT NULL UNIQUE, created_at timestamptz NOT NULL,
+ post_reserved_at timestamptz, poster_charge_id uuid,
+ UNIQUE(organization_id,environment,wallet,id), UNIQUE(organization_id,environment,wallet,id,customer_id),
+ UNIQUE(organization_id,environment,wallet,identity_tag), UNIQUE(environment,wallet,customer_id), UNIQUE(environment,wallet,reference),
+ FOREIGN KEY(organization_id,environment,wallet) REFERENCES receiver_accounts(organization_id,environment,wallet),
+ FOREIGN KEY(organization_id,environment,wallet,creator_charge_id) REFERENCES receiver_orders(organization_id,environment,wallet,charge_id) DEFERRABLE INITIALLY DEFERRED,
+ FOREIGN KEY(organization_id,environment,wallet,poster_charge_id) REFERENCES receiver_orders(organization_id,environment,wallet,charge_id) DEFERRABLE INITIALLY DEFERRED,
+ CHECK((post_reserved_at IS NULL)=(poster_charge_id IS NULL))
+);
+ALTER TABLE receiver_orders ADD COLUMN IF NOT EXISTS customer_binding_id uuid, ADD COLUMN IF NOT EXISTS settlement_method text CHECK(settlement_method IN ('Pix','Cartão','Boleto'));
+INSERT INTO receiver_customers(organization_id,environment,wallet,reference,customer_id,creator_charge_id,created_at,post_reserved_at,poster_charge_id)
+ SELECT o.organization_id,o.environment,o.wallet,c.reference||'-payer',o.customer_id,o.charge_id,o.reserved_at,o.reserved_at,o.charge_id
+ FROM receiver_orders o JOIN patient_charges c ON c.id=o.charge_id AND c.psychologist_id=o.organization_id
+ WHERE o.customer_binding_id IS NULL ON CONFLICT(creator_charge_id) DO NOTHING;
+UPDATE receiver_orders o SET customer_binding_id=r.id FROM receiver_customers r WHERE o.customer_binding_id IS NULL AND r.creator_charge_id=o.charge_id;
+ALTER TABLE receiver_orders ALTER COLUMN customer_binding_id SET NOT NULL;
+DO $$ DECLARE rule record; BEGIN
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='receiver_orders'::regclass AND conname='receiver_customer_binding') THEN
+  FOR rule IN SELECT conname FROM pg_constraint WHERE conrelid='receiver_orders'::regclass AND contype='u' AND pg_get_constraintdef(oid)='UNIQUE (environment, wallet, customer_id)'
+  LOOP EXECUTE format('ALTER TABLE receiver_orders DROP CONSTRAINT %I',rule.conname); END LOOP;
+  ALTER TABLE receiver_orders ADD CONSTRAINT receiver_customer_binding FOREIGN KEY(organization_id,environment,wallet,customer_binding_id) REFERENCES receiver_customers(organization_id,environment,wallet,id),
+   ADD CONSTRAINT receiver_customer_remote FOREIGN KEY(organization_id,environment,wallet,customer_binding_id,customer_id) REFERENCES receiver_customers(organization_id,environment,wallet,id,customer_id);
+ END IF;
+END $$;
+CREATE OR REPLACE FUNCTION protect_customer_binding() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF (to_jsonb(OLD)-'customer_id'-'post_reserved_at'-'poster_charge_id') IS DISTINCT FROM (to_jsonb(NEW)-'customer_id'-'post_reserved_at'-'poster_charge_id') OR (OLD.customer_id IS NOT NULL AND OLD.customer_id IS DISTINCT FROM NEW.customer_id)
+ OR (OLD.post_reserved_at IS NOT NULL AND (OLD.post_reserved_at,OLD.poster_charge_id) IS DISTINCT FROM (NEW.post_reserved_at,NEW.poster_charge_id))
+ THEN RAISE EXCEPTION 'Vínculo de cliente imutável'; END IF; RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER receiver_customer_immutable BEFORE UPDATE ON receiver_customers FOR EACH ROW EXECUTE FUNCTION protect_customer_binding();
+CREATE OR REPLACE FUNCTION protect_order_customer_binding() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF OLD.customer_binding_id IS DISTINCT FROM NEW.customer_binding_id OR (OLD.settlement_method IS NOT NULL AND OLD.settlement_method IS DISTINCT FROM NEW.settlement_method)
+ THEN RAISE EXCEPTION 'Identidade ou método liquidado imutável'; END IF; RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER receiver_binding_immutable BEFORE UPDATE ON receiver_orders FOR EACH ROW EXECUTE FUNCTION protect_order_customer_binding();

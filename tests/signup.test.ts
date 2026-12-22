@@ -523,10 +523,17 @@ test('Preço vigente e contratação Pix no limite exato, perda de resposta, pro
   fake.control.loseSubscription = true
   const res = await Promise.all([call(path, owner, contract), call(path, owner, contract)])
   assert.deepEqual(res.map((r) => r.statusCode).sort(), [202, 409], res[0].body)
+  const mappingBefore = (await db.query('SELECT state,customer_id FROM platform_payers')).rows
+  assert.deepEqual(mappingBefore, [{ state: 'creating', customer_id: null }])
   await sync()
   assert.equal((await sync()).json().confirmed, true)
   assert.equal(fake.control.customers, 1)
   assert.equal(fake.control.subscriptions, 1)
+  assert.equal(
+    (await db.query("SELECT FROM platform_payers WHERE state='linked' AND customer_id IS NOT NULL"))
+      .rowCount,
+    1,
+  )
   assert.equal(await blocked(), true)
   const bill = fake.invoices.get('sub_test1')![0]
   assert.equal(bill.billingType, 'PIX')

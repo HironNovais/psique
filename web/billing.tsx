@@ -520,7 +520,10 @@ function Order({
         )}
         {form.field('payer_name', 'Nome civil ou razão social do pagador', {
           value: payerName,
-          onChange: (event) => { setPayerName(event.target.value); accept(false) },
+          onChange: (event) => {
+            setPayerName(event.target.value)
+            accept(false)
+          },
         })}
         {form.field('payer_email', 'E-mail do pagador', {
           type: 'email',
@@ -539,7 +542,7 @@ function Order({
               value={kind}
               onChange={(event) => {
                 setCnpj(event.target.value === 'CNPJ')
-                setPayerName(event.target.value === 'CNPJ' ? '' : offer.payerDefaults?.name ?? '')
+                setPayerName(event.target.value === 'CNPJ' ? '' : (offer.payerDefaults?.name ?? ''))
                 accept(false)
                 setDocumentValue('')
                 setTouched(false)
@@ -610,7 +613,10 @@ function Order({
           <button type="button" disabled={form.pending} onClick={close}>
             Cancelar
           </button>
-          <button className="primary" disabled={!valid || !payerName.trim() || !accepted || form.pending}>
+          <button
+            className="primary"
+            disabled={!valid || !payerName.trim() || !accepted || form.pending}
+          >
             {form.pending ? 'Solicitando…' : 'Confirmar contratação'}
           </button>
         </div>
@@ -1002,6 +1008,14 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
                   <td>
                     <strong>{admin ? i.person : 'Mensalidade Psique'}</strong>
                     {i.previous && <small>Contrato anterior</small>}
+                    {i.contracted_method && (
+                      <small>
+                        Contratado: {methods[i.contracted_method]}
+                        {i.settlement_method && i.settlement_method !== i.contracted_method
+                          ? ' · Liquidado via ' + methods[i.settlement_method]
+                          : ''}
+                      </small>
+                    )}
                     {admin && i.crp && <small>CRP {i.crp}</small>}
                   </td>
                   <td data-label="Vencimento">{date(i.due)}</td>

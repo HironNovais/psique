@@ -2,7 +2,13 @@ import { z } from 'zod'
 import type { Pool, PoolClient } from 'pg'
 import { taxId, type ChargeMethod } from '../contracts.ts'
 import { customerId, money, paymentId, safeInvoice } from './asaas.ts'
-import { payerTag, receiverClient, type Receiving, type ReceiverClient } from './receiver.ts'
+import {
+  payerTag,
+  payerIdentityTag,
+  receiverClient,
+  type Receiving,
+  type ReceiverClient,
+} from './receiver.ts'
 import { holdActiveOffice } from './owner-access.ts'
 
 export type Order = {
@@ -18,6 +24,13 @@ export type Order = {
   wallet: string
   version: number
   customer_id: string | null
+  customer_binding_id: string
+  binding_reference: string
+  binding_customer_id: string | null
+  binding_creator: string
+  binding_poster: string | null
+  binding_identity: string | null
+  settlement_method: ChargeMethod | null
   payment_id: string | null
   payer_tag: string
   remote_state: string | null
@@ -120,14 +133,16 @@ export async function confirmPayer(
   input?: Payer,
   pin?: (id: string) => Promise<unknown>,
 ) {
-  const ref = row.reference + '-payer'
+  const ref = row.binding_reference
+  check(!row.customer_id || row.customer_id === row.binding_customer_id)
   const id =
     row.customer_id ??
+    row.binding_customer_id ??
     (await identify(
       client,
       'customers',
       ref,
-      input
+      input && row.binding_poster === row.id
         ? { name: input.payer, cpfCnpj: input.document, notificationDisabled: true }
         : undefined,
     ))
@@ -136,6 +151,14 @@ export async function confirmPayer(
   check(
     data.id === id &&
       data.externalReference === ref &&
+      (!row.binding_identity ||
+        payerIdentityTag(
+          b.config.master,
+          row.psychologist_id,
+          row.environment,
+          row.wallet,
+          data.cpfCnpj,
+        ) === row.binding_identity) &&
       payerTag(b.config.master, row.reference, data.name, data.cpfCnpj) === row.payer_tag,
   )
   return id
@@ -169,23 +192,52 @@ export async function inspectInvoice(
     ))
   if (!row.payment_id) await pin?.(id)
   const p = invoice.parse(await client.request('payments/' + paymentId.parse(id)))
-  check(
-    p.id === id &&
-      p.customer === row.customer_id &&
-      p.externalReference === row.reference &&
-      p.billingType === types[row.method] &&
-      p.value === row.cents &&
-      p.dueDate === row.due &&
-      (!p.originalDueDate || p.originalDueDate === row.due),
-  )
   const status = p.status
+  const settled = ['RECEIVED', 'DUNNING_RECEIVED', 'CONFIRMED'].includes(status)
+  const reversing =
+    status === 'REFUNDED' ||
+    status.startsWith('REFUND_') ||
+    status.includes('CHARGEBACK') ||
+    !!p.refunds?.length
+  const crossPix = row.method === 'Boleto' && p.billingType === 'PIX'
+  const paymentDate = [p.paymentDate, p.clientPaymentDate].some(
+    (v) =>
+      typeof v === 'string' &&
+      (z.iso.date().safeParse(v).success || z.iso.datetime({ offset: true }).safeParse(v).success),
+  )
+  const crossVerified =
+    crossPix && (settled || reversing) && (paymentDate || row.settlement_method === 'Pix')
+  const matches =
+    p.id === id &&
+    p.customer === row.customer_id &&
+    p.externalReference === row.reference &&
+    (p.billingType === types[row.method] || crossVerified) &&
+    p.value === row.cents &&
+    p.dueDate === row.due &&
+    (!p.originalDueDate || p.originalDueDate === row.due)
+  const observed: ChargeMethod | undefined = crossVerified
+    ? 'Pix'
+    : settled && row.method !== 'Boleto'
+      ? row.method
+      : undefined
   const result = (state: string, url?: string, remove = false) => ({
+    settlement:
+      !p.deleted && ['confirmed', 'paid', 'refunded', 'dispute'].includes(state)
+        ? observed
+        : undefined,
     state,
     url,
     remove,
     id,
     remote: status,
   })
+  if (!matches) {
+    // A leitura respondeu, mas não confirmou esta obrigação. Não reabre
+    // fatura nem altera um recebimento/estorno já comprovado.
+    if (['paid', 'confirmed', 'cancelled', 'refunded', 'dispute'].includes(row.state))
+      throw new Error('Vínculo não confirmado')
+    return result('review')
+  }
   if (status === 'REFUNDED') return result('refunded')
   if (row.remote_state === 'REFUNDED') return result('review')
   if (status.includes('CHARGEBACK') || status.startsWith('REFUND_') || p.refunds?.length)
@@ -271,7 +323,7 @@ export async function readOrder(
     return
   return (
     await tx.query<Order>(
-      `SELECT o.*,invoice_shared(c.id) AS shared,
+      `SELECT o.*,r.reference AS binding_reference,r.customer_id AS binding_customer_id,r.creator_charge_id AS binding_creator,r.poster_charge_id AS binding_poster,r.identity_tag AS binding_identity,invoice_shared(c.id) AS shared,
  EXISTS(SELECT FROM patient_charges old WHERE old.psychologist_id=c.psychologist_id
  AND old.appointment_id=c.appointment_id AND old.id<>c.id AND old.retired_at IS NOT NULL
  AND old.state<>'cancelled') AS conflicting_history,
@@ -279,7 +331,7 @@ export async function readOrder(
  EXISTS(SELECT FROM receiver_events ev WHERE ev.charge_id=c.id AND ev.organization_id=c.psychologist_id
  AND ev.kind='PAYMENT_BANK_SLIP_CANCELLED') AS bank_slip_cancelled,p.contact_revision,coalesce(a.calendar_zone,$5) AS timezone,c.id,c.psychologist_id,c.reference,c.cents,c.method,c.due::text,c.state,
  to_char($4::timestamptz AT TIME ZONE coalesce(a.calendar_zone,$5),'YYYY-MM-DD') AS today
- FROM receiver_orders o JOIN patient_charges c ON c.id=o.charge_id AND c.psychologist_id=o.organization_id AND c.patient_id=o.patient_id
+ FROM receiver_orders o JOIN receiver_customers r ON r.organization_id=o.organization_id AND r.environment=o.environment AND r.wallet=o.wallet AND r.id=o.customer_binding_id JOIN patient_charges c ON c.id=o.charge_id AND c.psychologist_id=o.organization_id AND c.patient_id=o.patient_id
  JOIN patients p ON p.id=o.patient_id AND p.psychologist_id=o.organization_id JOIN organizations a ON a.id=o.organization_id JOIN appointments ap ON ap.psychologist_id=o.organization_id AND ap.id=c.appointment_id AND ap.patient_id=o.patient_id
  WHERE o.organization_id=$1 AND o.charge_id=$2 AND o.environment=$3 AND c.source='asaas' AND a.active
  AND (o.stop_at IS NOT NULL OR ap.status<>'cancelled')` + (lock ? ' FOR UPDATE OF o,c' : ''),
@@ -300,6 +352,13 @@ const fingerprint = (r: Order) =>
     r.wallet,
     r.version,
     r.customer_id,
+    r.customer_binding_id,
+    r.binding_reference,
+    r.binding_customer_id,
+    r.binding_creator,
+    r.binding_poster,
+    r.binding_identity,
+    r.settlement_method,
     r.payment_id,
     r.payer_tag,
     r.remote_state,

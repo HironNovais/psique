@@ -379,6 +379,8 @@ export const subscriptionOrder = z.strictObject({
   due: z.iso.date('Informe o primeiro vencimento.'),
 })
 export type Bill = {
+  contracted_method?: 'PIX' | 'BOLETO' | 'CREDIT_CARD' | null
+  settlement_method?: 'PIX' | 'BOLETO' | 'CREDIT_CARD' | null
   id: string
   initial: boolean
   viewable: boolean
@@ -500,6 +502,7 @@ export type Charge = {
   id: string
   source: 'manual' | 'simulation' | 'asaas'
   environment?: 'sandbox' | 'production'
+  settlement_method?: ChargeMethod | null
   method: z.infer<typeof manualCharge>['method']
   cents: number
   due: string
@@ -528,7 +531,7 @@ export type ClinicCharge = Charge & {
   history: { state: 'open' | 'paid'; author: string; at: string }[]
 }
 export const hostedOrder = chargeOrder.extend({
-  payer: z.string().trim().min(2, 'Informe o nome do pagador.').max(100, 'Use até 100 caracteres.'),
+  payer: z.string().trim().min(2, 'Informe o nome civil ou razão social do pagador.').max(100, 'Use até 100 caracteres.').refine(v=>!/\p{Cc}/u.test(v),'Confira o nome do pagador.'),
   document: taxId,
   version: z.int().positive(),
   environment: z.enum(['sandbox', 'production']),

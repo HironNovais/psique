@@ -1,3 +1,4 @@
+import type { PayerTag } from './platform-payer.ts'
 import { z } from 'zod'
 import type { Pool, PoolClient } from 'pg'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
@@ -127,6 +128,7 @@ export function lifecycleRoutes(
   ) => Promise<Profile | undefined>,
   clock: () => Date,
   today: () => string,
+  payerTag?: PayerTag,
 ) {
   app.post('/api/subscription/cancel', limits, async (req, reply) => {
     const user = await authorize(req, reply, 'owner')
@@ -182,7 +184,7 @@ export function lifecycleRoutes(
     if (!saved) return conflict(reply)
     const done = saved.existing
       ? saved.done
-      : await reconcile(db, provider, org, 'manual', today, saved.ref, clock)
+      : await reconcile(db, provider, org, 'manual', today, saved.ref, clock, payerTag)
     return reply.code(done ? 200 : 202).send({ confirmed: !!done })
   })
 
@@ -240,7 +242,7 @@ export function lifecycleRoutes(
     return {
       confirmed:
         data.decision === 'verified_terminal' ||
-        (await reconcile(db, provider, org, 'manual', today, result, clock)),
+        (await reconcile(db, provider, org, 'manual', today, result, clock, payerTag)),
     }
   })
 }

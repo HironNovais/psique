@@ -60,7 +60,18 @@ export function invoiceMethodMatches(method: string, item: Invoice) {
       ))
   )
 }
+export type CustomerIdentity = {
+  id: string
+  externalReference: string
+  name: string
+  cpfCnpj: string
+  email: string
+  phone?: string | null
+  mobilePhone?: string | null
+  deleted?: boolean
+}
 export type Platform = {
+  customerIdentity: (ref: string, id?: string) => Promise<CustomerIdentity>
   directPix: boolean
   walletForSeparation?: (candidate: string) => Promise<unknown>
   updateSubscription: (id: string, cents: number) => Promise<void>
@@ -244,6 +255,23 @@ export function asaas(
       )
       if (row.externalReference !== ref) throw new Error('Cliente divergente')
       return row.id
+    },
+    async customerIdentity(ref, id) {
+      const target = id ? customerId.parse(id) : client.parse(await unique('customers', ref)).id
+      const row = z
+        .object({
+          id: z.literal(target),
+          externalReference: z.literal(ref),
+          name: z.string().min(1),
+          cpfCnpj: z.string().min(1),
+          email: z.string().min(1),
+          phone: z.string().nullish(),
+          mobilePhone: z.string().nullish(),
+          deleted: z.boolean().optional(),
+        })
+        .parse(await request('customers/' + target))
+      if (row.deleted) throw new Error('Cliente não disponível')
+      return row
     },
     checkout: callback
       ? async (plan) => {

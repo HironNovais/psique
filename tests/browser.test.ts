@@ -2522,7 +2522,7 @@ test('Conta independente do consultório, verificação, recebimento manual e ex
   await btn('Reenviar link').click()
   await page.getByText('Fatura verificada. Aviso do extrato registrado na fila local.').waitFor()
   await portal.reload()
-  const via = portal.getByRole('link', { name: '2ª via Pix' })
+  const via = portal.getByRole('link', { name: 'Pagar no Asaas · Pix' })
   await via.waitFor()
   await capture(portal, 'emitir-extrato')
   const location = await via.getAttribute('href')

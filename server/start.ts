@@ -1,3 +1,4 @@
+import { platformPayerTag } from './platform-payer.ts'
 import { database, initialize, bootstrap } from './db.ts'
 import { startCalendar } from './calendar.ts'
 import { googleFromEnv } from './google.ts'
@@ -44,7 +45,9 @@ if (process.argv.includes('--bootstrap')) {
       : undefined
     const stopMail = app.getDecorator<Mail>('mail').start()
     const platform = platformFromEnv()
-    const stopBilling = platform ? startBilling(db, platform) : undefined
+    const stopBilling = platform
+      ? startBilling(db, platform, platformPayerTag(setup.key))
+      : undefined
     const google = googleFromEnv()
     const stop = google ? startCalendar(db, google, () => new Date()) : undefined
     console.log('Psique em', url)

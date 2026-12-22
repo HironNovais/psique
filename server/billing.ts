@@ -1,3 +1,4 @@
+import { orderPayer, resolvePayer, bindPayer, type PayerTag } from './platform-payer.ts'
 import { billingNotices } from './notifications.ts'
 import { applyRate, reserveRate, rateJob, recordRate } from './repricing.ts'
 import { deliverNotices } from './pricing.ts'
@@ -87,11 +88,21 @@ export async function linkCustomer(
   id: string,
   reference: string,
 ) {
-  await db.query(
+  const updated = await db.query(
     `UPDATE platform_subscriptions SET customer_id=$2,phase='prepared',retry_at=now()
  WHERE psychologist_id=$1 AND retired_at IS NULL AND phase='customer' AND reference=$3`,
     [owner, id, reference],
   )
+  if (
+    !updated.rowCount &&
+    !(
+      await db.query(
+        "SELECT FROM platform_subscriptions WHERE psychologist_id=$1 AND customer_id=$2 AND reference=$3 AND phase IN ('prepared','confirming','linked')",
+        [owner, id, reference],
+      )
+    ).rowCount
+  )
+    throw invalid()
 }
 
 async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items: Invoice[]) {
@@ -109,16 +120,18 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
     const status = item.deleted ? 'DELETED' : item.status
     const result = await tx.query(
       `INSERT INTO platform_invoices AS old
- (payment_id,psychologist_id,subscription_id,cents,due,status,invoice_url,paid_on,seen_overdue,notice_verified)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$6='OVERDUE',true)
+ (payment_id,psychologist_id,subscription_id,cents,due,status,invoice_url,paid_on,seen_overdue,notice_verified,settlement_method)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$6='OVERDUE',true,$10)
  ON CONFLICT(payment_id) DO UPDATE SET cents=CASE WHEN old.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH')
  THEN old.cents ELSE excluded.cents END,
  notice_verified=(old.due=excluded.due AND (old.status<>'OVERDUE'
    OR excluded.status IN ('OVERDUE','RECEIVED','CONFIRMED','RECEIVED_IN_CASH','DELETED'))),
  paid_on=coalesce(excluded.paid_on,old.paid_on),seen_overdue=old.seen_overdue OR excluded.seen_overdue,
+ settlement_method=coalesce(old.settlement_method,excluded.settlement_method),
  status=CASE WHEN old.status='OVERDUE' AND excluded.status NOT IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH','DELETED')
  THEN old.status ELSE excluded.status END,invoice_url=excluded.invoice_url
  WHERE old.psychologist_id=excluded.psychologist_id AND old.subscription_id=excluded.subscription_id
+ AND (old.settlement_method IS NULL OR excluded.settlement_method IS NULL OR old.settlement_method=excluded.settlement_method)
  AND (old.due=excluded.due OR ($9::date IS NULL AND excluded.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH')))
  AND (old.cents=excluded.cents OR excluded.status IN ('REFUNDED','DELETED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE') OR old.status NOT IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH'))
  AND NOT (old.status IN ('REFUNDED','DELETED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE') AND excluded.status IN ('CONFIRMED','RECEIVED','RECEIVED_IN_CASH'))
@@ -135,6 +148,7 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
           ? (item.clientPaymentDate ?? item.paymentDate ?? null)
           : null,
         item.originalDueDate ?? null,
+        !item.deleted && ['RECEIVED','CONFIRMED'].includes(status) && ['PIX','BOLETO','CREDIT_CARD'].includes(item.billingType??'') ? item.billingType : null,
       ],
     )
     // Um retorno contraditório não deve reabrir uma fatura paga para nova cobrança.
@@ -181,6 +195,7 @@ export async function reconcile(
     }).format(new Date()),
   reference?: string,
   clock = () => new Date(),
+  payerTag?: PayerTag,
 ) {
   const tx = await db.connect()
   let target = reference
@@ -233,6 +248,21 @@ export async function reconcile(
             ))
           return { candidate, events, status, invoices }
         })()
+      : undefined
+    const {
+      rows: [pendingCustomer],
+    } = await tx.query<{ reference: string }>(
+      `SELECT reference FROM platform_subscriptions s WHERE psychologist_id=$1 AND environment=$2 AND phase='customer' AND retired_at IS NULL AND ($3::text IS NULL OR reference=$3) AND ($4::boolean IS FALSE OR ${dueWork})`,
+      [owner, provider.mode, reference ?? null, trigger === 'timer'],
+    )
+    const pendingPayer = pendingCustomer
+      ? await orderPayer(tx, owner, provider.mode, pendingCustomer.reference)
+      : undefined
+    const customerSnapshot = pendingPayer
+      ? await resolvePayer(tx, provider, payerTag, pendingPayer).then(
+          (value) => ({ value }),
+          () => undefined,
+        )
       : undefined
     for (let step = 0; step < 3; step++) {
       await tx.query('BEGIN ISOLATION LEVEL READ COMMITTED')
@@ -289,7 +319,28 @@ export async function reconcile(
       const card = row.method === 'CREDIT_CARD'
       let checkoutPayment: Invoice | undefined
       if (row.phase === 'customer') {
-        await linkCustomer(tx, owner, await provider.customer(row.reference), row.reference)
+        const payer = await orderPayer(tx, owner, provider.mode, row.reference)
+        if (payer) {
+          if (
+            !pendingPayer ||
+            pendingCustomer?.reference !== row.reference ||
+            pendingPayer.id !== payer.id ||
+            !customerSnapshot
+          )
+            throw invalid()
+          await bindPayer(
+            tx,
+            owner,
+            provider.mode,
+            row.reference,
+            pendingPayer,
+            customerSnapshot.value,
+          )
+          await linkCustomer(tx, owner, customerSnapshot.value, row.reference)
+        } else {
+          const legacy = await provider.customer(row.reference)
+          await linkCustomer(tx, owner, legacy, row.reference)
+        }
       } else if (row.phase === 'confirming') {
         let id: string
         if (card) {
@@ -481,7 +532,17 @@ export async function reconcile(
             SELECT psychologist_id,reference,$3,$4,cents,$9 FROM platform_orders
             WHERE psychologist_id=$1 AND reference=$2 AND cents=$5 AND due=$6 AND environment=$7 AND method=$8
             ON CONFLICT(psychologist_id,subscription_id) DO NOTHING`,
-            [owner, row.reference, id, paid.id, paid.value, row.due, provider.mode, row.method, clock()],
+            [
+              owner,
+              row.reference,
+              id,
+              paid.id,
+              paid.value,
+              row.due,
+              provider.mode,
+              row.method,
+              clock(),
+            ],
           )
         }
       }
@@ -571,7 +632,12 @@ export async function reconcile(
   }
 }
 
-export async function syncBilling(db: Pool, provider: Platform, clock = () => new Date()) {
+export async function syncBilling(
+  db: Pool,
+  provider: Platform,
+  clock = () => new Date(),
+  payerTag?: PayerTag,
+) {
   const today = () =>
     new Intl.DateTimeFormat('sv-SE', {
       timeZone: process.env.CLINIC_TIMEZONE ?? 'America/Sao_Paulo',
@@ -584,16 +650,25 @@ export async function syncBilling(db: Pool, provider: Platform, clock = () => ne
     [provider.mode],
   )
   for (const row of rows.rows)
-    await reconcile(db, provider, row.psychologist_id, 'timer', today, row.reference, clock)
+    await reconcile(
+      db,
+      provider,
+      row.psychologist_id,
+      'timer',
+      today,
+      row.reference,
+      clock,
+      payerTag,
+    )
 }
 
-export function startBilling(db: Pool, provider: Platform) {
+export function startBilling(db: Pool, provider: Platform, payerTag?: PayerTag) {
   let running = false
   const timer = setInterval(async () => {
     if (running) return
     running = true
     try {
-      await syncBilling(db, provider)
+      await syncBilling(db, provider, () => new Date(), payerTag)
     } catch {
       console.error('Falha na conciliação das assinaturas.')
     } finally {

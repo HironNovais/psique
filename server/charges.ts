@@ -37,7 +37,7 @@ export const chargeState = ` CASE WHEN c.source='asaas' AND c.state IN ('open','
  WHEN c.source='asaas' AND c.state NOT IN ('open','late') THEN c.state
  WHEN c.state='paid' THEN 'paid' WHEN ap.status='cancelled' THEN 'cancelled'
  WHEN c.state='open' AND c.due<($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date THEN 'late' ELSE c.state END`
-const projection = `c.id,c.source,CASE WHEN c.source='asaas' THEN invoice_shared(c.id) END AS shared,c.due::text,c.cents,c.method,coalesce(ro.mode,ap.mode) AS mode,ro.environment,
+const projection = `c.id,c.source,CASE WHEN c.source='asaas' THEN invoice_shared(c.id) END AS shared,c.due::text,c.cents,c.method,ro.settlement_method,coalesce(ro.mode,ap.mode) AS mode,ro.environment,
  ${session.replace('ap.starts_at', 'coalesce(ro.starts_at,ap.starts_at)')} AS session,
  ${chargeState} AS state`
 export const statement = (
@@ -175,9 +175,9 @@ export function chargeRoutes(
     )
   }
   const unavailable = (reply: FastifyReply) =>
-    reply.code(409).send({
-      message: 'Consulta indisponível, alterada ou já cobrada. Atualize a lista.',
-    })
+    reply
+      .code(409)
+      .send({ message: 'Consulta indisponível, alterada ou já cobrada. Atualize a lista.' })
   if (!mail.simulation)
     app.post('/api/charges/:id/receive', changes, async (req, reply) => {
       const owner = await authorize(req, reply)
@@ -185,10 +185,7 @@ export function chargeRoutes(
       const { id } = param.parse(req.params)
       empty.parse(req.query)
       const input = z
-        .strictObject({
-          cents: z.int().positive(),
-          consent: z.literal('received'),
-        })
+        .strictObject({ cents: z.int().positive(), consent: z.literal('received') })
         .parse(req.body)
       const status = await ownerWrite(db, owner, req, async (tx, actor) => {
         const row = (
@@ -259,10 +256,12 @@ export function chargeRoutes(
         return saved
       })
       if (row === 'past')
-        return reply.code(400).send({
-          message: 'Revise os campos.',
-          fields: { due: ['Escolha hoje ou uma data futura.'] },
-        })
+        return reply
+          .code(400)
+          .send({
+            message: 'Revise os campos.',
+            fields: { due: ['Escolha hoje ou uma data futura.'] },
+          })
       if (!row) return unavailable(reply)
       if (manual) return reply.code(201).send({ manual: true, paid: input.state === 'paid' })
       try {

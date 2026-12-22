@@ -1,3 +1,5 @@
+import { formatCpf, formatCnpj } from './document-mask.ts'
+import { validTaxId } from '../server/tax-id.ts'
 import { useToast } from './toast.tsx'
 import { useState, useEffect } from 'react'
 import { Plus, QrCode, Barcode, CreditCard } from 'lucide-react'
@@ -164,12 +166,42 @@ function NewCharge({
           {hosted ? (
             <>
               <div className="pair" key={selected}>
-                {form.field('payer', 'Nome do pagador', { autoComplete: 'off' })}
-                {form.field('document', 'CPF ou CNPJ do pagador', { autoComplete: 'off' })}
+                {form.field('payer', 'Nome do pagador', {
+                  autoComplete: 'off',
+                  maxLength: 100,
+                  placeholder: 'Nome civil ou razão social',
+                })}
+                <div className="field">
+                  <label htmlFor="receiver-document">CPF ou CNPJ do pagador</label>
+                  <input
+                    id="receiver-document"
+                    name="document"
+                    maxLength={20}
+                    autoComplete="off"
+                    required
+                    aria-invalid={!!form.errors.document}
+                    aria-describedby="receiver-document-error"
+                    onBlur={(event) => {
+                      const input = event.currentTarget
+                      const raw = input.value
+                        .trim()
+                        .replace(/[.\/-]/g, '')
+                        .toUpperCase()
+                      if (validTaxId(raw))
+                        input.value = raw.length === 11 ? formatCpf(raw) : formatCnpj(raw)
+                    }}
+                    onChange={() => form.clearFieldError('document')}
+                  />
+                  <small className="error" id="receiver-document-error" aria-live="polite">
+                    {form.errors.document?.[0]}
+                  </small>
+                </div>
               </div>
               <small>
-                O pagador pode ser outra pessoa. Confira se pode compartilhar esses dados com o
-                Asaas e a fatura com o paciente. Cartão somente no Asaas.
+                Informe o nome civil ou a razão social correspondente ao documento. O pagador pode
+                ser outra pessoa. Confira se pode compartilhar esses dados com o Asaas e a fatura
+                hospedada com o paciente. Cartão somente no Asaas; boleto pode oferecer Pix apenas
+                quando a conta do Asaas permitir.
               </small>
               <label className="invoiceConsent">
                 <input
@@ -352,7 +384,7 @@ export function Charges({
         action === 'withdraw'
           ? 'Retirada pendente. Concilie antes de emitir outra fatura.'
           : result.hosted
-            ? 'Confirmação pendente. Confira a conta e retome a reserva.'
+            ? 'Confirmação pendente. Confira a conta e os dados do pagador no Asaas. Use Conciliar ou Retomar; não emita outra fatura enquanto houver dúvida.'
             : 'Aguardando confirmação. Use Conciliar para consultar a reserva sem gerar outra cobrança.',
         'info',
       )
@@ -524,6 +556,9 @@ export function Charges({
                     Sessão · {day(c.session)}
                     <small>
                       {c.session.slice(11)} · {c.method}
+                      {c.settlement_method && c.settlement_method !== c.method
+                        ? ' · Liquidado via ' + c.settlement_method
+                        : ''}
                       {c.source === 'asaas'
                         ? c.environment === 'sandbox'
                           ? ' · Sandbox'
@@ -745,6 +780,9 @@ export function Statement({
                       <b>Sessão · {day(c.session)}</b>
                       <small>
                         {c.session.slice(11)} · {c.mode} · {c.method}
+                        {c.settlement_method && c.settlement_method !== c.method
+                          ? ' · Liquidado via ' + c.settlement_method
+                          : ''}
                         {c.source === 'asaas'
                           ? c.environment === 'sandbox'
                             ? ' · Sandbox'
@@ -771,7 +809,7 @@ export function Statement({
                             rel="noopener noreferrer"
                           >
                             <Icon />
-                            2ª via {c.method}
+                            Pagar no Asaas · {c.method}
                           </a>
                         ) : (
                           <small className="invoiceHint">

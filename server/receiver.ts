@@ -338,6 +338,17 @@ export function payerTag(master: Buffer, reference: string, name: string, docume
   )
 }
 
+// O documento normalizado só existe durante a autorização; a tag não é publicada.
+export function payerIdentityTag(
+  master: Buffer,
+  org: string,
+  environment: Mode,
+  wallet: string,
+  document: string,
+) {
+  return tag(master, 'payer-identity/v1/' + JSON.stringify([org, environment, wallet, document]))
+}
+
 // Autenticação da fila não usa a credencial da plataforma nem faz chamadas externas.
 export function authenticHook(config: ReceiverConfig, org: string, row: Account, token: string) {
   try {

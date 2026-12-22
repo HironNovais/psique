@@ -1,3 +1,4 @@
+import { platformPayerTag } from './platform-payer.ts'
 import { createHmac } from 'node:crypto'
 import type { Pool } from 'pg'
 import { localSetup } from './mail.ts'
@@ -40,12 +41,18 @@ export function checkEnvironment(env: NodeJS.ProcessEnv) {
 export async function installation(db: Pool, dir: string, configured?: string, checkOnly = false) {
   const {
     rows: [saved],
-  } = await db.query(`SELECT (SELECT fingerprint FROM signup_key) AS signup,
+  } =
+    await db.query(`SELECT (SELECT fingerprint FROM signup_key) AS signup, (SELECT fingerprint FROM platform_payer_key) AS payer,
    EXISTS(SELECT FROM mail_identity) OR EXISTS(SELECT FROM mail_outbox) AS existing`)
   try {
-    const setup = await localSetup(dir, !checkOnly && !saved.existing && !saved.signup)
+    const setup = await localSetup(
+      dir,
+      !checkOnly && !saved.existing && !saved.signup && !saved.payer,
+    )
     const signup = signupTag(setup.key, configured)('psique/signup/version/1')
     if (saved.signup && saved.signup !== signup) throw new Error()
+    if (saved.payer && saved.payer !== platformPayerTag(setup.key)('installation-v1'))
+      throw new Error()
     const fingerprint = createHmac('sha256', setup.key)
       .update('psique/mail/installation/v1')
       .digest('hex')

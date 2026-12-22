@@ -7,6 +7,7 @@ import { cp, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Pool } from 'pg'
+import { totpCode } from '../server/security.ts'
 
 test('Backup pareado, chaves, reinicialização, trial e uso único após pg_restore', async () => {
   const base = new URL(process.env.DATABASE_URL ?? '')
@@ -153,6 +154,17 @@ test('Backup pareado, chaves, reinicialização, trial e uso único após pg_res
       [patient],
     )
     await app.post('patients/' + p.id + '/invite', {}, 202, cookie)
+    // Dados sintéticos: o segundo fator e seus códigos dependem da mesma chave de instalação.
+    const started = await (await app.post('profile/totp/start', { password }, 200, cookie)).json()
+    const factors = await (
+      await app.post(
+        'profile/totp/confirm',
+        { password, code: totpCode(started.secret, new Date()) },
+        200,
+        cookie,
+      )
+    ).json()
+    assert.equal(factors.codes.length, 10)
     await app.close()
     const prior = await snapshot(source.pool)
     const file = join(root, 'backup.dump')
@@ -179,6 +191,18 @@ test('Backup pareado, chaves, reinicialização, trial e uso único após pg_res
     for (let n = 0; n < 2; n++) {
       const restored = await target.start()
       assert.ok((await snapshot(target.pool)) === prior)
+      const restoredLogin = await restored.post(
+        'login',
+        { email: owner, password, factor: factors.codes[n] },
+        200,
+      )
+      assert.ok(restoredLogin.headers.get('set-cookie'))
+      await restored.post('login', { email: owner, password, factor: factors.codes[n] }, 401)
+      const count = (
+        await target.pool.query('SELECT count(*)::int AS n FROM account_recovery_codes')
+      ).rows[0].n
+      assert.equal(count, 9 - n)
+
       const activation = { token: await target.token(patient), password, confirmation: password }
       await restored.post('portal/activate', activation, n === 0 ? 200 : 400)
       if (n === 1) {

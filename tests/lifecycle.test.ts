@@ -333,10 +333,22 @@ test('Pix direto indisponível bloqueia cadastro e boleto liquidado via Pix conv
   p.directPix = false
   assert.equal((await buy('PIX')).statusCode, 400)
   assert.equal(fake.control.customers, 0)
-  const payload = { method: 'BOLETO', document: '12345678909', due: '2032-01-31',
-    version: 1, cents: 9200, consent: 'monthly-v1', payer_name: 'Pagador Legal', payer_email: 'pagador@example.test' }
-  for (const invalid of [{payer_name:''},{payer_email:'errado'},{payer_phone:'119999'}]) {
-    assert.equal((await send('subscription/order', {...payload,...invalid})).statusCode,400)
+  const payload = {
+    method: 'BOLETO',
+    document: '12345678909',
+    due: '2032-01-31',
+    version: 1,
+    cents: 9200,
+    consent: 'monthly-v1',
+    payer_name: 'Pagador Legal',
+    payer_email: 'pagador@example.test',
+  }
+  for (const invalid of [
+    { payer_name: '' },
+    { payer_email: 'errado' },
+    { payer_phone: '119999' },
+  ]) {
+    assert.equal((await send('subscription/order', { ...payload, ...invalid })).statusCode, 400)
   }
   assert.equal(fake.control.customers, 0)
   assert.equal((await db.query('SELECT FROM platform_orders')).rowCount, 0)
@@ -364,6 +376,8 @@ test('Pix direto indisponível bloqueia cadastro e boleto liquidado via Pix conv
   assert.equal(await sync(), true)
   assert.equal((await info()).converted, true)
   assert.equal((await info()).invoices[0].viewable, true)
+  assert.equal((await info()).invoices[0].contracted_method,'BOLETO')
+  assert.equal((await info()).invoices[0].settlement_method,'PIX')
   assert.equal((await send(path)).statusCode, 404)
   assert.equal((await send(path + '/paid', undefined, 'b')).statusCode, 404)
   assert.equal((await send(path + '/paid', undefined, root)).statusCode, 403)
@@ -492,4 +506,73 @@ test('A primeira baixa concorrente preserva só o seu período e a carência exi
   assert.equal((await info()).billing_blocked, false)
   at('2032-04-06T03:00Z')
   assert.equal((await info()).billing_blocked, true)
+})
+
+test('Pagador idêntico por consultório e ambiente é reutilizado; contato alterado não modifica histórico', async (t) => {
+  const { db, a, fake, buy, info, stop, sync, send } = await setup(t)
+  assert.equal((await buy('CREDIT_CARD')).statusCode, 202)
+  const first = await info(),
+    c1 = fake.sessions.get(first.checkout!)!.customer
+  assert.equal(fake.control.customers, 1)
+  assert.equal((await stop(first)).statusCode, 200)
+  assert.ok((await info()).renewable)
+  const remote = [...fake.customers.values()][0],
+    originalEmail = remote.email
+  remote.email = 'outro-email@example.test'
+  assert.equal((await buy('CREDIT_CARD', first.ticket!)).statusCode, 202)
+  assert.equal(fake.sessions.size, 1)
+  assert.equal(fake.control.customers, 1)
+  remote.email = originalEmail
+  await sync()
+  const second = await info()
+  assert.ok(second.checkout)
+  assert.notEqual(second.checkout, first.checkout)
+  assert.equal(fake.sessions.get(second.checkout!)!.customer, c1)
+  assert.equal((await stop(second)).statusCode, 200)
+  const changed = {
+    method: 'CREDIT_CARD',
+    document: '12345678909',
+    due: '2032-01-31',
+    version: 1,
+    cents: 9200,
+    payer_name: 'Pagador Exemplo',
+    payer_email: 'novo@example.test',
+    consent: 'monthly-v1',
+    previous: second.ticket!,
+  }
+  assert.equal((await send('subscription/order', changed)).statusCode, 202)
+  const third = await info(),
+    c2 = fake.sessions.get(third.checkout!)!.customer
+  assert.notEqual(c2, c1)
+  assert.equal(fake.control.customers, 2)
+  assert.equal(remote.email, originalEmail)
+  assert.equal((await buy('CREDIT_CARD', undefined, 'b')).statusCode, 202)
+  const other = await info('b')
+  assert.notEqual(fake.sessions.get(other.checkout!)!.customer, c1)
+  assert.equal(fake.control.customers, 3)
+  const local = (
+    await db.query(
+      'SELECT s.customer_id,o.payer_id FROM platform_orders o JOIN platform_subscriptions s USING(reference) WHERE s.psychologist_id=$1 ORDER BY o.accepted_at,s.retired_at NULLS LAST',
+      [a.psychologist_id],
+    )
+  ).rows
+  assert.equal(local.length, 3)
+  assert.equal(new Set(local.map((x) => x.customer_id)).size, 2)
+  assert.equal(new Set(local.map((x) => x.payer_id)).size, 2)
+  assert.doesNotMatch(
+    JSON.stringify((await db.query('SELECT * FROM platform_payers')).rows),
+    /12345678909|novo@example.test/,
+  )
+  const thirdOffice = await seedOffice(db, 'cross@example.test', '22/3333')
+  await assert.rejects(
+    db.query(
+      "INSERT INTO platform_subscriptions(psychologist_id,environment,customer_id,subscription_id,cents,first_due,phase,status) VALUES($1,'sandbox',$2,'sub_cross',9200,'2032-01-31','linked','ACTIVE')",
+      [thirdOffice.psychologist_id, c1],
+    ),
+    { code: '23503' },
+  )
+  await initialize(db)
+  await initialize(db)
+  assert.equal((await db.query('SELECT FROM platform_payers')).rowCount, 3)
+  assert.equal((await db.query('SELECT FROM platform_customer_owners')).rowCount, 3)
 })

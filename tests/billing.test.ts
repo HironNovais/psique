@@ -613,3 +613,43 @@ test('Cartão somente no checkout recorrente e boleto em assinatura com transpor
   assert.equal(safeCheckout('production', id, link), null)
   assert.equal(asaas('sandbox', 'local', 'fake').checkout, undefined)
 })
+
+test('Asaas: identificação canônica de cliente por referência ou ID e recusa de vínculo divergente', async () => {
+  const requests: string[] = [],
+    responses: unknown[] = []
+  const provider = asaas('sandbox', 'local', 'fake', async (url, init) => {
+    assert.equal(init?.method, 'GET')
+    assert.equal(init?.body, undefined)
+    requests.push(String(url))
+    return Response.json(responses.shift())
+  })
+  const ref = 'psique-a-customer-x',
+    record = {
+      id: 'cus_a',
+      externalReference: ref,
+      name: 'Pagador Legal',
+      cpfCnpj: '12345678909',
+      email: 'payer@example.test',
+      phone: null,
+      mobilePhone: '47999991234',
+    }
+  responses.push(
+    { data: [record], hasMore: false },
+    record,
+    { ...record, externalReference: 'outro' },
+    { ...record, id: 'cus_other' },
+    { data: [], hasMore: false },
+    { data: [record, record], hasMore: false },
+    { data: [record], hasMore: true },
+    { ...record, cpfCnpj: undefined },
+  )
+  assert.deepEqual(await provider.customerIdentity(ref), record)
+  assert.match(requests[0], /customers\?externalReference=psique-a-customer-x/)
+  assert.match(requests[1], /customers\/cus_a$/)
+  await assert.rejects(provider.customerIdentity(ref, 'cus_a'))
+  await assert.rejects(provider.customerIdentity(ref, 'cus_a'))
+  await assert.rejects(provider.customerIdentity(ref))
+  await assert.rejects(provider.customerIdentity(ref))
+  await assert.rejects(provider.customerIdentity(ref))
+  await assert.rejects(provider.customerIdentity(ref, 'cus_a'))
+})

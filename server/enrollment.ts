@@ -1,3 +1,4 @@
+import { reservePayer, resolvePayer, bindPayer, type PayerTag } from './platform-payer.ts'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
@@ -40,6 +41,7 @@ export function enrollmentRoutes(
   clock: () => Date,
   today: () => string,
   zone: string,
+  payerTag?: PayerTag,
 ) {
   app.put('/api/admin/price', limits, async (req, reply) => {
     if (!(await authorize(req, reply, 'admin'))) return
@@ -71,7 +73,7 @@ export function enrollmentRoutes(
     empty.parse(req.query)
     const data = confirm.parse(req.body),
       org = user.organization_id
-    if (!provider || (data.method === 'CREDIT_CARD' && !provider.checkout))
+    if (!provider || !payerTag || (data.method === 'CREDIT_CARD' && !provider.checkout))
       return reply.code(503).send({ message: 'Meio de pagamento indisponível.' })
     if (data.method === 'PIX' && !provider.directPix)
       return reply
@@ -95,6 +97,7 @@ export function enrollmentRoutes(
       if (!(await retire(tx, org, provider, data.due, data.previous, actor.id))) return false
       if (today() !== data.due)
         throw Object.assign(new Error('Proposta vencida'), { statusCode: 409 })
+      const binding = await reservePayer(tx, org, provider.mode, payerTag, data)
       const result = await tx.query(
         `INSERT INTO platform_subscriptions(psychologist_id,environment,reference,cents,first_due,phase,retry_at,billing_zone)
        VALUES($1,$2,$3,$4,$5,'customer',now()+interval '1 minute',$6) RETURNING ticket`,
@@ -102,8 +105,8 @@ export function enrollmentRoutes(
       )
       if (!result.rowCount) return false
       await tx.query(
-        `INSERT INTO platform_orders(reference,psychologist_id,owner_id,environment,method,version,cents,due,accepted_at,terms,payer_name,payer_type)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        `INSERT INTO platform_orders(reference,psychologist_id,owner_id,environment,method,version,cents,due,accepted_at,terms,payer_name,payer_type,payer_id)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
         [
           reference,
           org,
@@ -117,6 +120,7 @@ export function enrollmentRoutes(
           data.consent,
           data.payer_name,
           data.document.length === 11 ? 'CPF' : 'CNPJ',
+          binding.payer.id,
         ],
       )
       if (data.method === 'CREDIT_CARD')
@@ -124,42 +128,84 @@ export function enrollmentRoutes(
           `INSERT INTO platform_checkouts(reference,state,expires_at) VALUES($1,'WAITING',$2::timestamptz+interval '60 minutes')`,
           [reference, now],
         )
-      return result.rows[0].ticket as string
+      return { ticket: result.rows[0].ticket as string, ...binding }
     })
     if (!reserved)
       return reply
         .code(409)
         .send({ message: 'Confira a proposta vigente e se já há uma assinatura em andamento.' })
+    let posted: string | undefined
     try {
-      const customer = await provider.customer(
-        reference,
-        data.payer_name,
-        data.document,
-        data.payer_email,
-        data.payer_phone,
-      )
-      await linkCustomer(db, org, customer, reference)
-    } catch (e) {
-      if (e instanceof Refused) {
-        await db.query(
-          "UPDATE platform_subscriptions SET retired_at=now(),failed=true WHERE reference=$1 AND phase='customer'",
-          [reference],
+      if (reserved.create)
+        posted = await provider.customer(
+          reserved.payer.remote_reference,
+          data.payer_name,
+          data.document,
+          data.payer_email,
+          data.payer_phone,
         )
-        return reply
-          .code(400)
-          .send({
-            message:
-              'Cadastro recusado pelo Asaas. Confira o nome legal, documento e contatos do pagador.',
-          })
+      const customer = await resolvePayer(db, provider, payerTag, reserved.payer, posted)
+      await transaction(db, async (tx) => {
+        await tx.query('SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE', [org])
+        const {
+          rows: [s],
+        } = await tx.query(
+          'SELECT phase,customer_id,retired_at FROM platform_subscriptions WHERE reference=$1 AND psychologist_id=$2 AND environment=$3 FOR NO KEY UPDATE',
+          [reference, org, provider.mode],
+        )
+        if (!s || s.retired_at) throw new Error('Pedido alterado')
+        if (s.phase !== 'customer') {
+          if (s.customer_id !== customer) throw new Error('Cliente divergente')
+          return
+        }
+        await bindPayer(tx, org, provider.mode, reference, reserved.payer, customer)
+        await linkCustomer(tx, org, customer, reference)
+      })
+    } catch (e) {
+      if (e instanceof Refused && reserved.create && !posted) {
+        const refused = await transaction(db, async (tx) => {
+          await tx.query('SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE', [org])
+          const s = await tx.query(
+            "SELECT FROM platform_subscriptions WHERE reference=$1 AND psychologist_id=$2 AND environment=$3 AND phase='customer' AND retired_at IS NULL FOR NO KEY UPDATE",
+            [reference, org, provider.mode],
+          )
+          if (!s.rowCount) return false
+          const updated = await tx.query(
+            "UPDATE platform_payers SET state='refused' WHERE id=$1 AND state='creating' AND customer_id IS NULL",
+            [reserved.payer.id],
+          )
+          if (!updated.rowCount) return false
+          await tx.query(
+            "UPDATE platform_subscriptions SET retired_at=now(),failed=true WHERE reference=$1 AND phase='customer'",
+            [reference],
+          )
+          return true
+        })
+        if (refused)
+          return reply
+            .code(400)
+            .send({
+              message:
+                'Cadastro recusado pelo Asaas. Confira o nome legal, documento e contatos do pagador.',
+            })
       }
       await db.query(
-        "UPDATE platform_subscriptions SET failed=true WHERE reference=$1 AND phase='customer'",
+        "UPDATE platform_subscriptions SET failed=true WHERE reference=$1 AND phase='customer' AND retired_at IS NULL",
         [reference],
       )
       return reply.code(202).send({ confirmed: false })
     }
-    const confirmed = await reconcile(db, provider, org, 'manual', today, reference, clock)
-    if (confirmed) return reply.code(201).send({ confirmed, ticket: reserved })
+    const confirmed = await reconcile(
+      db,
+      provider,
+      org,
+      'manual',
+      today,
+      reference,
+      clock,
+      payerTag,
+    )
+    if (confirmed) return reply.code(201).send({ confirmed, ticket: reserved.ticket })
     // Uma recusa definitiva não é uma conciliação pendente. Consulte só este pedido.
     const rejected = await db.query(
       `SELECT 1 FROM platform_subscriptions
@@ -180,7 +226,16 @@ export function enrollmentRoutes(
       [user.organization_id, provider.mode],
     )
     for (const p of past.rows)
-      await reconcile(db, provider, user.organization_id, 'manual', today, p.reference, clock)
+      await reconcile(
+        db,
+        provider,
+        user.organization_id,
+        'manual',
+        today,
+        p.reference,
+        clock,
+        payerTag,
+      )
     return {
       confirmed: await reconcile(
         db,
@@ -190,6 +245,7 @@ export function enrollmentRoutes(
         today,
         undefined,
         clock,
+        payerTag,
       ),
     }
   })

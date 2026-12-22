@@ -142,8 +142,10 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
     record.notice_epoch = null
     record.published_at = null
   }
-  for (const { record } of before[tables.indexOf('platform_invoices')])
+  for (const { record } of before[tables.indexOf('platform_invoices')]) {
     record.notice_verified = null
+    record.settlement_method = null
+  }
   await initialize(db)
   assert.deepEqual(await snapshot(tables), before)
   for (const table of [

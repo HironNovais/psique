@@ -1,3 +1,4 @@
+import { platformPayerTag } from './platform-payer.ts'
 import { receivingRoutes } from './receiver-orders.ts'
 import { receiverHook } from './receiver-hooks.ts'
 import { receiverRoutes, receiverFromEnv, type ReceiverConfig } from './receiver.ts'
@@ -330,7 +331,7 @@ export async function createApp(
     zone,
     async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
   )
-  await billingRoutes(app, db, platform, authorize, clock, zone)
+  await billingRoutes(app, db, platform, authorize, clock, zone, platformPayerTag(delivery.key))
   const care = careAccess(
     app,
     db,

@@ -1,10 +1,18 @@
+import type { PayerTag } from './platform-payer.ts'
 import type { Permission } from './organizations.ts'
 import { timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { type Profile, type Membership } from '../contracts.ts'
-import { customerId, paymentId, subscriptionId, safeInvoice, invoiceMethodMatches, type Platform } from './asaas.ts'
+import {
+  customerId,
+  paymentId,
+  subscriptionId,
+  safeInvoice,
+  invoiceMethodMatches,
+  type Platform,
+} from './asaas.ts'
 import { tokenHash } from './auth.ts'
 import { lifecycleRoutes, stopJoin, renewable, paidUntil, balance } from './lifecycle.ts'
 import { enrollmentRoutes, checkoutEvent } from './enrollment.ts'
@@ -87,6 +95,7 @@ export async function billingRoutes(
   ) => Promise<Profile | undefined>,
   clock: () => Date,
   zone: string,
+  payerTag?: PayerTag,
 ) {
   const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
   const days = z
@@ -164,16 +173,18 @@ export async function billingRoutes(
       .code(409)
       .send({ message: 'A contratação deve ser confirmada pelo titular em Minha Assinatura.' })
   })
-  enrollmentRoutes(app, db, provider, authorize, clock, today, zone)
+  enrollmentRoutes(app, db, provider, authorize, clock, today, zone, payerTag)
   pricingRoutes(app, db, provider, authorize, clock, today, zone)
-  lifecycleRoutes(app, db, provider, authorize, clock, today)
+  lifecycleRoutes(app, db, provider, authorize, clock, today, payerTag)
   app.post('/api/admin/subscriptions/:id/sync', limits, async (req, reply) => {
     if (!(await authorize(req, reply, 'admin'))) return
     if (!provider) return unavailable(reply)
     empty.parse(req.query)
     empty.parse(req.body)
     const { id } = param.parse(req.params)
-    return { confirmed: await reconcile(db, provider, id, 'manual', today, undefined, clock) }
+    return {
+      confirmed: await reconcile(db, provider, id, 'manual', today, undefined, clock, payerTag),
+    }
   })
   app.get('/api/subscription', async (req, reply) => {
     const user = await authorize(req, reply, 'billing')
@@ -210,7 +221,7 @@ export async function billingRoutes(
  'initial',EXISTS(SELECT FROM platform_initial_invoices f WHERE f.reference=past.reference AND f.payment_id=i.payment_id),
  'viewable',NOT $1 AND i.status IN ${paidOnline} AND i.invoice_url IS NOT NULL AND coalesce(past.environment=$3,false)
  AND po.reference IS NOT NULL AND po.method IN ('PIX','BOLETO') AND i.cents=contract_cents(past.reference,i.due,i.payment_id),
- 'previous',past.retired_at IS NOT NULL,'state',CASE WHEN i.status='DELETED' THEN 'removed'
+ 'contracted_method',po.method,'settlement_method',i.settlement_method,'previous',past.retired_at IS NOT NULL,'state',CASE WHEN i.status='DELETED' THEN 'removed'
  WHEN po.reference IS NOT NULL AND i.status IN ('PENDING','OVERDUE','CONFIRMED','RECEIVED') AND i.cents<>contract_cents(past.reference,i.due,i.payment_id) THEN 'review'
  WHEN px.kind='subscription' AND i.due>px.cutoff AND i.status IN ${payable} THEN 'review' WHEN i.status IN ${settled} THEN 'paid' WHEN i.status='OVERDUE' THEN 'late'
  WHEN i.status='PENDING' THEN 'open' ELSE 'other' END,
@@ -284,8 +295,10 @@ export async function billingRoutes(
       if (!provider) return unavailable(reply)
       empty.parse(req.query)
       const { id } = param.parse(req.params)
-      const load = async () => (await db.query(
-        `SELECT i.invoice_url,i.payment_id,i.subscription_id,s.customer_id,i.cents,i.due::text,o.method, i.xmin::text AS revision FROM platform_invoices i
+      const load = async () =>
+        (
+          await db.query(
+            `SELECT i.invoice_url,i.payment_id,i.subscription_id,s.customer_id,i.cents,i.due::text,o.method, i.xmin::text AS revision FROM platform_invoices i
  JOIN platform_subscriptions s USING(psychologist_id,subscription_id)
  LEFT JOIN platform_orders o ON o.reference=s.reference
  LEFT JOIN platform_stops x ON x.reference=s.reference
@@ -294,28 +307,41 @@ export async function billingRoutes(
  AND CASE WHEN $4::boolean THEN o.method IN ('PIX','BOLETO') AND i.status IN ${paidOnline}
       ELSE o.method IS DISTINCT FROM 'CREDIT_CARD' AND i.status IN ${payable}
        AND (x.kind IS DISTINCT FROM 'subscription' OR i.due<=x.cutoff) END`,
-        [user.organization_id, id, provider.mode, paid],
-      )).rows[0]
+            [user.organization_id, id, provider.mode, paid],
+          )
+        ).rows[0]
       const row = await load()
-      const unavailableInvoice = () => reply.code(404).send({ message: 'Fatura indisponível. Atualize a assinatura.' })
+      const unavailableInvoice = () =>
+        reply.code(404).send({ message: 'Fatura indisponível. Atualize a assinatura.' })
       if (!row || !safeInvoice(provider.mode, row.invoice_url)) return unavailableInvoice()
       let remote
-      try { remote = await provider.payment(row.payment_id) } catch {
-        return reply.code(503).send({ message: 'O Asaas não confirmou a fatura. Tente atualizar a assinatura.' })
+      try {
+        remote = await provider.payment(row.payment_id)
+      } catch {
+        return reply
+          .code(503)
+          .send({ message: 'O Asaas não confirmou a fatura. Tente atualizar a assinatura.' })
       }
       const url = safeInvoice(provider.mode, remote.invoiceUrl)
-      if (!url || remote.deleted || remote.id !== row.payment_id ||
-          remote.subscription !== row.subscription_id || remote.customer !== row.customer_id ||
-          remote.value !== row.cents || (remote.originalDueDate ?? remote.dueDate) !== row.due ||
-          (row.method && !invoiceMethodMatches(row.method, remote)) ||
-          !(paid ? ['RECEIVED','CONFIRMED'] : ['PENDING','OVERDUE']).includes(remote.status))
+      if (
+        !url ||
+        remote.deleted ||
+        remote.id !== row.payment_id ||
+        remote.subscription !== row.subscription_id ||
+        remote.customer !== row.customer_id ||
+        remote.value !== row.cents ||
+        (remote.originalDueDate ?? remote.dueDate) !== row.due ||
+        (row.method && !invoiceMethodMatches(row.method, remote)) ||
+        !(paid ? ['RECEIVED', 'CONFIRMED'] : ['PENDING', 'OVERDUE']).includes(remote.status)
+      )
         return unavailableInvoice()
       // Não manter locks enquanto o provedor responde. Reautorizar e conferir
       // o mesmo snapshot antes de liberar o endereço hospedado.
       const current = await authorize(req, reply, 'owner')
       if (!current || current.organization_id !== user.organization_id) return
       const fresh = await load()
-      if (!fresh || fresh.revision !== row.revision || fresh.invoice_url !== row.invoice_url) return unavailableInvoice()
+      if (!fresh || fresh.revision !== row.revision || fresh.invoice_url !== row.invoice_url)
+        return unavailableInvoice()
       return reply.redirect(url, 302)
     }
   }

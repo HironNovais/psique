@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import type { Platform, Invoice, Subscriber, Plan } from '../server/asaas.ts'
+import type { Platform, Invoice, Subscriber, Plan, CustomerIdentity } from '../server/asaas.ts'
 
 export function fakePlatform() {
-  const customers = new Map<string, string>()
+  const customers = new Map<string, CustomerIdentity>()
   const subscriptions = new Map<string, Subscriber>()
   const invoices = new Map<string, Invoice[]>()
   const sessions = new Map<string, Plan>()
@@ -42,14 +42,28 @@ export function fakePlatform() {
       if (sessions.get(id)?.reference !== reference) throw new Error('Checkout divergente')
       return 'CANCELED'
     },
-    async customer(ref, name, document) {
+    async customer(ref, name, document, email, phone) {
       if (name && document) {
-        customers.set(ref, 'cus_test' + ++control.customers)
+        customers.set(ref, {
+          id: 'cus_test' + ++control.customers,
+          externalReference: ref,
+          name,
+          cpfCnpj: document,
+          email: email ?? '',
+          phone: phone ?? null,
+          mobilePhone: null,
+        })
         if (control.loseCustomer) throw new Error('Resposta perdida')
       }
-      const id = customers.get(ref)
-      if (!id) throw new Error('Não encontrado')
-      return id
+      const row = customers.get(ref)
+      if (!row) throw new Error('Não encontrado')
+      return row.id
+    },
+    async customerIdentity(ref, id) {
+      if (control.offline) throw new Error('Indisponível')
+      const row = customers.get(ref)
+      if (!row || (id && row.id !== id)) throw new Error('Cliente divergente')
+      return structuredClone(row)
     },
     async checkout(plan) {
       const id = randomUUID()
@@ -112,5 +126,5 @@ export function fakePlatform() {
     invoice.checkoutSession = checkout
     return invoice
   }
-  return { provider, subscriptions, invoices, control, sessions, complete }
+  return { provider, customers, subscriptions, invoices, control, sessions, complete }
 }

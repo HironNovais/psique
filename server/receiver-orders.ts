@@ -6,7 +6,7 @@ import { hostedOrder } from '../contracts.ts'
 import { holdActiveOffice, ownerWrite, requireOwner, transaction } from './owner-access.ts'
 import { viewer, portalToken, type Owner } from './portal-access.ts'
 import { queueCharge, type Mail } from './mail.ts'
-import { payerTag, receiverClient, type Receiving } from './receiver.ts'
+import { payerTag, payerIdentityTag, receiverClient, type Receiving } from './receiver.ts'
 import {
   applyInvoiceProbe,
   confirmPayer,
@@ -97,6 +97,31 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
     if (!account || account.version !== input.version || account.wallet !== proof.wallet) return
     await requireOwner(tx, org, req)
     const ref = 'psique-b-' + randomUUID()
+    const chargeId = randomUUID()
+    const identity = payerIdentityTag(
+      b.config.master,
+      org,
+      input.environment,
+      account.wallet,
+      input.document,
+    )
+    const args = [org, input.environment, account.wallet, identity]
+    const fresh = (
+      await tx.query<{ id: string }>(
+        'INSERT INTO receiver_customers(organization_id,environment,wallet,identity_tag,reference,creator_charge_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(organization_id,environment,wallet,identity_tag) DO NOTHING RETURNING id',
+        [...args, 'psique-b-payer-' + randomUUID(), chargeId, clock()],
+      )
+    ).rows[0]
+    const binding =
+      fresh ??
+      (
+        await tx.query<{ id: string }>(
+          'SELECT id FROM receiver_customers WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND identity_tag=$4',
+          args,
+        )
+      ).rows[0]
+    if (!binding) return
+
     const row = (
       await tx.query(
         `WITH visit AS (
@@ -106,11 +131,11 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
  AND prior.appointment_id=ap.id AND prior.retired_at IS NOT NULL
  AND (prior.state<>'cancelled' OR NOT prior.id=ANY($17::uuid[])))
  AND $7::date>=($9::timestamptz AT TIME ZONE coalesce(a.calendar_zone,$10))::date FOR SHARE OF ap,p),
- saved AS (INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,reference,source)
- SELECT psychologist_id,patient_id,id,$5,$6,$7,$8,'asaas' FROM visit
+ saved AS (INSERT INTO patient_charges(id,psychologist_id,patient_id,appointment_id,cents,method,due,reference,source)
+ SELECT $18,psychologist_id,patient_id,id,$5,$6,$7,$8,'asaas' FROM visit
  ON CONFLICT(psychologist_id,appointment_id) WHERE retired_at IS NULL DO NOTHING RETURNING id)
- INSERT INTO receiver_orders(organization_id,patient_id,charge_id,environment,wallet,version,reserved_at,retry_at,payer_tag,actor,starts_at,mode)
- SELECT $1,$2,saved.id,$11,$12,$13,$9,$9::timestamptz+interval '3 minutes',$14,$15,visit.starts_at,visit.mode FROM visit,saved RETURNING charge_id`,
+ INSERT INTO receiver_orders(organization_id,patient_id,charge_id,environment,wallet,version,reserved_at,retry_at,payer_tag,actor,starts_at,mode,customer_binding_id)
+ SELECT $1,$2,saved.id,$11,$12,$13,$9,$9::timestamptz+interval '3 minutes',$14,$15,visit.starts_at,visit.mode,$19 FROM visit,saved RETURNING charge_id`,
         [
           org,
           input.patient_id,
@@ -129,10 +154,15 @@ async function reserve({ db, b, clock, zone }: Context, org: string, req: Fastif
           actor.id,
           input.contact_revision,
           proof.history,
+          chargeId,
+          binding.id,
         ],
       )
     ).rows[0]
-    if (!row) return
+    if (!row) {
+      if (fresh) await tx.query('DELETE FROM receiver_customers WHERE id=$1', [fresh.id])
+      return
+    }
     await share(tx, row.charge_id, input.contact_revision, actor.id, clock())
     await audit(tx, row.charge_id, 'reserve', 'confirming', clock(), actor.id)
     return { id: row.charge_id as string, input }
@@ -150,6 +180,31 @@ async function drive(
   input?: Payer,
 ) {
   const { db, b, zone, clock } = ctx
+  const allowCustomerPost =
+    first === 'customer' && req && input
+      ? await transaction(db, async (tx) => {
+          if (!(await holdActiveOffice(tx, org))) return false
+          await requireOwner(tx, org, req)
+          const row = await readOrder(tx, org, id, b, clock, zone)
+          if (
+            !row ||
+            !row.shared ||
+            row.stop_at ||
+            row.customer_id ||
+            row.binding_customer_id ||
+            row.today > row.due
+          )
+            return false
+          const account = (await tx.query(readyReceiver, [org, row.environment])).rows[0]
+          if (!account || account.version !== row.version || account.wallet !== row.wallet)
+            return false
+          const claimed = await tx.query(
+            'UPDATE receiver_customers SET post_reserved_at=$5,poster_charge_id=$6 WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND id=$4 AND customer_id IS NULL AND post_reserved_at IS NULL RETURNING id',
+            [org, row.environment, row.wallet, row.customer_binding_id, clock(), row.id],
+          )
+          return !!claimed.rowCount
+        })
+      : false
   const advance = async (step: Step, probe?: InvoiceProbe): Promise<Outcome> =>
     transaction(db, async (tx) => {
       if (!(await holdActiveOffice(tx, org))) return { missing: true }
@@ -164,11 +219,11 @@ async function drive(
       if (step === 'resume' && row.issuing_at) return { missing: true }
       if (step === 'resend' && (!['open', 'late'].includes(row.state) || row.stop_at))
         return { missing: true }
-      const save = async (state: string, action: string, remote?: string) => {
+      const save = async (state: string, action: string, remote?: string, settlement?: string) => {
         await tx.query(
           `UPDATE receiver_orders SET retry_at=$3::timestamptz+CASE WHEN $4 IN ('paid','cancelled','refunded') THEN interval '1 day'
- WHEN $4 IN ('open','late','confirmed') THEN interval '2 hours' ELSE interval '15 minutes' END,remote_state=coalesce($5,remote_state) WHERE organization_id=$1 AND charge_id=$2`,
-          [...keys, clock(), state, remote],
+ WHEN $4 IN ('open','late','confirmed') THEN interval '2 hours' ELSE interval '15 minutes' END,remote_state=coalesce($5,remote_state),settlement_method=coalesce(settlement_method,$6) WHERE organization_id=$1 AND charge_id=$2`,
+          [...keys, clock(), state, remote, settlement],
         )
         if (row.state !== state || (state === 'cancelled' && action !== 'unverified'))
           await tx.query(
@@ -194,11 +249,19 @@ async function drive(
       }
       // Um ID recebido com a referência exata restringe as releituras,
       // ainda que o primeiro GET falhe. Não comprova pagamento.
-      const pin = (column: 'customer_id' | 'payment_id') => (value: string) =>
-        tx.query(
+      const pin = (column: 'customer_id' | 'payment_id') => async (value: string) => {
+        if (column === 'customer_id') {
+          const pinned = await tx.query(
+            'UPDATE receiver_customers SET customer_id=$5 WHERE organization_id=$1 AND environment=$2 AND wallet=$3 AND id=$4 AND (customer_id IS NULL OR customer_id=$5)',
+            [org, row.environment, row.wallet, row.customer_binding_id, value],
+          )
+          if (!pinned.rowCount) throw new Error('Cliente remoto divergente')
+        }
+        return tx.query(
           'UPDATE receiver_orders SET ' + column + '=$3 WHERE organization_id=$1 AND charge_id=$2',
           [...keys, value],
         )
+      }
       let client, customer
       if (!probe)
         try {
@@ -215,7 +278,9 @@ async function drive(
             client,
             b,
             row,
-            step === 'customer' && !row.customer_id ? input : undefined,
+            step === 'customer' && allowCustomerPost && !row.customer_id && !row.binding_customer_id
+              ? input
+              : undefined,
             pin('customer_id'),
           )
         } catch {
@@ -268,13 +333,18 @@ async function drive(
       } catch {
         return failure()
       }
-      const { state, remove, url, remote } = result
+      const { state, remove, url, remote, settlement } = result
       if (remove)
         await tx.query(
           'UPDATE receiver_orders SET delete_at=$3 WHERE organization_id=$1 AND charge_id=$2',
           [...keys, clock()],
         )
-      await save(state, remove ? 'reserve-delete' : step, state === 'review' ? undefined : remote)
+      await save(
+        state,
+        remove ? 'reserve-delete' : step,
+        state === 'review' ? undefined : remote,
+        settlement,
+      )
       const message =
         url &&
         row.shared &&

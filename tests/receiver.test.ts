@@ -940,6 +940,7 @@ for (const action of ['confirmed', 'timeout', 'paid']) {
       true,
     )
     assert.equal(f.settings.posts.filter((x) => x === 'payments').length, 2)
+    assert.equal(f.settings.posts.filter((x) => x === 'customers').length, 1)
     const replacement = (await f.items()).find((x: { state: string }) => x.state === 'open')
     assert.equal((await f.via(replacement.id)).statusCode, 302)
     previous.status = 'RECEIVED'
@@ -978,4 +979,93 @@ test('B • primeira leitura indisponível fixa IDs e impede substituição por 
   await f.action(item.id)
   assert.equal((await f.items())[0].state, 'open')
   assert.deepEqual(f.settings.posts, ['webhooks', 'customers', 'payments'])
+})
+
+test('B • clientes reutilizados por documento na mesma conta, resposta perdida e dois pagamentos independentes', async (t) => {
+  const f = await billing(t)
+  const a = await f.create(),
+    b = await f.create('q', 'Boleto')
+  f.settings.hidden = f.settings.lost = 'customers'
+  assert.equal((await f.emit(a)).statusCode, 202)
+  assert.equal((await f.emit(b)).statusCode, 202)
+  const waiting = await f.items()
+  assert.equal(waiting.length, 2)
+  assert.equal(f.settings.posts.filter((x) => x === 'customers').length, 1)
+  f.settings.hidden = ''
+  await Promise.all(waiting.map((x: { id: string }) => f.action(x.id, 'resume')))
+  for (const item of await f.items()) if (item.state !== 'open') await f.action(item.id, 'resume')
+  assert.deepEqual((await f.items()).map((x: { state: string }) => x.state).sort(), [
+    'open',
+    'open',
+  ])
+  const rows = (
+    await f.db.query('SELECT customer_id,payment_id,customer_binding_id FROM receiver_orders')
+  ).rows
+  assert.equal(new Set(rows.map((x) => x.customer_id)).size, 1)
+  assert.equal(new Set(rows.map((x) => x.customer_binding_id)).size, 1)
+  assert.equal(new Set(rows.map((x) => x.payment_id)).size, 2)
+  assert.equal(f.settings.posts.filter((x) => x === 'customers').length, 1)
+  assert.equal(f.settings.posts.filter((x) => x === 'payments').length, 2)
+  const c = await f.create('r')
+  assert.equal((await f.emit({ ...c, payer: 'Nome incompatível' })).statusCode, 202)
+  assert.equal(f.settings.posts.filter((x) => x === 'customers').length, 1)
+  assert.equal(f.settings.posts.filter((x) => x === 'payments').length, 2)
+  await initialize(f.db)
+  await initialize(f.db)
+  assert.equal((await f.db.query('SELECT FROM receiver_customers')).rowCount, 1)
+  assert.equal((await f.db.query('SELECT FROM receiver_orders')).rowCount, 3)
+  // O mesmo documento informado em outra conta independente não compartilha a vinculação.
+  await f.connect('b', randomUUID())
+  assert.equal((await f.enable('b')).statusCode, 200)
+  assert.equal((await f.emit(await f.create('b'), 'b')).statusCode, 201)
+  assert.equal((await f.db.query('SELECT FROM receiver_customers')).rowCount, 2)
+  assert.equal(f.settings.posts.filter((x) => x === 'customers').length, 2)
+  assert.doesNotMatch(
+    JSON.stringify((await f.db.query('SELECT * FROM receiver_customers')).rows),
+    /12ABC|Pagador Teste/,
+  )
+})
+
+test('B • boleto pago por Pix somente após leitura canônica compatível, método contratado preservado', async (t) => {
+  const f = await billing(t)
+  assert.equal((await f.emit(await f.create('a', 'Boleto'))).statusCode, 201)
+  const [item] = await f.items(),
+    p = f.resource()
+  p.billingType = 'PIX'
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'review')
+  p.billingType = 'BOLETO'
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'open')
+  p.billingType = 'PIX'
+  p.status = 'CONFIRMED'
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'review')
+  p.paymentDate = '2032-03-04'
+  const amount = p.value
+  p.value = 99
+  await f.action(item.id)
+  assert.equal((await f.items())[0].state, 'review')
+  p.value = amount
+  await f.action(item.id)
+  let row = (await f.items())[0]
+  assert.equal(row.state, 'confirmed')
+  assert.equal(row.method, 'Boleto')
+  assert.equal(row.settlement_method, 'Pix')
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  p.status = 'RECEIVED'
+  await f.action(item.id)
+  row = (await f.portal())[0]
+  assert.equal(row.state, 'paid')
+  assert.equal(row.method, 'Boleto')
+  assert.equal(row.settlement_method, 'Pix')
+  p.status = 'REFUNDED'
+  delete p.paymentDate
+  await f.action(item.id)
+  row = (await f.items())[0]
+  assert.equal(row.state, 'refunded')
+  assert.equal(row.settlement_method, 'Pix')
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  assert.equal(f.settings.posts.filter((x) => x === 'payments').length, 1)
 })
