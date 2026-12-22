@@ -1,3 +1,4 @@
+import { modeLabels } from '../server/patient-options.ts'
 import { formatCpf, formatCnpj } from './document-mask.ts'
 import { validTaxId } from '../server/tax-id.ts'
 import { useToast } from './toast.tsx'
@@ -779,7 +780,7 @@ export function Statement({
                     <td>
                       <b>Sessão · {day(c.session)}</b>
                       <small>
-                        {c.session.slice(11)} · {c.mode} · {c.method}
+                        {c.session.slice(11)} · {modeLabels[c.mode]} · {c.method}
                         {c.settlement_method && c.settlement_method !== c.method
                           ? ' · Liquidado via ' + c.settlement_method
                           : ''}

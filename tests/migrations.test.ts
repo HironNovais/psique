@@ -176,6 +176,11 @@ test("Checksum alterado, versão futura, ledger vazio e manifesto incompleto nã
   await assert.rejects(initialize(db));
   await db.query("ALTER TABLE unavailable_appointments RENAME TO appointments");
   await ready(true);
+  await db.query("ALTER TABLE professional_profiles DISABLE TRIGGER classification_domain");
+  await ready(false);
+  await assert.rejects(initialize(db));
+  await db.query("ALTER TABLE professional_profiles ENABLE TRIGGER classification_domain");
+  await ready(true);
   // Vazio é inválido: sua criação/primeira migration são atômicas.
   await corrupt("DELETE FROM psique_schema_migrations");
   await ready(false);

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { fixture, seedOffice, seedMember, seedSession } from './fixture.ts'
 import { hashPassword } from '../server/auth.ts'
 import { initialize } from '../server/db.ts'
@@ -80,7 +81,7 @@ test('Revisão de registro e identidade por profissional preserva histórico, po
     patient = {
       name: 'Paciente existente',
       email: 'old@example.test',
-      frequency: 'Semanal',
+      frequency: 'weekly',
       fee: '12',
     }
   assert.deepEqual(await check('professionals', '', 200), [])
@@ -129,7 +130,7 @@ test('Revisão de registro e identidade por profissional preserva histórico, po
   })
   assert.equal(login.statusCode, 200, login.body)
   const portal = login.cookies[0].value,
-    book = { patient_id: saved.id, date: '2032-03-01', time: '09:00', mode: 'Presencial' }
+    book = { patient_id: saved.id, date: '2032-03-01', time: '09:00', mode: 'in_person' }
   const appointment = await check('appointments', owner, 201, book)
   await review(a.id, root, d, 'pending', 'pending', 'unavailable')
   assert.equal((await get(owner)).can_admit, true)
@@ -161,7 +162,7 @@ test('Revisão de registro e identidade por profissional preserva histórico, po
     'appointments/' + appointment.id,
     owner,
     200,
-    { date: book.date, time: '10:00', mode: 'Presencial', revision: appointment.revision },
+    { date: book.date, time: '10:00', mode: 'in_person', revision: appointment.revision },
     'PUT',
   )
   assert.equal((await check('portal/me', portal, 200)).professional_active, true)
@@ -201,4 +202,39 @@ test('Revisão de registro e identidade por profissional preserva histórico, po
     hist,
   )
   assert.equal((await check('portal/me', portal, 200)).items.length, 1)
+})
+
+test('Classificação fechada e CRP válido: banco e admissão preservam legado sem inferência', async t => {
+  const { db } = await fixture(t,false,undefined,null,null,undefined,{beforeOrganizations:true})
+  await db.query(await readFile(new URL('../server/schema.sql',import.meta.url),'utf8'))
+  const a = await seedOffice(db, 'classification@example.test', '24/001')
+  const member = await seedMember(db, a.psychologist_id, 'professional', 'class-member@example.test', secret())
+  const legacy = await seedMember(db, a.psychologist_id, 'professional', 'class-legacy@example.test', secret())
+  // Registro real do esquema anterior, antes da ledger e dos guardas.
+  await db.query("UPDATE professional_profiles SET activity='legacy' WHERE account_id=$1",[legacy.id])
+  await initialize(db); await initialize(db)
+  for (const [activity, crp] of [['unknown', null], ['psychology', '00/1'], ['psychology', '25/1'], ['psychology','12/000']]) {
+    await assert.rejects(db.query('UPDATE professional_profiles SET activity=$2,crp=$3 WHERE account_id=$1', [member.id, activity, crp]), {code:'23514'})
+  }
+  assert.equal((await db.query('SELECT professional_can_admit($1,$2) AS allowed',[a.psychologist_id,member.id])).rows[0].allowed,true)
+  assert.equal((await db.query('SELECT activity FROM professional_profiles WHERE account_id=$1',[legacy.id])).rows[0].activity,'legacy')
+  assert.equal((await db.query('SELECT professional_can_admit($1,$2) AS allowed',[a.psychologist_id,legacy.id])).rows[0].allowed,false)
+  await db.query("UPDATE professional_profiles SET display_name='Nome preservado' WHERE account_id=$1",[legacy.id])
+})
+
+test('Migração mantém rótulo comercial e áreas livres legadas, mas proíbe nova classificação arbitrária',async t=>{
+ const {db}=await fixture(t,false,undefined,null,null,undefined,{beforeOrganizations:true})
+ await db.query(await readFile(new URL('../server/schema.sql',import.meta.url),'utf8'))
+ const a=await seedOffice(db,'classify-legacy@example.test','24/123')
+ // Montagem do banco anterior às migrações 0003/0004, sem tocar na ledger.
+ await db.query("UPDATE organizations SET plan='Rótulo anterior' WHERE id=$1",[a.psychologist_id])
+ await db.query("UPDATE professional_profiles SET specialties='Declaração anterior' WHERE account_id=$1",[a.id])
+ await initialize(db); await initialize(db)
+ assert.deepEqual((await db.query('SELECT plan,plan_code FROM organizations WHERE id=$1',[a.psychologist_id])).rows,[{plan:'Rótulo anterior',plan_code:'monthly'}])
+ assert.deepEqual((await db.query('SELECT specialties FROM professional_profiles WHERE account_id=$1',[a.id])).rows,[{specialties:'Declaração anterior'}])
+ assert.equal((await db.query('SELECT count(*)::int AS n FROM professional_specialties')).rows[0].n,0)
+ await assert.rejects(db.query("UPDATE organizations SET plan='Arbitrário' WHERE id=$1",[a.psychologist_id]),{code:'23514'})
+ await assert.rejects(db.query("UPDATE organizations SET plan_code='Arbitrário' WHERE id=$1",[a.psychologist_id]),{code:'23514'})
+ await assert.rejects(db.query("UPDATE professional_profiles SET specialties='Novo texto' WHERE account_id=$1",[a.id]),{code:'23514'})
+ await assert.rejects(db.query("INSERT INTO professional_specialties(organization_id,account_id,code) VALUES($1,$2,'unknown')",[a.psychologist_id,a.id]),{code:'23514'})
 })

@@ -57,7 +57,7 @@ test('Conversão preserva o contato, exige escopo e cria um único paciente sem 
     name: lead.name,
     email,
     mobile: phone,
-    frequency: 'Semanal',
+    frequency: 'weekly',
     fee: '',
     source_contact: { id: lead.id, revision: lead.revision },
   }
@@ -147,7 +147,7 @@ test('Contato mostra só a última mensagem preenchida e mantém os envios no co
 test('Envios simultâneos por e-mail ou telefone mantêm identidade, datas e isolamento dos pacientes e consultórios', async (t) => {
   const { db, call, received, a, b, advance } = await setup(t)
   await db.query(
-    "INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Paciente', $2,'Semanal')",
+    "INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Paciente', $2,'weekly')",
     [a.id, email],
   )
   const before = (await db.query('SELECT * FROM patients')).rows
@@ -254,16 +254,16 @@ test('Colisão preserva as pessoas, agrupa repetições e exige revisão do pró
 })
 
 test('Migração preserva origem, datas, consultórios e casos ambíguos ao reaplicar o esquema', async (t) => {
-  const { db, app } = await fixture(t)
-  // Apenas as duas tabelas vazias no esquema descartável e exclusivo deste teste.
-  // Banco fictício anterior à ledger; nunca reparar drift assim em dados reais.
-  await db.query(`DROP TABLE psique_schema_migrations;
- DROP FUNCTION psique_protect_schema_migrations();
- ALTER TABLE patients DROP CONSTRAINT patient_contact;
- DROP TABLE lead_events,leads;
- CREATE TABLE leads(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),psychologist_id uuid NOT NULL REFERENCES organizations(id),name text NOT NULL,email text NOT NULL,created_at timestamptz NOT NULL DEFAULT now())`)
-  const a = await office(db, 100)
-  const b = await office(db, 101)
+  const { db, app } = await fixture(t,false,undefined,null,null,undefined,{beforeOrganizations:true})
+  // Montar o legado no esquema descartável, antes de existir qualquer ledger.
+  await db.query(`DROP TABLE lead_events,leads;
+ CREATE TABLE leads(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),psychologist_id uuid NOT NULL REFERENCES accounts(psychologist_id),name text NOT NULL,email text NOT NULL,created_at timestamptz NOT NULL DEFAULT now())`)
+  const legacy=async(code:number)=>{
+    const {rows:[row]}=await db.query("INSERT INTO accounts(role,email,name,password_hash,active,psychologist_id,crp,plan) VALUES('psychologist',$1,'Legado','x',true,gen_random_uuid(),$2,'Legado') RETURNING id,psychologist_id",[code+'@example.test','11/'+code])
+    return {account:row.id,id:row.psychologist_id,token:randomUUID()}
+  }
+  const a = await legacy(100)
+  const b = await legacy(101)
   const raw = '\t CONTATO@Example.test \n'
   const { rows: old } = await db.query(
     `INSERT INTO leads(psychologist_id,name,email,created_at) VALUES
@@ -272,6 +272,8 @@ test('Migração preserva origem, datas, consultórios e casos ambíguos ao reap
     [a.id, b.id, raw, first, email, last],
   )
   await initialize(db)
+  await seedSession(db,a.token,a.account)
+  await seedSession(db,b.token,b.account)
   const history = async () => (await db.query('SELECT * FROM lead_events ORDER BY sequence')).rows
   const snapshot = await history()
   assert.equal(snapshot.length, 5)
@@ -336,7 +338,7 @@ test('Conversão rejeita revisão desatualizada mesmo com eventos no mesmo insta
   assert.equal(current.last_contact_at,old.last_contact_at)
   assert.equal(current.revision,same.revision+1)
   // A revisão é monotônica mesmo se o relógio do processo repetir ou retroceder.
-  const input={name:old.name,email:old.email,frequency:'Semanal',fee:'',source_contact:{id:old.id,revision:old.revision}}
+  const input={name:old.name,email:old.email,frequency:'weekly',fee:'',source_contact:{id:old.id,revision:old.revision}}
   assert.equal((await call('patients',a.token,input)).statusCode,409)
   assert.equal((await call('patients',b.token,{...input,source_contact:{id:old.id,revision:current.revision}})).statusCode,409)
   assert.equal((await db.query('SELECT FROM patients')).rowCount,0)

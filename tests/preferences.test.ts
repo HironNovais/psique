@@ -29,7 +29,7 @@ async function setup(t: TestContext) {
       const {
         rows: [p],
       } = await db.query(
-        "INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES ($1,'Pessoa',$2,'Semanal','fixture') RETURNING id",
+        "INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES ($1,'Pessoa',$2,'weekly','fixture') RETURNING id",
         [org, s + '@example.test'],
       )
       await db.query("INSERT INTO patient_sessions VALUES ($1,$2,$3,0,0,now()+interval '1 hour')", [
@@ -64,7 +64,7 @@ async function setup(t: TestContext) {
       (
         await db.query(
           `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
-     VALUES($1,$2,$3,$3::timestamptz+interval '50 minutes','Online') RETURNING id`,
+     VALUES($1,$2,$3,$3::timestamptz+interval '50 minutes','online') RETURNING id`,
           [org, id, start],
         )
       ).rows[0].id

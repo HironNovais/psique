@@ -21,7 +21,7 @@ test('Meu Perfil: identidade própria, reautenticação, organização, e-mail c
       {
         name: 'Pessoa fictícia',
         email: 'owner@example.test',
-        plan: 'Teste',
+        plan: 'monthly',
         active: true,
         crp: '12/54321',
       },
@@ -32,7 +32,7 @@ test('Meu Perfil: identidade própria, reautenticação, organização, e-mail c
       {
         name: 'Outra pessoa',
         email: 'other@example.test',
-        plan: 'Teste',
+        plan: 'monthly',
         active: true,
         crp: '12/12',
       },
@@ -76,7 +76,7 @@ test('Meu Perfil: identidade própria, reautenticação, organização, e-mail c
     phone: '47999999999',
     display_name: 'Nome público',
     crp: '12/54321',
-    specialties: 'Atendimento de teste',
+    specialty_codes: ['clinical'],
     revision: p.profile_revision,
   }
   assert.equal((await call('profile', a, 'PUT', info)).statusCode, 403)
@@ -90,12 +90,22 @@ test('Meu Perfil: identidade própria, reautenticação, organização, e-mail c
   assert.equal(q.phone, '+5547999999999')
   assert.equal(q.identity_revision, 2)
   assert.equal((await call('profile', a, 'PUT', { ...info, password })).statusCode, 409)
-  const specialization = {name:q.name, phone:q.phone, specialties:'Outra área declarada', revision:q.profile_revision}
+  const specialization = {name:q.name, phone:q.phone, specialty_codes:['health'], revision:q.profile_revision}
   assert.equal((await call('profile',a,'PUT',specialization)).statusCode,403)
   assert.equal((await call('profile',a,'PUT',{...specialization,password})).statusCode,200)
   const changedSpecialty = (await call('profile',a)).json()
   assert.equal(changedSpecialty.identity_revision,q.identity_revision+1)
-  assert.equal(changedSpecialty.specialties,specialization.specialties)
+  assert.deepEqual(changedSpecialty.specialty_codes,specialization.specialty_codes)
+  assert.equal(changedSpecialty.specialty_options.length,13)
+  assert.equal((await call('profile',o)).json().specialty_codes.length,0)
+  const specialtySnapshot = await db.query('SELECT code,retired_at IS NOT NULL AS retired FROM professional_specialties WHERE account_id=(SELECT id FROM accounts WHERE email=$1) ORDER BY id',[owner.email])
+  assert.deepEqual(specialtySnapshot.rows,[{code:'clinical',retired:true},{code:'health',retired:false}])
+  const choice={name:q.name,phone:q.phone,revision:changedSpecialty.profile_revision,password}
+  for(const patch of [{specialties:'Texto livre'},{specialty_codes:['unknown']},{specialty_codes:['health','health']},{specialty_codes:null}])
+    assert.equal((await call('profile',a,'PUT',{...choice,...patch})).statusCode,400)
+  await db.query("UPDATE professional_specialty_catalog SET active=false WHERE code='clinical'")
+  assert.equal((await call('profile',a,'PUT',{...choice,specialty_codes:['clinical']})).statusCode,400)
+
 
   const office = {
     name: 'Consultório de teste',
@@ -183,7 +193,7 @@ test('TOTP: código RFC, ativação, rejeição de replay, recuperação de uso 
     {
       name: 'Pessoa teste',
       email: 'totp@example.test',
-      plan: 'Teste',
+      plan: 'monthly',
       active: true,
       crp: '12/54321',
     },

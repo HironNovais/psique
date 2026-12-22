@@ -49,7 +49,7 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
     for (const m of [1, 2]) {
       const patient_id = (
         await db.query(
-          `INSERT INTO patients(psychologist_id,name,email,frequency,fee_cents,portal_password) VALUES($1,'Pessoa',$2,'Semanal',12030,'x') RETURNING id`,
+          `INSERT INTO patients(psychologist_id,name,email,frequency,fee_cents,portal_password) VALUES($1,'Pessoa',$2,'weekly',12030,'x') RETURNING id`,
           [owner.psychologist_id, 'person' + m + '@example.test'],
         )
       ).rows[0].id
@@ -62,7 +62,7 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
       const appointment = async () => {
         const appointment_id = (
           await db.query(
-            `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,now(),now()+interval '1 hour','Online') RETURNING id`,
+            `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,now(),now()+interval '1 hour','online') RETURNING id`,
             [owner.psychologist_id, patient_id],
           )
         ).rows[0].id

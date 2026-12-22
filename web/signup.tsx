@@ -191,7 +191,7 @@ export function ActivateSignup() {
                   ),
                 })}
                 {activity === 'psychology' &&
-                  form.field('crp', 'CRP público', { placeholder: '00/12345' })}
+                  form.field('crp', 'CRP público', { placeholder: '12/12345' })}
               </div>
               {form.field('document', 'CPF ou CNPJ do responsável', {
                 autoComplete: 'off',

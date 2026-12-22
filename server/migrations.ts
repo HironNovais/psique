@@ -11,6 +11,11 @@ const versions = [
     sha256: "33473f04a2e1ad4483e9cfdee24f0671acc66cd6d00f17faafd34e06ca6aa3e1",
   },
   { version: 2, path: "./migrations/0002_lead_revision.sql", sha256: "d4cf8d6a972d227c67c1b5b94f2dde619a0d52f6730e06ff34e33c77d7645ae6" },
+  { version: 3, path: "./migrations/0003_professional_classification.sql", sha256: "09d1af6b47b10628baf6aadd85ce428184cebc59ce9422557c8f4bffdba7d53f" },
+  { version: 4, path: "./migrations/0004_professional_catalog_plan.sql", sha256: "0f02eee20de63c4bf4052aeb464b2bd9fda885dd8532127d8873bf08a004f9c8" },
+  { version: 5, path: "./migrations/0005_registration_availability.sql", sha256: "6e8a93200e3d93768d7b720bc933c2b36f7884efe99267303f7def4751e0bdfe" },
+  { version: 6, path: "./migrations/0006_appointment_codes.sql", sha256: "16239f04774421bc7f66f86a0c02e1060b6ee4590d4ebed8d694502d48c7c587" },
+  { version: 7, path: "./migrations/0007_legacy_cpf.sql", sha256: "d9b22d0f35dcec96f9c84cb2c187dde4532ffe3f3946b7c024de90540d49208a" },
 ] as const;
 
 const tables = (
@@ -22,7 +27,7 @@ const tables = (
   "platform_checkouts platform_conversions platform_customer_owners platform_events platform_initial_invoices " +
   "platform_invoices platform_notices platform_orders platform_payer_key platform_payers platform_prices " +
   "platform_rate_exceptions platform_rate_log platform_rate_runs platform_rates platform_schedules platform_stops " +
-  "platform_subscriptions platform_withdrawals professional_profiles professional_reports professional_review_events " +
+  "platform_subscriptions platform_withdrawals professional_profiles professional_specialty_catalog professional_specialties professional_reports professional_review_events " +
   "professional_verifications receiver_accounts receiver_customers receiver_events receiver_history receiver_hooks " +
   "receiver_log receiver_orders receiver_platforms receiver_sharing sessions signup_key signup_requests signup_reviews " +
   "simulated_payments team_audit team_invites trial_events"
@@ -32,13 +37,38 @@ const views =
     " ",
   );
 const functions = (
-  "advance_lead_revision assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
+  "advance_lead_revision valid_crp validate_professional_classification legacy_plan_guard specialty_history_guard legacy_specialty_guard registration_labels registration_keys cpf_valid valid_civil_date registration_value_valid registration_public registration_export_v1 registration_mapped registration_guard availability_windows_valid availability_rules_valid frequency_label_v1 mode_label_v1 registration_merge assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
   "eligible_anchor enqueue_owner_notice guard_membership has_plan_access invalidate_identity invalidate_membership " +
   "invalidate_organization invoice_shared late_cycles monthly_anchor next_anchor pin_platform_customer_owner " +
   "preserve_platform_history preserve_platform_payer preserve_professional_review prevent_registry_alias price_offers " +
   "professional_can_admit protect_charge_source protect_customer_binding protect_order_customer_binding protect_receiver_order " +
   "slot_issue stop_changed_invoice track_patient_contact track_patient_profile trial_expired trial_status unique_local"
 ).split(" ");
+const guards = [
+  ["accounts","identity_status","invalidate_identity"],
+  ["memberships","membership_status","invalidate_membership"],
+  ["organizations","organization_status","invalidate_organization"],
+  ["memberships","guard_membership","guard_membership"],
+  ["appointments","assign_owner","assign_practitioner"],
+  ["patients","assign_owner","assign_practitioner"],
+  ["availability","assign_owner","assign_practitioner"],
+  ["patient_charges","keep_charge_source","protect_charge_source"],
+  ["receiver_orders","preserve_receiver_order","protect_receiver_order"],
+  ["appointments","withdraw_receiver_link","stop_changed_invoice"],
+  ["receiver_history","protect_receiver_history","preserve_platform_history"],
+  ["export_audit","preserve_export_audit","preserve_platform_history"],
+  ["patients","track_patient_profile","track_patient_profile"],
+  ["leads","advance_lead_revision","advance_lead_revision"],
+  ["professional_profiles","classification_domain","validate_professional_classification"],
+  ["signup_reviews","classification_domain","validate_professional_classification"],
+  ["team_invites","classification_domain","validate_professional_classification"],
+  ["organizations","legacy_plan_guard","legacy_plan_guard"],
+  ["professional_profiles","legacy_specialty_guard","legacy_specialty_guard"],
+  ["professional_specialties","specialty_history_guard","specialty_history_guard"],
+  ["patients","registration_domain","registration_guard"],
+  ["team_invites","registration_domain","registration_guard"],
+  ["memberships","registration_domain","registration_guard"],
+];
 const relation = "psique_schema_migrations";
 const protection = "psique_protect_schema_migrations";
 const error = () =>
@@ -141,6 +171,12 @@ async function assertManifest(tx: PoolClient, schema: string) {
   };
   const result = await tx.query<{ correct: boolean }>(manifestProbe);
   if (!result.rows[0]?.correct) throw error();
+  const safeguardProbe = {
+    text: "SELECT NOT EXISTS (SELECT FROM unnest($2::text[],$3::text[],$4::text[]) e(rel,trigger,fn) WHERE NOT EXISTS (SELECT FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace pn ON pn.oid=p.pronamespace WHERE n.nspname=$1 AND pn.nspname=$1 AND c.relname=e.rel AND t.tgname=e.trigger AND p.proname=e.fn AND t.tgenabled IN ('O','A'))) AS correct",
+    values:[schema,...[0,1,2].map(i=>guards.map(g=>g[i]))],query_timeout:2000
+  };
+  const safeguards=await tx.query<{correct:boolean}>(safeguardProbe);
+  if (!safeguards.rows[0]?.correct) throw error();
 }
 async function readSnapshot<T>(
   db: Pool,

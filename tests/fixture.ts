@@ -82,7 +82,7 @@ export async function fixture(
 export async function seedOffice(db: Pool, email: string, crp: string, name = 'Teste') {
   const practice = await registerPractice(
     db,
-    { name, email, crp, active: true, plan: 'Teste' },
+    { name, email, crp, active: true, plan: 'monthly' },
     'x',
   )
   return { id: practice.account_id, psychologist_id: practice.psychologist_id }
@@ -117,7 +117,7 @@ export async function seedMember(
   if (role === 'professional')
     await db.query(
       `INSERT INTO professional_profiles(organization_id,account_id,display_name,activity)
-  VALUES($1,$2,'Equipe de teste','consulting')`,
+  VALUES($1,$2,'Equipe de teste','other')`,
       [organization, account.id],
     )
   return { id: account.id as string, email, password }

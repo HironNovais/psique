@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
-import { credentials, factor, patientDetails, taxId, type Profile } from '../contracts.ts'
+import { credentials, factor, patientDetails, taxId, crpNumber, type Profile } from '../contracts.ts'
 import { registrationPatch, recordOptions } from './patient-record.ts'
 import { hashPassword, tokenHash, verifyPassword } from './auth.ts'
 import { transaction, lockOffice } from './owner-access.ts'
@@ -39,12 +39,8 @@ const personal = z.strictObject({
   photo: patientDetails.shape.photo,
   revision,
   display_name: name.optional(),
-  specialties: text(350).optional(),
-  crp: z
-    .string()
-    .trim()
-    .regex(/^\d{2}\/\d{1,8}$/, 'Informe o CRP como 00/12345.')
-    .optional(),
+  specialty_codes: z.array(z.string().regex(/^[a-z_]{1,64}$/)).max(13).refine(v => new Set(v).size===v.length, 'Não repita áreas declaradas.').optional(),
+  crp: crpNumber.optional(),
   password: z.string().max(128).optional().default(''),
   factor,
 })
@@ -138,7 +134,7 @@ export function profileRoutes(
       const {
         rows: [p],
       } = await tx.query(
-        `SELECT a.name,a.email,a.email_verified_at,a.phone,a.photo,a.profile_revision,a.identity_revision,p.display_name,p.activity,p.crp,p.specialties,a.totp_sealed IS NOT NULL AS totp_enabled,(SELECT count(*)::int FROM account_recovery_codes WHERE account_id=a.id) AS recovery_remaining FROM accounts a LEFT JOIN professional_profiles p ON p.account_id=a.id AND p.organization_id=$2 AND $3::boolean WHERE a.id=$1`,
+        `SELECT a.name,a.email,a.email_verified_at,a.phone,a.photo,a.profile_revision,a.identity_revision,p.display_name,p.activity,p.crp,p.specialties AS legacy_specialties,a.totp_sealed IS NOT NULL AS totp_enabled,(SELECT count(*)::int FROM account_recovery_codes WHERE account_id=a.id) AS recovery_remaining FROM accounts a LEFT JOIN professional_profiles p ON p.account_id=a.id AND p.organization_id=$2 AND $3::boolean WHERE a.id=$1`,
         [a.id, a.organization_id, professionalRole(a.membership_role)],
       )
       const {
@@ -157,14 +153,20 @@ export function profileRoutes(
             [a.id, a.session_version, clock()],
           )
         ).rows[0] ?? null
+      const choices = p.activity==='psychology' ? (await tx.query(
+        'SELECT c.code,c.label,c.active,EXISTS(SELECT FROM professional_specialties s WHERE s.code=c.code AND s.organization_id=$1 AND s.account_id=$2 AND s.retired_at IS NULL) AS selected FROM professional_specialty_catalog c ORDER BY c.label',
+        [a.organization_id,a.id])).rows.filter(c=>c.active || c.selected) : null
       const missing = [
         !p.phone ? 'Telefone' : null,
         !p.email_verified_at ? 'Confirmação de e-mail' : null,
-        p.activity === 'psychology' && !p.crp ? 'CRP' : null,
+        p.activity === 'psychology' && !crpNumber.safeParse(p.crp).success ? 'CRP' : null,
+        p.activity && !['psychology','other'].includes(p.activity) ? 'Atividade requer revisão administrativa' : null,
         p.activity && !p.display_name ? 'Nome público' : null,
       ].filter(Boolean)
       return {
         ...p,
+        specialty_options: choices,
+        specialty_codes: choices?.filter(c=>c.selected).map(c=>c.code) ?? null,
         complete: missing.length === 0,
         missing,
         organization: org ?? null,
@@ -186,7 +188,7 @@ export function profileRoutes(
       // é decidida pelo papel atual, já revalidado sob lock da organização.
       const p = professionalRole(a.membership_role)
         ? (await tx.query(
-            'SELECT activity,crp,display_name,specialties FROM professional_profiles WHERE organization_id=$1 AND account_id=$2 FOR UPDATE',
+            'SELECT activity,crp,display_name FROM professional_profiles WHERE organization_id=$1 AND account_id=$2 FOR UPDATE',
             [a.organization_id, a.id],
           )).rows[0]
         : undefined
@@ -194,7 +196,7 @@ export function profileRoutes(
         !p &&
         (input.crp !== undefined ||
           input.display_name !== undefined ||
-          input.specialties !== undefined)
+          input.specialty_codes !== undefined)
       )
         throw denied()
       const crp = input.crp ?? p?.crp
@@ -214,11 +216,20 @@ export function profileRoutes(
         )
           return fail(reply, 409, 'CRP já cadastrado. Procure a administração para revisão.')
       }
+      if(input.specialty_codes!==undefined && p?.activity!=='psychology') throw denied()
+      const previous: string[] = input.specialty_codes!==undefined ? (await tx.query(
+        'SELECT code FROM professional_specialties WHERE organization_id=$1 AND account_id=$2 AND retired_at IS NULL',
+        [a.organization_id,a.id])).rows.map(r=>r.code) : []
+      const requested = input.specialty_codes ?? previous
+      const removed = previous.filter(c=>!requested.includes(c))
+      const added = requested.filter(c=>!previous.includes(c))
+      if(added.length && (await tx.query('SELECT code FROM professional_specialty_catalog WHERE code=ANY($1::text[]) AND active FOR SHARE',[added])).rowCount!==added.length)
+        return fail(reply,400,'Selecione somente áreas disponíveis no catálogo.')
       const sensitive =
         a.name !== input.name ||
         crp !== p?.crp ||
         (input.display_name !== undefined && input.display_name !== p?.display_name) ||
-        (input.specialties !== undefined && input.specialties !== p?.specialties)
+        removed.length > 0 || added.length > 0
       if (sensitive && !(await auth(tx, a, input.password, input.factor, key, clock())))
         return fail(reply)
       await tx.query(
@@ -234,15 +245,16 @@ export function profileRoutes(
       )
       if (p)
         await tx.query(
-          'UPDATE professional_profiles SET display_name=$3,specialties=$4,crp=$5 WHERE organization_id=$1 AND account_id=$2',
+          'UPDATE professional_profiles SET display_name=$3,crp=$4 WHERE organization_id=$1 AND account_id=$2',
           [
             a.organization_id,
             a.id,
             input.display_name ?? p.display_name,
-            input.specialties ?? p.specialties,
             crp,
           ],
         )
+      if(removed.length) await tx.query('UPDATE professional_specialties SET retired_at=clock_timestamp() WHERE organization_id=$1 AND account_id=$2 AND code=ANY($3::text[]) AND retired_at IS NULL',[a.organization_id,a.id,removed])
+      if(added.length) await tx.query('INSERT INTO professional_specialties(organization_id,account_id,code) SELECT $1,$2,unnest($3::text[])',[a.organization_id,a.id,added])
       await auditSecurity(tx, a.id, 'profile')
       return { saved: true, review_required: sensitive && !!p }
     })

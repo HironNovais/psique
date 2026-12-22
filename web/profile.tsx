@@ -14,7 +14,9 @@ type ProfileData = {
   display_name: string | null
   activity: string | null
   crp: string | null
-  specialties: string | null
+  legacy_specialties: string | null
+  specialty_codes: string[] | null
+  specialty_options: {code:string;label:string;active:boolean;selected:boolean}[] | null
   totp_enabled: boolean
   recovery_remaining: number
   complete: boolean
@@ -89,6 +91,7 @@ function Reauth({
 const date = (v: string) => new Date(v).toLocaleString('pt-BR')
 function Personal({ data, refresh }: { data: ProfileData; refresh: () => void }) {
   const notify = useToast(),
+    [specialtyCodes,setSpecialtyCodes] = useState(data.specialty_codes ?? []),
     [photo, setPhoto] = useState<string | undefined>(),
     [photoError, setPhotoError] = useState(''),
     [reading, setReading] = useState(false),
@@ -100,7 +103,7 @@ function Personal({ data, refresh }: { data: ProfileData; refresh: () => void })
       refresh()
     },
     'PUT',
-    { revision: data.profile_revision, photo },
+    { revision: data.profile_revision, photo, specialty_codes: data.activity === 'psychology' ? specialtyCodes : undefined },
   )
   return (
     <Card
@@ -188,7 +191,7 @@ function Personal({ data, refresh }: { data: ProfileData; refresh: () => void })
           <>
             <p>
               Atividade:{' '}
-              <strong>{data.activity === 'psychology' ? 'Psicologia' : 'Outra atividade'}</strong>.
+              <strong>{data.activity === 'psychology' ? 'Psicologia' : data.activity === 'other' ? 'Outra atividade' : 'Atividade legada não reconhecida; procure a administração'}</strong>.
               Solicite revisão administrativa para alterar a atividade.
             </p>
             {form.field('display_name', 'Nome público', {
@@ -197,14 +200,17 @@ function Personal({ data, refresh }: { data: ProfileData; refresh: () => void })
             {data.activity === 'psychology' &&
               form.field('crp', 'CRP (região/número)', {
                 defaultValue: data.crp ?? '',
-                placeholder: '00/12345',
+                placeholder: '12/12345',
               })}
-            {form.field('specialties', 'Especialidades declaradas (opcional)', {
-              defaultValue: data.specialties ?? '',
-              maxLength: 350,
-              required: false,
-            })}
-            <p>A declaração não constitui certificação profissional.</p>
+            {data.activity==='psychology' && <>
+              <fieldset className="specialtyOptions">
+                <legend>Áreas declaradas (opcional)</legend>
+                {data.specialty_options?.map(c=><label key={c.code}><input type="checkbox" checked={specialtyCodes.includes(c.code)} onChange={e=>setSpecialtyCodes(prev=>e.target.checked?[...prev,c.code]:prev.filter(x=>x!==c.code))} disabled={!c.active && !specialtyCodes.includes(c.code)} /> {c.label}{!c.active?' (inativa)':''}</label>)}
+                <Feedback error={form.errors.specialty_codes?.[0]} />
+              </fieldset>
+              <p>A declaração não constitui certificação profissional.</p>
+            </>}
+            {data.legacy_specialties && <p>Declaração anterior (legado, somente leitura): {data.legacy_specialties}</p>}
           </>
         )}
         <Reauth form={form} required={false} enabled={data.totp_enabled} />

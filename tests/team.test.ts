@@ -114,10 +114,10 @@ test('Função ativa governa Meu Perfil e habilitação; dados profissionais his
   }
   const p = await read()
   assert.equal(p.activity, 'psychology')
-  const initial = { name: p.name, phone: '', display_name: 'Nome público fictício', specialties: 'Área fictícia A', crp: p.crp, revision: p.profile_revision, password }
+  const initial = { name: p.name, phone: '', display_name: 'Nome público fictício', specialty_codes: ['clinical'], crp: p.crp, revision: p.profile_revision, password }
   assert.equal((await call('profile', token, initial, 'PUT')).statusCode, 200)
   const member = (await list()).members[0]
-  const admission = await call('patients?professional_id=self', token, { name: 'Paciente fictício', email: 'paciente-papel@example.test', frequency: 'Avulsa' })
+  const admission = await call('patients?professional_id=self', token, { name: 'Paciente fictício', email: 'paciente-papel@example.test', frequency: 'single' })
   assert.equal(admission.statusCode, 201, admission.body)
   const patient = admission.json()
   await db.query('UPDATE patients SET portal_password=$1 WHERE id=$2', [await hashPassword(password), patient.id])
@@ -127,7 +127,7 @@ test('Função ativa governa Meu Perfil e habilitação; dados profissionais his
   const portalProfile = () => app.inject({url:'/api/portal/me',cookies:{psique_patient:portalToken}})
   assert.equal((await portalProfile()).statusCode,200)
   const snapshot = async () => (await db.query(
-    'SELECT activity,crp,display_name,specialties FROM professional_profiles WHERE organization_id=$1 AND account_id=$2',
+    'SELECT activity,crp,display_name,specialties AS legacy_specialties,(SELECT array_agg(code ORDER BY code) FROM professional_specialties s WHERE s.organization_id=p.organization_id AND s.account_id=p.account_id AND retired_at IS NULL) AS specialty_codes FROM professional_profiles p WHERE organization_id=$1 AND account_id=$2',
     [office.psychologist_id, member.id],
   )).rows[0]
   const history = await snapshot()
@@ -145,12 +145,12 @@ test('Função ativa governa Meu Perfil e habilitação; dados profissionais his
     const current = await read()
     const basic = { name: current.name, phone: '47999999999', revision: current.profile_revision }
     // Mesmo com senha correta, o vínculo administrativo não autoriza o campo profissional.
-    for (const patch of [{ specialties: 'Modificação indevida' }, { crp: '11/778' }, { display_name: 'Nome público indevido' }]) {
+    for (const patch of [{ specialty_codes: ['health'] }, { crp: '11/778' }, { display_name: 'Nome público indevido' }]) {
       const invalid = await call('profile', token, { ...basic, ...patch, password }, 'PUT')
       assert.equal(invalid.statusCode, 403, invalid.body)
       assert.deepEqual(await snapshot(), history)
     }
-    for (const k of ['activity', 'crp', 'display_name', 'specialties']) assert.equal(current[k], null, k)
+    for (const k of ['activity', 'crp', 'display_name', 'legacy_specialties','specialty_codes']) assert.equal(current[k], null, k)
     const me = (await call('me', token)).json()
     assert.equal(me.membership_role, role)
     assert.equal(me.activity, null)
@@ -169,7 +169,7 @@ test('Função ativa governa Meu Perfil e habilitação; dados profissionais his
   await change('professional', { activity: person.activity, crp: person.crp })
   assert.deepEqual(await snapshot(), history)
   const restored = await read()
-  for (const k of ['activity', 'crp', 'display_name', 'specialties']) assert.equal(restored[k], history[k], k)
+  for (const k of ['activity', 'crp', 'display_name', 'legacy_specialties','specialty_codes']) assert.deepEqual(restored[k], history[k], k)
   assert.equal(restored.phone, '+5547999999999')
   const recovered = await call('patients?professional_id=self', token)
   assert.equal(recovered.statusCode,200)
@@ -183,14 +183,14 @@ test('Ficha do integrante acompanha convite e vínculo somente para o titular do
   const details = {
     birth_date: '1993-05-02',
     address: 'Rua de Teste, 12',
-    marital_status: 'Casado(a)',
+    marital_status: 'married',
     partner: 'Parceiro Exemplo',
     father: 'Pai Exemplo',
     mother: 'Mãe Exemplo',
-    education: 'Superior completo',
+    education: 'higher_complete',
     occupation: 'Assistente',
     workplace: 'Local Exemplo',
-    frequency: 'Quinzenal',
+    frequency: 'biweekly',
   }
   const payload = {
     ...invite,
@@ -393,7 +393,7 @@ test('Convite de equipe exige aceite, persiste verificação e invalida sessões
   })
   await assert.rejects(
     db.query(
-      "INSERT INTO patients(psychologist_id,professional_id,name,email,frequency) VALUES($1,$2,'Nome','nome@example.test','Semanal')",
+      "INSERT INTO patients(psychologist_id,professional_id,name,email,frequency) VALUES($1,$2,'Nome','nome@example.test','weekly')",
       [office.psychologist_id, member.id],
     ),
     { code: '23514' },
@@ -444,7 +444,7 @@ test('Sessão de proprietário revogada enquanto aguardava bloqueio não cria co
   const patient = (
     await call('patients', a, {
       name: 'Paciente',
-      frequency: 'Semanal',
+      frequency: 'weekly',
       fee: '',
       email: 'p@example.test',
     })
@@ -456,12 +456,12 @@ test('Sessão de proprietário revogada enquanto aguardava bloqueio não cria co
     const pending = Promise.all([
       call(path, a, invite),
       call('patients/' + patient.id + '/invite', a, { expected_email: patient.email }),
-      call('patients', a, { name: 'Novo', frequency: 'Semanal', fee: '', email: 'n@example.test' }),
+      call('patients', a, { name: 'Novo', frequency: 'weekly', fee: '', email: 'n@example.test' }),
       call('appointments', a, {
         patient_id: patient.id,
         date: '2032-04-12',
         time: '09:00',
-        mode: 'Online',
+        mode: 'online',
       }),
     ])
     let waiting = 0

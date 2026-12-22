@@ -49,7 +49,7 @@ function records(role: Actor['role'], simulation: boolean) {
   const charges = money
     ? `UNION ALL
  SELECT json_build_object('tipo','lancamento','paciente',x.n,'origem',c.source,'ambiente',ro.environment,
- 'sessao',coalesce(ro.starts_at,ap.starts_at),'modalidade',coalesce(ro.mode,ap.mode),'centavos',c.cents,
+ 'sessao',coalesce(ro.starts_at,ap.starts_at),'modalidade',mode_label_v1(coalesce(ro.mode,ap.mode)),'centavos',c.cents,
  'vencimento',c.due,'meio',c.method,'situacao',${chargeState})::text
  FROM patient_charges c ${chargeJoins}
  JOIN people x ON x.psychologist_id=c.psychologist_id AND x.id=c.patient_id
@@ -59,7 +59,7 @@ function records(role: Actor['role'], simulation: boolean) {
   return `DECLARE data_copy NO SCROLL CURSOR WITH HOLD FOR
  WITH people AS MATERIALIZED (
  SELECT p.psychologist_id,p.id,p.professional_id,p.name,p.email,p.frequency,
- ${individual ? "p.registration-'cpf'-'photo' AS details," : ''}
+ ${individual ? "registration_export_v1(p.registration) AS details," : ''}
  ${role === 'owner' ? 'p.fee_cents,' : ''}
  pr.display_name,pr.crp,row_number() OVER (ORDER BY p.id) AS n
  FROM patients p JOIN professional_profiles pr ON pr.organization_id=p.psychologist_id AND pr.account_id=p.professional_id
@@ -67,14 +67,14 @@ function records(role: Actor['role'], simulation: boolean) {
  ${money ? '' : 'AND p.professional_id=$3::uuid'}
  )
  SELECT json_build_object('tipo','cadastro','paciente',x.n,'nome',x.name,'email',x.email,
- 'frequencia',x.frequency,'profissional',x.display_name,'crp',x.crp
+ 'frequencia',frequency_label_v1(x.frequency),'profissional',x.display_name,'crp',x.crp
  ${individual ? ",'dados_complementares',x.details" : ''}
  ${role === 'owner' ? ",'valor_sessao_centavos',x.fee_cents" : ''}
  ${individual ? `,'lembretes',coalesce((SELECT reminders FROM patient_preferences WHERE psychologist_id=x.psychologist_id AND patient_id=x.id),true)` : ''}
  )::text AS item FROM people x
  UNION ALL
  SELECT json_build_object('tipo','sessao','paciente',x.n,'inicio',ap.starts_at,'fim',ap.ends_at,
- 'modalidade',ap.mode,'situacao',ap.status,'solicitacao',ap.request_status,'horario_solicitado',ap.requested_at)::text
+ 'modalidade',mode_label_v1(ap.mode),'situacao',ap.status,'solicitacao',ap.request_status,'horario_solicitado',ap.requested_at)::text
  FROM people x JOIN appointments ap ON ap.psychologist_id=x.psychologist_id AND ap.patient_id=x.id AND ap.professional_id=x.professional_id
  ${charges}`
 }

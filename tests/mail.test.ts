@@ -15,14 +15,14 @@ async function office(db: Pool, n: number) {
   const {
     rows: [patient],
   } = await db.query(
-    `INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Nome privado','same@example.test','Semanal') RETURNING id`,
+    `INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Nome privado','same@example.test','weekly') RETURNING id`,
     [owner.psychologist_id],
   )
   const book = async (start: string) =>
     (
       await db.query(
         `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,request_note,manual_meet_url)
- VALUES($1,$2,$3,$3::timestamptz+interval '50 minutes','Online','conteúdo privado','https://meet.google.com/abc-defg-hij') RETURNING id`,
+ VALUES($1,$2,$3,$3::timestamptz+interval '50 minutes','online','conteúdo privado','https://meet.google.com/abc-defg-hij') RETURNING id`,
         [owner.psychologist_id, patient.id, start],
       )
     ).rows[0].id as string

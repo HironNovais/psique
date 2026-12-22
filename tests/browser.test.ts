@@ -167,7 +167,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await root.getByLabel('E-mail profissional').fill(account.email)
   assert.equal(await root.getByRole('dialog').locator('input[type=password]').count(),0)
   await root.getByLabel('CRP', { exact: true }).fill('12/10000')
-  await root.getByLabel('Plano', { exact: true }).fill('Plano de teste')
+  await root.getByLabel('Plano', { exact: true }).selectOption('monthly')
   await button(root, 'Cadastrar').click()
   await root.getByText('Cadastro de Joana Exemplo confirmado.').waitFor()
   await activateProfessional(account)
@@ -466,7 +466,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await button(visitor, 'Confirmar sessão').click()
   await visitor.getByText('O horário coincide com outra consulta.').waitFor()
   await visitor.getByLabel('Horário', { exact: true }).fill('10:30')
-  await visitor.getByLabel('Modalidade').selectOption('Presencial')
+  await visitor.getByLabel('Modalidade').selectOption('in_person')
   await confirm()
   now = new Date('2032-03-01T13:00:00Z')
   await visitor.evaluate(() => window.dispatchEvent(new Event('focus')))
@@ -585,7 +585,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await root.getByLabel('E-mail profissional').fill(other.email)
   assert.equal(await root.getByRole('dialog').locator('input[type=password]').count(),0)
   await root.getByLabel('CRP', { exact: true }).fill('12/10001')
-  await root.getByLabel('Plano', { exact: true }).fill('Plano de teste')
+  await root.getByLabel('Plano', { exact: true }).selectOption('monthly')
   await button(root, 'Cadastrar').click()
   await root.getByText('Cadastro de Clara Exemplo confirmado.').waitFor()
   await activateProfessional(other)
@@ -755,7 +755,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   const future = await db.query(
     `INSERT INTO appointments (psychologist_id,patient_id,starts_at,ends_at,mode)
       SELECT psychologist_id,patient_id,starts_at+interval '1 hour 30 minutes',
-      ends_at+interval '1 hour 30 minutes','Presencial' FROM appointments WHERE id=$1 RETURNING id`,
+      ends_at+interval '1 hour 30 minutes','in_person' FROM appointments WHERE id=$1 RETURNING id`,
     [href!.split('/').at(-2)],
   )
   assert.equal(future.rowCount, 1)
@@ -864,7 +864,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   const subRow = root
     .locator('tr')
     .filter({ hasText: 'Joana Exemplo' })
-    .filter({ hasText: 'Plano de teste' })
+    .filter({ hasText: 'Plano mensal Psique' })
 
   await button(root, 'Definir preço').click()
   await root.getByLabel('Mensalidade (R$)').fill('147,90')
@@ -1769,8 +1769,8 @@ test('Disponibilidade avançada, conflito de série, horário especial e revisã
   ])
   await db.query(
     `INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES
-      ($1,'Pessoa Fictícia','p@example.test','Semanal','fixture'),
-      ($1,'Convite pendente','pendente@example.test','Semanal',NULL)`,
+      ($1,'Pessoa Fictícia','p@example.test','weekly','fixture'),
+      ($1,'Convite pendente','pendente@example.test','weekly',NULL)`,
     [owner.psychologist_id],
   )
   const url = await app.listen({ host: '127.0.0.1', port: 0 })
@@ -1910,9 +1910,9 @@ test('Aparência do consultório, contato público, portal e preferência de lem
   await db.query('UPDATE accounts SET password_hash=$1 WHERE id=$2', [hash, office.id])
   await db.query(
     `WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
- VALUES($1,'Pessoa Exemplo','teste@example.test','Semanal',$2) RETURNING *)
+ VALUES($1,'Pessoa Exemplo','teste@example.test','weekly',$2) RETURNING *)
  INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
- SELECT psychologist_id,id,'2032-03-02T14:00Z','2032-03-02T14:50Z','Online' FROM p`,
+ SELECT psychologist_id,id,'2032-03-02T14:00Z','2032-03-02T14:50Z','online' FROM p`,
     [office.psychologist_id, hash],
   )
   const url = await app.listen({ host: '127.0.0.1', port: 0 })
@@ -2035,7 +2035,7 @@ test('Início do portal reflete a agenda, o saldo e as preferências do paciente
   const key = randomBytes(24).toString('hex')
   await db.query(
     `WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
-      VALUES($1,'Ana Exemplo','paciente@example.test','Semanal','x') RETURNING *)
+      VALUES($1,'Ana Exemplo','paciente@example.test','weekly','x') RETURNING *)
       INSERT INTO patient_sessions SELECT $2,psychologist_id,id,portal_version,0,now()+interval '1 hour' FROM p`,
     [owner.psychologist_id, tokenHash(key)],
   )
@@ -2059,7 +2059,7 @@ test('Início do portal reflete a agenda, o saldo e as preferências do paciente
   await db.query(
     `WITH a AS (
       INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
-      SELECT psychologist_id,id,'2032-03-03T14:00Z','2032-03-03T14:50Z','Online'
+      SELECT psychologist_id,id,'2032-03-03T14:00Z','2032-03-03T14:50Z','online'
       FROM patients WHERE psychologist_id=$1 RETURNING *)
      INSERT INTO patient_charges(psychologist_id,patient_id,appointment_id,cents,method,due,source,state,reference)
      SELECT psychologist_id,patient_id,id,15000,'Pix','2032-02-27','manual','open','manual-b-'||id FROM a`,
@@ -2067,7 +2067,7 @@ test('Início do portal reflete a agenda, o saldo e as preferências do paciente
   )
   await db.query(
     `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status)
-      SELECT psychologist_id,id,'2032-02-25T14:00Z','2032-02-25T14:50Z','Presencial','completed'
+      SELECT psychologist_id,id,'2032-02-25T14:00Z','2032-02-25T14:50Z','in_person','completed'
       FROM patients WHERE psychologist_id=$1`,
     [owner.psychologist_id],
   )
@@ -2153,12 +2153,12 @@ test('Ficha de integrante sem emergência, com dados pessoais, função, famíli
   const box = await page.locator('dialog[open]').boundingBox()
   await button('Família e trabalho').click()
   assert.deepEqual(await page.locator('dialog[open]').boundingBox(), box)
-  await field('Estado civil').selectOption('Solteiro(a)')
-  await field('Escolaridade').selectOption('Superior completo')
+  await field('Estado civil').selectOption({label:'Solteiro(a)'})
+  await field('Escolaridade').selectOption({label:'Superior completo'})
   await field('Profissão').fill('Psicóloga')
   await field('Local de trabalho ou escola').fill('Consultório Exemplo')
   await field('Valor da sessão (R$)').fill('125,25')
-  await field('Frequência').selectOption('Quinzenal')
+  await field('Frequência').selectOption('biweekly')
   await capture(page, 'integrante-familia')
   await button('Gerar convite').click()
   await button('Ver ficha').waitFor()
@@ -2226,8 +2226,8 @@ test('Ficha do paciente no consultório e no portal, foto, validação e ediçã
   await field(page, 'Telefone fixo').fill('1134567890')
   await field(page, 'Endereço completo').fill('Rua de Teste, 123, Centro')
   await button(page, 'Família e trabalho').click()
-  await field(page, 'Estado civil').selectOption('Casado(a)')
-  await field(page, 'Escolaridade').selectOption('Superior completo')
+  await field(page, 'Estado civil').selectOption({label:'Casado(a)'})
+  await field(page, 'Escolaridade').selectOption({label:'Superior completo'})
   await field(page, 'Cônjuge ou parceiro(a)').fill('Parceiro de teste')
   await field(page, 'Nome do pai').fill('Pai de teste')
   await field(page, 'Nome da mãe').fill('Mãe de teste')
@@ -2268,6 +2268,7 @@ test('Ficha do paciente no consultório e no portal, foto, validação e ediçã
   await page.reload()
   await button(page, 'Editar Pessoa Fictícia').click()
   assert.equal(await cpf.isEditable(), false)
+  assert.equal(await cpf.evaluate((input: HTMLInputElement) => new FormData(input.form!).has('cpf')), false)
   assert.equal(await cpf.inputValue(), '123.456.789-09')
   assert.equal(await field(page, 'Celular / WhatsApp').inputValue(), '(11) 98888-1234')
   assert.match((await page.locator('.photoButton img').getAttribute('src'))!, /^data:image\/webp/)
@@ -2309,6 +2310,7 @@ test('Ficha do paciente no consultório e no portal, foto, validação e ediçã
   await field(portal, 'CPF').waitFor()
   assert.equal(await field(portal, 'CPF').inputValue(), '123.456.789-09')
   assert.equal(await field(portal, 'CPF').isEditable(), false)
+  assert.equal(await field(portal, 'CPF').evaluate((input: HTMLInputElement) => new FormData(input.form!).has('cpf')), false)
   assert.equal(await field(portal, 'E-mail de acesso').isEditable(), false)
   assert.equal(await field(portal, 'Valor da sessão (R$)').count(), 0)
   await capture(portal, 'ficha-portal')
@@ -2347,9 +2349,9 @@ test('Busca no cabeçalho encontra cadastros sem cobranças e separa homônimos 
   await seedSession(db, token, office.id)
   await db.query(
     `INSERT INTO patients(psychologist_id,name,email,frequency) VALUES
-      ($1,'José Alves','primeiro@example.test','Semanal'),
-      ($1,'José Alves','segundo@example.test','Semanal'),
-      ($1,'Lúcia Ramos','lucia@example.test','Semanal')`,
+      ($1,'José Alves','primeiro@example.test','weekly'),
+      ($1,'José Alves','segundo@example.test','weekly'),
+      ($1,'Lúcia Ramos','lucia@example.test','weekly')`,
     [office.psychologist_id],
   )
   const url = await app.listen({ host: '127.0.0.1', port: 0 })
@@ -2375,7 +2377,7 @@ test('Busca no cabeçalho encontra cadastros sem cobranças e separa homônimos 
   await db.query(
     `WITH a AS (
       INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
-      SELECT psychologist_id,id,start_time,start_time+interval '50 min','Online'
+      SELECT psychologist_id,id,start_time,start_time+interval '50 min','online'
       FROM patients CROSS JOIN LATERAL (SELECT CASE WHEN email='primeiro@example.test'
         THEN '2032-03-01T12:00Z'::timestamptz ELSE '2032-03-01T14:00Z' END AS start_time) d
       WHERE name='José Alves' RETURNING *)
@@ -2434,9 +2436,9 @@ test('Conta independente do consultório, verificação, recebimento manual e ex
   await seedSession(db, cookie, org.id)
   await db.query(
     `WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,fee_cents,portal_password)
- VALUES($1,'Paciente Exemplo','paciente@example.test','Semanal',13200,'x') RETURNING id),
+ VALUES($1,'Paciente Exemplo','paciente@example.test','weekly',13200,'x') RETURNING id),
  a AS (INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status)
- SELECT $1,id,'2032-03-04T14:00Z','2032-03-04T14:50Z','Presencial','completed' FROM p)
+ SELECT $1,id,'2032-03-04T14:00Z','2032-03-04T14:50Z','in_person','completed' FROM p)
  INSERT INTO patient_sessions SELECT $2,$1,id,0,0,now()+interval '1 hour' FROM p`,
     [org.psychologist_id, tokenHash(patient)],
   )
@@ -2494,7 +2496,7 @@ test('Conta independente do consultório, verificação, recebimento manual e ex
   await capture(page, 'emitir-conta')
   await db.query(
     `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
- SELECT psychologist_id,id,'2032-03-09T14:00Z'::timestamptz+offset_days,'2032-03-09T14:50Z'::timestamptz+offset_days,'Online' FROM patients CROSS JOIN (VALUES (interval '0 days'),(interval '1 day')) v(offset_days) WHERE psychologist_id=$1`,
+ SELECT psychologist_id,id,'2032-03-09T14:00Z'::timestamptz+offset_days,'2032-03-09T14:50Z'::timestamptz+offset_days,'online' FROM patients CROSS JOIN (VALUES (interval '0 days'),(interval '1 day')) v(offset_days) WHERE psychologist_id=$1`,
     [org.psychologist_id],
   )
   await page.getByRole('link', { name: 'Ver lançamentos' }).click()
@@ -2619,7 +2621,7 @@ test('Mensagens externas com transporte injetado • convite, ativação e recup
   const owner = await seedOffice(db, 'conta@example.test', '11/3344', 'Profissional Exemplo')
   const email = 'receber@example.test'
   await db.query(
-    "INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Paciente Exemplo',$2,'Semanal')",
+    "INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Paciente Exemplo',$2,'weekly')",
     [owner.psychologist_id, email],
   )
   const session = randomBytes(32).toString('hex')
@@ -2688,7 +2690,7 @@ test('Exportação de JSON pelo titular, profissional e portal na restrição', 
   )
   await db.query(
     `INSERT INTO patients(psychologist_id,professional_id,name,email,frequency,portal_password,fee_cents)
- VALUES($1,$2,'João Exemplo','joao@example.test','Semanal',$3,15000),($1,$4,'Outra Pessoa','outra@example.test','Avulsa',$3,17000)`,
+ VALUES($1,$2,'João Exemplo','joao@example.test','weekly',$3,15000),($1,$4,'Outra Pessoa','outra@example.test','single',$3,17000)`,
     [org, clinic.id, hash, pro.id],
   )
   const url = await app.listen({ host: '127.0.0.1', port: 0 })
@@ -2931,6 +2933,7 @@ test('Histórico profissional não habilita campos ou atendimento em secretaria 
   await worker.goto(origin+'/painel/perfil')
   await worker.getByRole('heading',{name:'Dados pessoais e profissionais',exact:true}).waitFor()
   await worker.getByLabel('Nome público',{exact:true}).fill('Nome de atendimento')
+  await worker.getByLabel('Psicologia Clínica',{exact:true}).check()
   await worker.getByLabel(/Senha atual \(para alterações sensíveis/).fill(password)
   await worker.getByRole('button',{name:'Salvar meu perfil'}).click()
   await worker.getByText('Perfil atualizado.',{exact:true}).waitFor()
@@ -2953,7 +2956,7 @@ test('Histórico profissional não habilita campos ou atendimento em secretaria 
     await worker.getByRole('heading',{name:'Dados pessoais',exact:true}).waitFor()
     assert.equal(await worker.getByLabel('CRP (região/número)').count(),0)
     assert.equal(await worker.getByLabel('Nome público',{exact:true}).count(),0)
-    assert.equal(await worker.getByLabel(/Especialidades declaradas/).count(),0)
+    assert.equal(await worker.getByRole('group',{name:'Áreas declaradas (opcional)'}).count(),0)
     assert.equal(await worker.getByRole('heading',{name:/Verificação profissional/}).count(),0)
     await worker.getByLabel('Telefone com DDD').fill('47999999999')
     await worker.getByRole('button',{name:'Salvar meu perfil'}).click()
@@ -2968,6 +2971,7 @@ test('Histórico profissional não habilita campos ou atendimento em secretaria 
   await worker.getByLabel('CRP (região/número)').waitFor()
   assert.equal(await worker.getByLabel('CRP (região/número)').inputValue(),'12/65433')
   assert.equal(await worker.getByLabel('Nome público',{exact:true}).inputValue(),'Nome de atendimento')
+  assert.equal(await worker.getByLabel('Psicologia Clínica',{exact:true}).isChecked(),true)
   assert.equal((await db.query('SELECT display_name FROM professional_profiles WHERE organization_id=$1 AND account_id=$2',[owner.psychologist_id,member.id])).rows[0].display_name,'Nome de atendimento')
   await capture(worker,'perfil-papel-restaurado')
 })
@@ -3021,7 +3025,7 @@ test('Convite da lista desatualizada não troca destinatário; reabrir e confirm
   await seedSession(db,a,owner.id)
   await seedSession(db,b,owner.id)
   const oldEmail='antigo@example.test',newEmail='atual@example.test'
-  const record={name:'Paciente fictício',email:oldEmail,frequency:'Semanal',fee:''}
+  const record={name:'Paciente fictício',email:oldEmail,frequency:'weekly',fee:''}
   const create=await app.inject({url:'/api/patients',method:'POST',payload:record,headers:{'x-psique':'1'},cookies:{psique:b}})
   assert.equal(create.statusCode,201,create.body)
   const id=create.json().id as string

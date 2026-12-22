@@ -155,7 +155,7 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
         name: 'Clínica ' + n,
         crp: '11/' + n,
         active: 'active',
-        plan: 'Teste ' + n,
+        plan: 'monthly',
       })
     ).json().psychologist_id
     await activateAdminOffice(app, db, outbox, user)
@@ -191,7 +191,7 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
   const patient = 'patient'
   await db.query(
     `WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
- VALUES($1,'Teste','p@example.test','Semanal','hash') RETURNING id)
+ VALUES($1,'Teste','p@example.test','weekly','hash') RETURNING id)
  INSERT INTO patient_sessions SELECT $2,$1,id,0,0,now()+interval '1 hour' FROM p`,
     [a.id, tokenHash(patient)],
   )
@@ -243,7 +243,7 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
   const record = {
     name: 'Teste local',
     email: 'contato@example.test',
-    frequency: 'Semanal',
+    frequency: 'weekly',
     fee: '',
   }
   const lead = { name: record.name, email: record.email, psychologist_id: a.id }
@@ -385,7 +385,7 @@ test('Quatro competências, âncora fixa, regra prospectiva e carência reduzida
       name: 'Clínica Teste',
       crp: '12/34567',
       active: 'active',
-      plan: 'Teste',
+      plan: 'monthly',
     })
   ).json().psychologist_id
   await activateAdminOffice(app, db, outbox, user)
@@ -484,7 +484,7 @@ test('A restrição confirmada durante a escrita impede novos registros e preser
       cookies: { psique: token },
       headers: { 'x-psique': '1' },
     })
-  const person = { name: 'Teste', email: 'person@example.test', frequency: 'Semanal', fee: '' }
+  const person = { name: 'Teste', email: 'person@example.test', frequency: 'weekly', fee: '' }
   const patient_id = (await send('patients', person)).json().id
   await db.query("UPDATE patients SET portal_password='fixture' WHERE id=$1", [patient_id])
   await send(
@@ -492,7 +492,7 @@ test('A restrição confirmada durante a escrita impede novos registros e preser
     { days: [1], starts_at: '09:00', ends_at: '18:00', duration: '50', fee: '120' },
     'PUT',
   )
-  const slot = { date: '2032-03-01', time: '09:00', mode: 'Online' }
+  const slot = { date: '2032-03-01', time: '09:00', mode: 'online' }
   const path = 'appointments/' + (await send('appointments', { patient_id, ...slot })).json().id
   const other =
     'appointments/' + (await send('appointments', { patient_id, ...slot, time: '10:00' })).json().id

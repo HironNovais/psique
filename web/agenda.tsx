@@ -1,3 +1,4 @@
+import { modeLabels } from '../server/patient-options.ts'
 import { useEffect, useRef, useState } from 'react'
 import { CalendarClock, Plus } from 'lucide-react'
 import { BookingTimes } from './booking-times.tsx'
@@ -54,9 +55,9 @@ export function SessionCard({
             )}
           </div>
           <p>
-            {item.mode} · {item.duration} min
+            {modeLabels[item.mode]} · {item.duration} min
           </p>
-          {scheduled && personal && item.mode === 'Online' && !item.ended && (
+          {scheduled && personal && item.mode === 'online' && !item.ended && (
             <p>{meetingLabels[item.conference]}</p>
           )}
           {item.review && <p className="reviewWarning">Revisar horário · {item.review}</p>}
@@ -73,7 +74,7 @@ export function SessionCard({
       </div>
       {scheduled && !readOnly && (
         <div className="sessionActions">
-          {personal && item.mode === 'Online' && !item.ended && (
+          {personal && item.mode === 'online' && !item.ended && (
             <button className="secondary" onClick={() => open({ type: 'call', item })}>
               Google Meet
             </button>
@@ -342,7 +343,7 @@ export function BookingDialog({
               </p>
             )}
             <p>
-              {dateLabel(item.date)} às {item.time} · {item.duration} min · {item.mode}
+              {dateLabel(item.date)} às {item.time} · {item.duration} min · {modeLabels[item.mode]}
             </p>
           </div>
           <p>
@@ -454,8 +455,8 @@ export function BookingDialog({
                   defaultValue: item?.mode,
                   choices: (
                     <>
-                      <option>Online</option>
-                      <option>Presencial</option>
+                      <option value="online">Online</option>
+                      <option value="in_person">Presencial</option>
                     </>
                   ),
                 })}

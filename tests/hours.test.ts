@@ -37,7 +37,7 @@ async function setup(t: TestContext) {
     await seedSession(db, token, owner.id)
     const patient_id = (
       await db.query(
-        "INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES($1,'Pessoa','p@example.test','Semanal','x') RETURNING id",
+        "INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES($1,'Pessoa','p@example.test','weekly','x') RETURNING id",
         [org],
       )
     ).rows[0].id
@@ -63,7 +63,7 @@ async function setup(t: TestContext) {
     const book = (change: object = {}) =>
       call('appointments', {
         patient_id,
-        mode: 'Online',
+        mode: 'online',
         date: '2032-03-01',
         time: '09:00',
         ...change,
@@ -309,7 +309,7 @@ test('Fuso local, transições DST, cobrança registrada, portal, Meet manual e 
     (
       await a.call(
         path,
-        { date: '2032-03-07', time: '16:00', revision: 2, mode: 'Online', expected_zone: 'UTC' },
+        { date: '2032-03-07', time: '16:00', revision: 2, mode: 'online', expected_zone: 'UTC' },
         'PUT',
       )
     ).statusCode,
@@ -381,7 +381,7 @@ test('Agenda semanal usa os limites civis locais, incluindo a mudança de horár
   const a=await office(11), b=await office(12)
   await db.query('UPDATE organizations SET calendar_zone=$2 WHERE id=$1',[a.org,ny])
   const insert=async(org:string,patient:string,time:string)=>(await db.query(
-    "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status) VALUES($1,$2,$3,$3::timestamptz+interval '1 minute','Presencial','completed') RETURNING id",
+    "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status) VALUES($1,$2,$3,$3::timestamptz+interval '1 minute','in_person','completed') RETURNING id",
     [org,patient,time],
   )).rows[0].id as string
   const scenarios=[

@@ -28,7 +28,7 @@ export async function portalRoutes(
       rows: [record],
     } = await db.query(
       `WITH v AS (${viewer})
-       SELECT v.name,v.email,v.frequency,p.registration,p.profile_revision FROM v
+       SELECT v.name,v.email,v.frequency,registration_public(p.registration,false) AS registration,p.registration?'cpf' AS cpf_locked,p.profile_revision FROM v
        JOIN patients p ON p.psychologist_id=v.psychologist_id AND p.id=v.id`,
       [portalToken(req)],
     )
@@ -54,9 +54,9 @@ export async function portalRoutes(
       const {
         rows: [saved],
       } = await tx.query(
-        `UPDATE patients SET name=$3, registration=jsonb_strip_nulls(registration || $4::jsonb)
+        `UPDATE patients SET name=$3, registration=registration_merge(registration,$4::jsonb)
          WHERE psychologist_id=$1 AND id=$2 AND profile_revision=$5
-         RETURNING name,email,frequency,registration,profile_revision`,
+         RETURNING name,email,frequency,registration_public(registration,false) AS registration,registration?'cpf' AS cpf_locked,profile_revision`,
         [who.psychologist_id, who.id, input.name, patch, input.profile_revision],
       )
       return saved ?? 'stale'

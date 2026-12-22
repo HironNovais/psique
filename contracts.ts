@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { educationLevels, maritalStatuses } from './server/patient-options.ts'
 import { validTaxId } from './server/tax-id.ts'
 
-const name = z.string().trim().min(2, 'Informe seu nome.').max(100, 'Use até 100 caracteres.')
+const name = z.string().trim().min(2, 'Informe seu nome.').max(100, 'Use até 100 caracteres.').refine((v) => !v.includes('\0'), 'Informe um nome válido.')
 const email = z
   .string()
   .trim()
@@ -18,13 +18,13 @@ export const credentials = z.strictObject({ email, password })
 export const factor = z.string().trim().max(40).optional().default('')
 export const staffLogin = credentials.extend({ factor })
 export const status = z.strictObject({ active: z.boolean() })
+// CFP: 24 regionais. A validade formal do número não confirma a situação do registro.
+export const crpNumber = z.string().trim().regex(/^(0[1-9]|1[0-9]|2[0-4])\/[0-9]{1,8}$/, 'Informe a região de 01 a 24 e o número do CRP (ex. 12/12345).').refine((v) => /[1-9]/.test(v.split('/')[1] ?? ''), 'Informe um número de CRP positivo.')
+export const activityCode = z.enum(['psychology', 'other'], 'Escolha a atividade.')
 export const psychologist = credentials.extend({
   name,
-  crp: z
-    .string()
-    .trim()
-    .regex(/^\d{2}\/\d{1,8}$/, 'Use o formato 00/12345.'),
-  plan: z.string().trim().min(1, 'Informe o plano.').max(60, 'Use até 60 caracteres.'),
+  crp: crpNumber,
+  plan: z.literal('monthly', 'O MVP possui apenas o plano mensal.'),
   active: z.enum(['active', 'suspended'], 'Escolha uma situação.'),
 })
 const optionalChannel = (value: unknown) =>
@@ -118,7 +118,7 @@ const fee = z
 export const patient = z.strictObject({
   name,
   email,
-  frequency: z.enum(['Semanal', 'Quinzenal', 'Avulsa']),
+  frequency: z.enum(['weekly', 'biweekly', 'single']),
   fee: z.union(
     [z.literal('').transform(() => null), fee],
     'Informe um valor em reais ou deixe em branco.',
@@ -226,7 +226,7 @@ const slot = z.strictObject({
   duration: lengthMinutes.optional(),
   expected_zone: z.string().max(100).optional(),
   rules_version: z.number().int().nonnegative().optional(),
-  mode: z.enum(['Online', 'Presencial'], 'Escolha a modalidade.'),
+  mode: z.enum(['online', 'in_person'], 'Escolha a modalidade.'),
 })
 export const booking = slot.extend({
   patient_id: z.uuid('Escolha um paciente.'),
@@ -294,7 +294,7 @@ export type PortalData = {
   professional: string
   professional_active: boolean
   crp: string | null
-  frequency: string
+  frequency: Patient['frequency']
   zone: string
   today: string
   charges: Charge[]
@@ -331,7 +331,7 @@ const contactNumber = z
     ctx.addIssue({ code: 'custom', message: 'Confira o telefone com DDD.' })
     return z.NEVER
   })
-const detail = z.string().trim().max(120, 'Use até 120 caracteres.')
+const detail = z.string().trim().max(120, 'Use até 120 caracteres.').refine((v) => !v.includes('\0'), 'Confira o texto.')
 export const patientDetails = z
   .strictObject({
     cpf: z
@@ -346,7 +346,7 @@ export const patientDetails = z
     birth_date: z.union([z.literal(''), z.iso.date()], 'Informe uma data válida.'),
     mobile: contactNumber,
     landline: contactNumber,
-    address: z.string().trim().max(350, 'Use até 350 caracteres.'),
+    address: z.string().trim().max(350, 'Use até 350 caracteres.').refine((v) => !v.includes('\0'), 'Confira o endereço.'),
     marital_status: z.enum(['', ...maritalStatuses], 'Escolha o estado civil.'),
     partner: detail,
     father: detail,
@@ -367,6 +367,7 @@ export type PatientRecord = {
   email: string
   frequency: Patient['frequency']
   registration: PatientDetails
+  cpf_locked?: boolean
   profile_revision: number
 }
 export const subscriptionPayer = z.strictObject({
@@ -511,7 +512,7 @@ export type Charge = {
   cents: number
   due: string
   session: string
-  mode: string
+  mode: Appointment['mode']
   state:
     | 'open'
     | 'late'
@@ -562,7 +563,7 @@ export const teamRole = z.enum(['professional', 'secretary', 'manager'], 'Escolh
 export type TeamRole = z.infer<typeof teamRole>
 const assignment = {
   role: teamRole,
-  activity: z.enum(['psychology', 'other'], 'Escolha a atividade.').optional(),
+  activity: activityCode.optional(),
   crp: psychologist.shape.crp.optional(),
 }
 function validAssignment(

@@ -15,7 +15,7 @@ export const callJoin = `LEFT JOIN calendar_events e ON e.psychologist_id=ap.psy
 export const callUrl = `CASE WHEN EXISTS(SELECT FROM memberships member JOIN accounts actor ON actor.id=member.account_id
  WHERE member.organization_id=ap.psychologist_id AND member.account_id=ap.professional_id AND member.active AND actor.active
  AND member.role IN ('owner','professional')) THEN COALESCE(ap.manual_meet_url,e.meet_url) END`
-export const callAccess = `CASE WHEN ap.status<>'scheduled' OR ap.mode<>'Online' OR ${callUrl} IS NULL THEN 'unavailable'
+export const callAccess = `CASE WHEN ap.status<>'scheduled' OR ap.mode<>'online' OR ${callUrl} IS NULL THEN 'unavailable'
  WHEN $3::timestamptz < ap.starts_at-$4*interval '1 minute' THEN 'early'
  WHEN $3::timestamptz >= ap.ends_at+$5*interval '1 minute' THEN 'closed' ELSE 'open' END`
 
@@ -30,7 +30,7 @@ export async function enqueue(
     `INSERT INTO calendar_events(psychologist_id,appointment_id,state,professional_id)
     SELECT ap.psychologist_id,ap.id,'queued',ap.professional_id FROM appointments ap
     JOIN google_connections g ON ap.psychologist_id=g.psychologist_id AND ap.professional_id=g.professional_id
-    WHERE ap.professional_id=$4 AND ap.psychologist_id=$1 AND ($2::uuid IS NULL OR ap.id=$2) AND ap.mode='Online'
+    WHERE ap.professional_id=$4 AND ap.psychologist_id=$1 AND ($2::uuid IS NULL OR ap.id=$2) AND ap.mode='online'
     AND ap.status='scheduled' AND ap.ends_at>$3 AND ap.manual_meet_url IS NULL AND ${connected}
     ON CONFLICT DO NOTHING`,
     [owner, id, now, professional],
@@ -53,7 +53,7 @@ export async function retire(
       -- Só retirar esse evento depois da remoção ou substituição da sala.
       AND NOT EXISTS (SELECT 1 FROM appointments linked
         WHERE linked.psychologist_id=e.psychologist_id AND linked.id=e.appointment_id
-        AND linked.status='scheduled' AND linked.mode='Online' AND linked.manual_meet_url=e.meet_url)
+        AND linked.status='scheduled' AND linked.mode='online' AND linked.manual_meet_url=e.meet_url)
       AND (e.appointment_id=$2 OR ($2::uuid IS NULL AND EXISTS (
         SELECT 1 FROM appointments ap WHERE ap.psychologist_id=e.psychologist_id
           AND ap.id=e.appointment_id AND ap.status='scheduled' AND ap.ends_at+$4*interval '1 minute'>$3)))`,
@@ -70,7 +70,7 @@ export async function calendarChanged(
 ) {
   await db.query(
     `UPDATE appointments SET manual_meet_url=NULL WHERE psychologist_id=$1 AND id=$2 AND professional_id=$3
-       AND (mode<>'Online' OR status<>'scheduled') AND manual_meet_url IS NOT NULL`,
+       AND (mode<>'online' OR status<>'scheduled') AND manual_meet_url IS NOT NULL`,
     [owner, id, professional],
   )
   await retire(db, owner, id, now, professional)
@@ -85,7 +85,7 @@ const eligibleJob = `
    JOIN memberships m ON m.organization_id=e.psychologist_id AND m.account_id=e.professional_id
    JOIN accounts acct ON acct.id=m.account_id
    WHERE m.active AND m.role IN ('owner','professional') AND acct.active AND ap.professional_id=e.professional_id AND a.active AND ${connected} AND e.next_try<=clock_timestamp()
-    AND (e.state='remove' OR (e.state IN ('queued','pending') AND ap.status='scheduled' AND ap.mode='Online'
+    AND (e.state='remove' OR (e.state IN ('queued','pending') AND ap.status='scheduled' AND ap.mode='online'
      AND ap.ends_at>$1 AND ap.manual_meet_url IS NULL AND NOT EXISTS(
        SELECT 1 FROM calendar_events old WHERE old.psychologist_id=e.psychologist_id
         AND old.appointment_id=e.appointment_id AND old.state IN ('remove','remove_failed'))))`

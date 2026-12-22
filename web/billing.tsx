@@ -1296,7 +1296,7 @@ export function Billing({
                         <strong>{a.name}</strong>
                         <small>
                           {a.crp && 'CRP ' + a.crp + ' · '}
-                          {a.plan}
+                          Plano mensal Psique
                         </small>
                       </td>
                       <td data-label="Mensalidade">
@@ -1375,7 +1375,7 @@ export function Billing({
                     <CreditCard />
                   </span>
                   <div>
-                    <h2>{a.plan}</h2>
+                    <h2>Plano mensal Psique</h2>
                     <p>Assinatura mensal do Psique</p>
                   </div>
                 </div>

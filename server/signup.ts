@@ -202,7 +202,7 @@ export function signupRoutes(
         const {
           rows: [org],
         } = await tx.query(
-          "INSERT INTO organizations(name,plan) VALUES($1,'Mensal') RETURNING id",
+          "INSERT INTO organizations(name,plan) VALUES($1,'monthly') RETURNING id",
           [data.organization],
         )
         await tx.query(

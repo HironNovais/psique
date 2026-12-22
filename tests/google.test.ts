@@ -147,7 +147,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
         rows: [p],
       } = await db.query(
         `INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
-     VALUES($1,'Paciente',$2,'Semanal','test') RETURNING id`,
+     VALUES($1,'Paciente',$2,'weekly','test') RETURNING id`,
         [a.psychologist_id, 'person' + i + '@example.test'],
       )
       const token = 'patient' + n + i
@@ -186,7 +186,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
     /fictitious/,
   )
   assert.equal((await call('google', b.staff)).json().status, 'disconnected')
-  const slot = { date: '2032-03-01', time: '09:00', mode: 'Online' }
+  const slot = { date: '2032-03-01', time: '09:00', mode: 'online' }
   const booking = await call('appointments', a.staff, { ...slot, patient_id: p.id })
   assert.equal(booking.statusCode, 201, booking.body)
   const id = booking.json().id
@@ -250,7 +250,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   assert.equal(await access(), 'closed')
   assert.equal((await call(path, a.staff)).statusCode, 404)
   assert.equal((await join()).statusCode, 404)
-  const move = (time: string, revision: number, mode = 'Online') =>
+  const move = (time: string, revision: number, mode = 'online') =>
     call(base, a.staff, { ...slot, time, mode, revision }, 'PUT')
   assert.equal((await move('11:00', 1)).statusCode, 200)
   assert.equal(await access(), 'unavailable')
@@ -289,7 +289,7 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
   await db.query('UPDATE google_connections SET expires_at=NULL WHERE psychologist_id=$1', [a.id])
   assert.equal((await read()).conference, 'manual')
   assert.equal((await join()).headers.location, manual)
-  assert.equal((await move('12:00', 4, 'Presencial')).statusCode, 200)
+  assert.equal((await move('12:00', 4, 'in_person')).statusCode, 200)
   assert.equal((await join()).statusCode, 404)
   assert.equal((await set(manual, 5)).statusCode, 409)
   await run()
@@ -477,9 +477,9 @@ test('Calendar descarta tarefa lida antes do commit de outro worker', async (t) 
   ])
   await db.query(
     `WITH patient AS (INSERT INTO patients(psychologist_id,name,email,frequency)
- VALUES($1,'Teste','teste@example.test','Semanal') RETURNING id),
+ VALUES($1,'Teste','teste@example.test','weekly') RETURNING id),
  ap AS (INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode)
- SELECT $1,id,now(),now()+interval '1 hour','Online' FROM patient RETURNING id)
+ SELECT $1,id,now(),now()+interval '1 hour','online' FROM patient RETURNING id)
  INSERT INTO calendar_events(psychologist_id,appointment_id,state) SELECT $1,id,'queued' FROM ap`,
     [owner],
   )

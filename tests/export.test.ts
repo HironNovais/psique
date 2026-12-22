@@ -48,7 +48,7 @@ async function setup(t: TestContext) {
       rows: [p],
     } = await db.query(
       `INSERT INTO patients(psychologist_id,professional_id,name,email,frequency,fee_cents,portal_password)
-   VALUES($1,$2,$3,$4,'Semanal',9991,$5) RETURNING id`,
+   VALUES($1,$2,$3,$4,'weekly',9991,$5) RETURNING id`,
       [organization, member, who, email, portalHash],
     )
     sessions[who] = secret()
@@ -61,7 +61,7 @@ async function setup(t: TestContext) {
       rows: [a],
     } = await db.query(
       `INSERT INTO appointments(psychologist_id,professional_id,patient_id,starts_at,ends_at,mode,request_status,requested_at,request_note,manual_meet_url)
-  VALUES ($1,$2,$3,'2033-04-15T10:00Z'::timestamptz+$4::int*interval '1 hour','2033-04-15T10:45Z'::timestamptz+$4::int*interval '1 hour','Online','pending','2033-04-18T11:00Z','nota oculta','https://meet.google.com/abc-defg-hij') RETURNING id`,
+  VALUES ($1,$2,$3,'2033-04-15T10:00Z'::timestamptz+$4::int*interval '1 hour','2033-04-15T10:45Z'::timestamptz+$4::int*interval '1 hour','online','pending','2033-04-18T11:00Z','nota oculta','https://meet.google.com/abc-defg-hij') RETURNING id`,
       [organization, member, p.id, who === 'Bia' ? 1 : 0],
     )
     await db.query(
@@ -117,7 +117,7 @@ test('Exportação • duas organizações, conta do portal, senha, sessão, car
     [org],
   )
   await db.query('UPDATE patients SET registration=$1 WHERE id=$2', [
-    { occupation: 'Profissão fictícia', cpf: '12345678909', photo: 'foto-de-teste' },
+    { occupation: 'Profissão fictícia', cpf: '12345678909', photo: 'data:image/webp;base64,aAAA' },
     ana,
   ])
   const personal = await call('Ana', 'self')
@@ -197,7 +197,7 @@ test('Exportação • múltiplos lotes, expiração do trial, ausência de segr
   const { db, org, call } = await setup(t)
   await db.query(
     `INSERT INTO patients(psychologist_id,name,email,frequency)
- SELECT $1,'Teste '||n,n||'@example.test','Semanal' FROM generate_series(1,415) n`,
+ SELECT $1,'Teste '||n,n||'@example.test','weekly' FROM generate_series(1,415) n`,
     [org],
   )
   await db.query(

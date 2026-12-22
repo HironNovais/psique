@@ -150,7 +150,7 @@ test('Backup pareado, chaves, reinicialização, trial e uso único após pg_res
     const {
       rows: [p],
     } = await source.pool.query(
-      "INSERT INTO patients(psychologist_id,name,email,frequency) SELECT id,'Cliente Exemplo',$1,'Semanal' FROM organizations RETURNING id",
+      "INSERT INTO patients(psychologist_id,name,email,frequency) SELECT id,'Cliente Exemplo',$1,'weekly' FROM organizations RETURNING id",
       [patient],
     )
     await app.post('patients/' + p.id + '/invite', { expected_email: patient }, 202, cookie)

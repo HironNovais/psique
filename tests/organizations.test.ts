@@ -125,10 +125,13 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
   for (const { record } of before[tables.indexOf('patients')])
     Object.assign(record, {
       contact_revision: 1,
-      profile_revision: 1,
+      profile_revision: 2,
+      frequency: record.frequency === "Semanal" ? "weekly" : "single",
       registration: {},
+      registration_legacy: {},
       source_lead_id: null,
     })
+  for (const { record } of before[tables.indexOf("appointments")]) record.mode = "online"
   // As novas colunas não podem atestar publicação ou conciliação retroativas.
   for (const { record } of before[tables.indexOf('mail_outbox')]) {
     Object.assign(record, {
@@ -269,7 +272,7 @@ test('Equipe com escopo mínimo, duas organizações, tentativas de troca de con
       other,
     ])
   ).rows[0].id
-  assert.equal((await call('me', p)).json().activity, 'consulting')
+  assert.equal((await call('me', p)).json().activity, 'other')
   assert.equal((await call('me', p)).json().crp, null)
   await assert.rejects(
     db.query("UPDATE professional_profiles SET crp='11/789' WHERE account_id=$1", [

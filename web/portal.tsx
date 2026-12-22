@@ -1,3 +1,4 @@
+import { modeLabels } from '../server/patient-options.ts'
 import {ReportProfile} from './verification.tsx'
 import { useToast } from './toast.tsx'
 import { ExportButton } from './export.tsx'
@@ -70,7 +71,7 @@ const status = (s: Session) =>
           ? 'Em andamento'
           : 'Agendada'
 function Call({ item }: { item: Session }) {
-  if (item.mode !== 'Online') return null
+  if (item.mode !== 'online') return null
   if (item.call_access === 'open')
     return (
       <a
@@ -204,12 +205,12 @@ function Overview({
                   {next.duration} minutos
                 </span>
                 <span>
-                  {next.mode === 'Online' ? <Video size={16} /> : <MapPin size={16} />}
-                  {next.mode} · {data.zone}
+                  {next.mode === 'online' ? <Video size={16} /> : <MapPin size={16} />}
+                  {modeLabels[next.mode]} · {data.zone}
                 </span>
               </div>
               <Response item={next} />
-              {(next.mode === 'Online' || canRequest) && (
+              {(next.mode === 'online' || canRequest) && (
                 <div className="nextActions">
                   <Call item={next} />
                   {canRequest && (
@@ -264,7 +265,7 @@ function Overview({
                         {numeric(item.date)} às {item.time}
                       </strong>
                       <p>
-                        {item.mode} · {item.duration} minutos
+                        {modeLabels[item.mode]} · {item.duration} minutos
                       </p>
                       <Response item={item} />
                     </div>
@@ -350,7 +351,7 @@ function Sessions({ data, open }: { data: PortalData; open: Open }) {
                   <span className={'badge ' + s.status}>{status(s)}</span>
                 </div>
                 <p>
-                  {numeric(s.date)} · {s.time} – {s.end_time} · {s.mode}
+                  {numeric(s.date)} · {s.time} – {s.end_time} · {modeLabels[s.mode]}
                 </p>
                 <Response item={s} />
               </div>

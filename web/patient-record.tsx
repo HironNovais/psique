@@ -1,3 +1,5 @@
+import { frequencyLabels } from '../server/patient-options.ts'
+import { validTaxId } from '../server/tax-id.ts'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Camera,
@@ -9,7 +11,7 @@ import {
   UserRound,
   Users,
 } from 'lucide-react'
-import { educationLevels, maritalStatuses } from '../server/patient-options.ts'
+import { educationLabels, maritalLabels } from '../server/patient-options.ts'
 import type { Contact, Patient, PatientRecord, PortalData } from '../contracts.ts'
 import { Feedback, Load, Modal, useData, useForm } from './common.tsx'
 import { useToast } from './toast.tsx'
@@ -50,11 +52,11 @@ const inputFee = (cents?: number | null) =>
 
 export const formatPhone = (value = '') =>
   value.replace(/^(?:\+55)?(\d{2})(\d{4,5})(\d{4})$/, '($1) $2-$3')
-const options = (values: readonly string[]) => (
+const options = (values: Record<string, string>) => (
   <>
     <option value="">Selecione…</option>
-    {values.map((v) => (
-      <option key={v}>{v}</option>
+    {Object.entries(values).map(([code, label]) => (
+      <option key={code} value={code}>{label}</option>
     ))}
   </>
 )
@@ -125,6 +127,8 @@ export function RecordEditor({ record, clinic, team, portal, updated, wait }: Ed
   const isTeam = !!team
   const photoLabel = isTeam ? 'Foto do integrante' : 'Foto do paciente'
   const editing = !!record
+  const cpfLocked = !!(record?.cpf_locked || details.cpf)
+  const legacyCpf = cpfLocked && !(details.cpf && /^\d{11}$/.test(details.cpf) && validTaxId(details.cpf))
   const form = useForm<PatientRecord | Patient | { local: boolean }>(
     team
       ? 'team/invites'
@@ -224,9 +228,9 @@ export function RecordEditor({ record, clinic, team, portal, updated, wait }: Ed
         choices: (
           <>
             {team && <option value="">Não informada</option>}
-            <option>Semanal</option>
-            <option>Quinzenal</option>
-            <option>Avulsa</option>
+            <option value="weekly">Semanal</option>
+            <option value="biweekly">Quinzenal</option>
+            <option value="single">Avulsa</option>
           </>
         ),
       })}
@@ -323,13 +327,16 @@ export function RecordEditor({ record, clinic, team, portal, updated, wait }: Ed
           </div>
           {team?.assignment(field)}
           <div className="pair">
-            {field('cpf', 'CPF', {
+            {cpfLocked ? (
+              <div className="field">
+                <label htmlFor="cpf">CPF</label>
+                <input id="cpf" value={details.cpf && /^\d{11}$/.test(details.cpf) ? formatCpf(details.cpf) : (details.cpf || 'CPF legado — revisão necessária')} readOnly />
+              </div>
+            ) : field('cpf', 'CPF', {
               inputMode: 'numeric',
               maxLength: 14,
               placeholder: '000.000.000-00',
               required: false,
-              readOnly: !!details.cpf,
-              defaultValue: formatCpf(details.cpf),
             })}
             {field('birth_date', 'Nascimento', {
               type: 'date',
@@ -337,7 +344,7 @@ export function RecordEditor({ record, clinic, team, portal, updated, wait }: Ed
               defaultValue: details.birth_date,
             })}
           </div>
-          {!team && <p className="cpfHint">O CPF fica bloqueado após o primeiro registro.</p>}
+          {!team && <p className="cpfHint">{legacyCpf ? 'CPF legado inválido, preservado para revisão. Os demais dados podem ser atualizados.' : 'O CPF fica bloqueado após o primeiro registro.'}</p>}
           <div className="pair">
             {phone('mobile', 'Celular / WhatsApp')}
             {phone('landline', 'Telefone fixo')}
@@ -376,7 +383,7 @@ export function RecordEditor({ record, clinic, team, portal, updated, wait }: Ed
             {field('marital_status', 'Estado civil', {
               required: false,
               defaultValue: details.marital_status,
-              choices: options(maritalStatuses),
+              choices: options(maritalLabels),
             })}
             {text('partner', 'Cônjuge ou parceiro(a)')}
           </div>
@@ -388,7 +395,7 @@ export function RecordEditor({ record, clinic, team, portal, updated, wait }: Ed
             {field('education', 'Escolaridade', {
               required: false,
               defaultValue: details.education,
-              choices: options(educationLevels),
+              choices: options(educationLabels),
             })}
             {text('occupation', 'Profissão')}
           </div>
@@ -458,7 +465,7 @@ export function RecordEditor({ record, clinic, team, portal, updated, wait }: Ed
             <div>
               <strong>{portal.professional}</strong>
               {portal.crp && <small>CRP {portal.crp}</small>}
-              <small>Frequência · {portal.frequency}</small>
+              <small>Frequência · {frequencyLabels[portal.frequency]}</small>
             </div>
           </div>
           <p>Este vínculo foi definido pelo consultório ao enviar o convite.</p>

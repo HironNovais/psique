@@ -1,3 +1,5 @@
+import { frequencyLabels } from '../server/patient-options.ts'
+import { educationLabels, maritalLabels } from '../server/patient-options.ts'
 import { useToast } from './toast.tsx'
 import { useEffect, useState } from 'react'
 import { UserPlus, ShieldCheck } from 'lucide-react'
@@ -41,7 +43,7 @@ function scope(role: TeamRole) {
     : 'Coordena consultas em aberto e consulta nomes e e-mails de pacientes. Pode revisar contatos. Sem acesso a valores ou chamadas.'
 }
 function activityLabel(activity: string, crp: string | null) {
-  return activity === 'psychology' ? 'Psicologia · CRP ' + crp : 'Outra atividade'
+  return activity === 'psychology' ? 'Psicologia · CRP ' + crp : activity === 'other' ? 'Outra atividade' : 'Atividade legada não reconhecida'
 }
 
 type AssignmentProps = {
@@ -143,15 +145,15 @@ function TeamProfile({ person, close }: { person: TeamEntry; close: () => void }
     ['Celular / WhatsApp', formatPhone(info?.mobile)],
     ['Telefone fixo', formatPhone(info?.landline)],
     ['Endereço completo', info?.address],
-    ['Estado civil', info?.marital_status],
+    ['Estado civil', info?.marital_status ? maritalLabels[info.marital_status] : undefined],
     ['Cônjuge ou parceiro(a)', info?.partner],
     ['Nome do pai', info?.father],
     ['Nome da mãe', info?.mother],
-    ['Escolaridade', info?.education],
+    ['Escolaridade', info?.education ? educationLabels[info.education] : undefined],
     ['Profissão', info?.occupation],
     ['Local de trabalho ou escola', info?.workplace],
     ['Valor da sessão', info?.fee_cents != null ? money(info.fee_cents) : undefined],
-    ['Frequência', info?.frequency],
+    ['Frequência', info?.frequency ? frequencyLabels[info.frequency] : undefined],
   ]
   return (
     <Modal

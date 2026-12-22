@@ -55,10 +55,10 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   const patient = {
     name: 'Paciente do titular',
     email: 'one@example.test',
-    frequency: 'Semanal',
+    frequency: 'weekly',
     fee: '',
   }
-  const assigned = { name: 'Paciente da equipe', email: 'two@example.test', frequency: 'Quinzenal' }
+  const assigned = { name: 'Paciente da equipe', email: 'two@example.test', frequency: 'biweekly' }
   const status = async (op: ReturnType<typeof call>, code: number) => {
     const r = await op
     assert.equal(r.statusCode, code, r.body)
@@ -105,7 +105,7 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   await status(call('patients/' + y.id, a), 404)
   await status(call('patients/' + y.id + self, p, assigned, 'PUT'), 400)
   await status(
-    call('patients/' + y.id + self, p, { name: assigned.name, frequency: 'Semanal', profile_revision: (await status(call('patients/' + y.id + self, p), 200)).profile_revision }, 'PUT'),
+    call('patients/' + y.id + self, p, { name: assigned.name, frequency: 'weekly', profile_revision: (await status(call('patients/' + y.id + self, p), 200)).profile_revision }, 'PUT'),
     200,
   )
   await status(call('patients/' + y.id + self, p, {}, 'DELETE'), 403)
@@ -113,7 +113,7 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
     patient_id,
     date: '2032-03-01',
     time,
-    mode: 'Online',
+    mode: 'online',
   })
   await status(call('appointments' + target, a, book(x.id)), 400)
   await status(call('appointments' + self, p, book(x.id)), 400)
@@ -192,7 +192,7 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   const personal = { name: assigned.name, profile_revision: firstProfile.profile_revision }
   for (const bad of [
     { fee: '8' },
-    { frequency: 'Avulsa' },
+    { frequency: 'single' },
     { email: 'outro@example.test' },
     { patient_id: x.id },
     { birth_date: '2032-03-02' },
@@ -259,7 +259,7 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
       p,
       {
         name: assigned.name,
-        frequency: 'Semanal',
+        frequency: 'weekly',
         profile_revision: record.profile_revision,
         occupation: 'Exemplo',
       },
@@ -408,7 +408,7 @@ test('Saída de um vínculo retira somente o Google daquela organização. Desat
       "INSERT INTO memberships(organization_id,account_id,role) VALUES($1,$2,'professional')",
       [second, id],
     )
-    await tx.query("INSERT INTO professional_profiles VALUES($1,$2,'Teste','consulting',null)", [
+    await tx.query("INSERT INTO professional_profiles VALUES($1,$2,'Teste','other',null)", [
       second,
       id,
     ])
@@ -417,9 +417,9 @@ test('Saída de um vínculo retira somente o Google daquela organização. Desat
     INSERT INTO google_oauth(psychologist_id,state_hash,session_hash,verifier,expires_at,professional_id) SELECT organization_id,token_hash,token_hash,'fixture',expires_at,account_id FROM sessions;
     INSERT INTO google_connections SELECT organization_id,'fixture',null,account_id FROM sessions;
     INSERT INTO patients(psychologist_id,professional_id,name,email,frequency)
-    SELECT organization_id,account_id,'Paciente','p@example.test','Semanal' FROM sessions;
+    SELECT organization_id,account_id,'Paciente','p@example.test','weekly' FROM sessions;
     INSERT INTO appointments(psychologist_id,professional_id,patient_id,starts_at,ends_at,mode)
-    SELECT psychologist_id,professional_id,id,now()+interval '1 day',now()+interval '25 hours','Online' FROM patients;
+    SELECT psychologist_id,professional_id,id,now()+interval '1 day',now()+interval '25 hours','online' FROM patients;
     INSERT INTO calendar_events(psychologist_id,professional_id,appointment_id,state,meet_url)
     SELECT psychologist_id,professional_id,id,'ready','https://meet.google.com/abc-defg-hij' FROM appointments;`)
     async function remaining(orgs: string[]) {
@@ -462,7 +462,7 @@ test('Ficha básica exige revisão; convite somente para destinatário confirmad
   await seedSession(db, b, owner.id)
   const call = (path: string, token: string, method: 'GET'|'PUT'|'POST' = 'GET', payload?: object) =>
     app.inject({ url: '/api/' + path, method, payload, headers: { 'x-psique': '1' }, cookies: { psique: token } })
-  const original = { name: 'Paciente antigo', email: 'antigo@example.test', frequency: 'Semanal', fee: '' }
+  const original = { name: 'Paciente antigo', email: 'antigo@example.test', frequency: 'weekly', fee: '' }
   const created = await call('patients', a, 'POST', original)
   assert.equal(created.statusCode, 201)
   const id = created.json().id
@@ -499,7 +499,7 @@ test('Leitura clínica revalida sessão/vínculo após espera; titular conserva 
   await seedSession(db, a, owner.id)
   await seedSession(db, b, other.id)
   const { rows:[patient] } = await db.query(
-    "INSERT INTO patients(psychologist_id,professional_id,name,email,frequency,registration) VALUES($1,$2,'Paciente restrito','p@example.test','Semanal',$3) RETURNING id",
+    "INSERT INTO patients(psychologist_id,professional_id,name,email,frequency,registration) VALUES($1,$2,'Paciente restrito','p@example.test','weekly',$3) RETURNING id",
     [owner.psychologist_id,pro.id,{occupation:'DADO PRIVADO FICTICIO'}],
   )
   const path='patients/' + patient.id

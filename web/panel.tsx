@@ -239,7 +239,7 @@ function Sidebar({
                 ? 'Administração'
                 : profile.role === 'staff' && profile.membership_role
                   ? teamLabels[profile.membership_role] + ' · ' + profile.organization_name
-                  : (profile.crp ? 'CRP ' + profile.crp + ' · ' : '') + profile.plan}
+                  : (profile.crp ? 'CRP ' + profile.crp + ' · ' : '') + 'Plano mensal Psique'}
             </small>
           </div>
         </div>
@@ -276,8 +276,8 @@ function NewAccount({ close, save }: { close: () => void; save: (account: Accoun
         {field('name', 'Nome completo')}
         {field('email', 'E-mail profissional', { type: 'email' })}
         <div className="pair">
-          {field('crp', 'CRP', { placeholder: '00/12345' })}
-          {field('plan', 'Plano')}
+          {field('crp', 'CRP', { placeholder: '12/12345' })}
+          {field('plan', 'Plano', {choices: <option value="monthly">Plano mensal Psique</option>})}
         </div>
         {field('active', 'Situação', {
           choices: (
@@ -606,7 +606,8 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
               </td>
               <td data-label="CRP">{a.crp ?? '—'}</td>
               <td data-label="Plano">
-                {a.plan}
+                {'Plano mensal Psique'}
+                {a.plan!=='monthly' && a.plan!=='Mensal' && <small>Rótulo legado: {a.plan}</small>}
                 {a.trial && <small>{trialText(a.trial)}</small>}
               </td>
               <td>

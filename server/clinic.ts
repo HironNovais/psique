@@ -243,7 +243,7 @@ export async function clinicRoutes(
     if (!scope) return
     const { id } = params.parse(req.params)
     const { rows } = await db.query(
-        `SELECT ${fields(scope)}${scope.coordinator ? '' : ',registration,profile_revision'} FROM patients WHERE psychologist_id=$1 AND professional_id=$2 AND id=$3`,
+        `SELECT ${fields(scope)}${scope.coordinator ? '' : ',registration_public(registration,false) AS registration,registration ? \'cpf\' AS cpf_locked,profile_revision'} FROM patients WHERE psychologist_id=$1 AND professional_id=$2 AND id=$3`,
         [scope.org, scope.professional, id],
     )
     await revalidateCare(db, scope, req)
@@ -268,7 +268,7 @@ export async function clinicRoutes(
         return 'stale'
       return tx.query(
         `UPDATE patients SET name=$3,email=$4,frequency=$5,fee_cents=$6,
-       registration=jsonb_strip_nulls(registration || $8::jsonb),
+       registration=registration_merge(registration,$8::jsonb),
        portal_password=CASE WHEN email=$4 THEN portal_password END,
        portal_version=portal_version+CASE WHEN email=$4 THEN 0 ELSE 1 END,
        link_hash=CASE WHEN email=$4 THEN link_hash END,

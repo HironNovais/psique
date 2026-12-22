@@ -1,3 +1,4 @@
+import { frequencyLabels } from '../server/patient-options.ts'
 import { useState } from 'react'
 import { matchesPatient } from './patient-search.tsx'
 import { ExportButton } from './export.tsx'
@@ -348,7 +349,7 @@ export function Patients({
                       </div>
                     </div>
                   </td>
-                  {!coordinator && <td data-label="Frequência">{person.frequency}</td>}
+                  {!coordinator && <td data-label="Frequência">{frequencyLabels[person.frequency]}</td>}
                   {!limited && (
                     <>
                       <td data-label="Valor da sessão">

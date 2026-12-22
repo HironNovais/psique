@@ -105,10 +105,10 @@ export function teamRoutes(
     const { id } = param.parse(req.params)
     const record = await ownerWrite(db, org, req, async (tx) => {
       const result = await tx.query(
-        `SELECT team_registration AS registration FROM memberships
+        `SELECT registration_public(team_registration,true) AS registration FROM memberships
          WHERE organization_id=$1 AND account_id=$2 AND role<>'owner'
          UNION ALL
-         SELECT coalesce(m.team_registration,i.registration) FROM team_invites i
+         SELECT registration_public(coalesce(m.team_registration,i.registration),true) FROM team_invites i
          LEFT JOIN memberships m ON m.organization_id=i.organization_id AND m.account_id=i.target_id
          WHERE i.organization_id=$1 AND i.id=$2 AND i.state='pending'`,
         [org, id],
@@ -171,9 +171,9 @@ export function teamRoutes(
     empty.parse(req.query)
     const data = teamInvite.parse(req.body)
     const registration = {
-      ...(await registrationPatch(data, today(), false)),
+      ...Object.fromEntries(Object.entries(await registrationPatch(data, today(), false)).filter(([, value]) => value !== null)),
       fee_cents: data.fee,
-      frequency: data.frequency || null,
+      frequency: data.frequency || undefined,
     }
     try {
       const id = await ownerWrite(db, org, req, async (tx, actor) => {

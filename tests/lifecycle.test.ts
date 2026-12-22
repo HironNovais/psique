@@ -169,7 +169,7 @@ test('Encerramento concorrente, fim de mês, dívida, portal e recontratação e
   assert.equal((await info()).renewable, true)
   await db.query(
     `WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
- VALUES($1,'Teste','p@example.test','Semanal','hash') RETURNING id)
+ VALUES($1,'Teste','p@example.test','weekly','hash') RETURNING id)
  INSERT INTO patient_sessions SELECT $2,$1,id,0,0,now()+interval '1 hour' FROM p`,
     [a.psychologist_id, tokenHash('patient')],
   )
@@ -195,7 +195,7 @@ test('Encerramento concorrente, fim de mês, dívida, portal e recontratação e
   assert.equal((await send('receiver/webhook', { version: 1, mode })).statusCode, 200)
   const visit = (
     await db.query(
-      "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) SELECT psychologist_id,id,'2032-04-30T15:00Z','2032-04-30T15:50Z','Online' FROM patients WHERE psychologist_id=$1 RETURNING id AS appointment_id,patient_id,revision",
+      "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) SELECT psychologist_id,id,'2032-04-30T15:00Z','2032-04-30T15:50Z','online' FROM patients WHERE psychologist_id=$1 RETURNING id AS appointment_id,patient_id,revision",
       [a.psychologist_id],
     )
   ).rows[0]

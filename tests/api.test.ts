@@ -20,7 +20,7 @@ test('Captação isolada, acesso por perfil e suspensão', async (t) => {
     email: 'alice@example.test',
     password,
     crp: '01/10001',
-    plan: 'Teste',
+    plan: 'monthly',
     active: 'active',
   }
   const bia = { ...alice, name: 'Bia Teste', email: 'bia@example.test', crp: '01/10002' }
@@ -54,6 +54,7 @@ test('Captação isolada, acesso por perfil e suspensão', async (t) => {
     (await request(path, root, { ...officeInput(alice), crp: 'invalido' })).statusCode,
     400,
   )
+  assert.equal((await request(path, root, { ...officeInput(alice), plan: 'inventado' })).statusCode,400)
   const create = async (data: typeof alice) => {
     const response = await request(path, root, officeInput(data))
     assert.equal(response.statusCode, 201, response.body)
@@ -69,7 +70,7 @@ test('Captação isolada, acesso por perfil e suspensão', async (t) => {
   )
   assert.equal(
     (await request(path, root, { ...officeInput(bia), crp: '01/00000' })).statusCode,
-    409,
+    400,
   )
   const directory = (await request('/api/professionals')).json()
   assert.equal(directory.length, 2)
@@ -112,7 +113,7 @@ test('Captação isolada, acesso por perfil e suspensão', async (t) => {
     const sample = {
       name: 'Paciente A',
       email: 'pessoa@example.test',
-      frequency: 'Semanal',
+      frequency: 'weekly',
       fee: '123,45',
     }
     assert.equal((await request(patients, '', sample)).statusCode, 401)
@@ -307,7 +308,7 @@ test('Agenda por consultório, simultaneidade, duração e histórico', async (t
       email: user.email,
       name: 'Teste ' + n,
       crp: '01/2345' + n,
-      plan: 'Teste',
+      plan: 'monthly',
       active: 'active',
     })
     assert.equal(account.statusCode, 201, account.body)
@@ -316,7 +317,7 @@ test('Agenda por consultório, simultaneidade, duração e histórico', async (t
     const patient = await request('/api/patients', token, {
       name: 'Pessoa ' + n,
       email: 'p' + n + '@example.test',
-      frequency: 'Avulsa',
+      frequency: 'single',
       fee: '',
     })
     return { token, id: account.json().psychologist_id, patient: patient.json().id }
@@ -331,7 +332,7 @@ test('Agenda por consultório, simultaneidade, duração e histórico', async (t
     duration: '50',
     fee: '180',
   }
-  const input = { patient_id: a.patient, date: '2032-03-01', time: '09:00', mode: 'Online' }
+  const input = { patient_id: a.patient, date: '2032-03-01', time: '09:00', mode: 'online' }
   const create = (changes: object = {}) => request(url, a.token, { ...input, ...changes })
   assert.equal((await request(url, '')).statusCode, 401)
   assert.equal((await request(url, root)).statusCode, 403)
@@ -368,7 +369,7 @@ test('Agenda por consultório, simultaneidade, duração e histórico', async (t
   const change = (status: string, revision = 1, token = a.token) =>
     request(item, token, { status, revision }, 'PATCH')
   const move = (time: string, revision = 1, token = a.token) =>
-    request(item, token, { date: input.date, time, mode: 'Presencial', revision }, 'PUT')
+    request(item, token, { date: input.date, time, mode: 'in_person', revision }, 'PUT')
   assert.equal((await create({ time: '09:49' })).statusCode, 409)
   assert.equal((await create({ time: '09:50' })).statusCode, 201)
   assert.equal((await change('completed')).statusCode, 409)
@@ -381,7 +382,7 @@ test('Agenda por consultório, simultaneidade, duração e histórico', async (t
   assert.equal((await read(b.token)).items[0].patient, 'Pessoa 2')
   await assert.rejects(
     db.query(
-      "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,now(),now()+interval '1 hour','Online')",
+      "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,now(),now()+interval '1 hour','online')",
       [a.id, b.patient],
     ),
     { code: '23503' },
@@ -420,7 +421,7 @@ test('Agenda por consultório, simultaneidade, duração e histórico', async (t
       await request(
         ended,
         a.token,
-        { date: input.date, time: '11:00', mode: 'Online', revision: 2 },
+        { date: input.date, time: '11:00', mode: 'online', revision: 2 },
         'PUT',
       )
     ).statusCode,
@@ -470,7 +471,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
       email: creds.email,
       name: 'Profissional ' + n,
       crp: '01/3344' + n,
-      plan: 'Teste',
+      plan: 'monthly',
       active: 'active',
     })
     assert.equal(created.statusCode, 201, created.body)
@@ -491,7 +492,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
     const data = {
       name: 'Pessoa ' + n,
       email: 'person' + n + '@example.test',
-      frequency: 'Semanal',
+      frequency: 'weekly',
       fee: '',
     }
     const id = (await call('patients', clinic.staff, data)).json().id
@@ -501,7 +502,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
         patient_id: id,
         date: '2032-03-01',
         time,
-        mode: 'Online',
+        mode: 'online',
       })
     return { id, data, creds, clinic, schedule, appointment: '' }
   }
@@ -648,7 +649,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   assert.equal((await me(sx)).json().items[0].request_status, 'declined')
   assert.equal((await suggest(sx, 3)).statusCode, 200)
   const move = (time: string, date: string) =>
-    call(path, a.staff, { date, time, mode: 'Online', revision: 4 }, 'PUT')
+    call(path, a.staff, { date, time, mode: 'online', revision: 4 }, 'PUT')
   assert.equal((await move('09:00', '2032-03-01')).statusCode, 409)
   assert.equal((await move('10:00', '2032-03-01')).statusCode, 409)
   assert.equal((await agenda()).request_status, 'pending')
@@ -780,7 +781,7 @@ test('Primeiro acesso administrativo sem senha do operador, ativação e suspens
     name: 'Titular fictício',
     email: 'initial@example.test',
     crp: '12/12001',
-    plan: 'Teste',
+    plan: 'monthly',
     active: 'active',
   }
   const password = randomBytes(28).toString('hex')
@@ -864,7 +865,7 @@ test('Primeiro acesso vencido pode ser reemitido pelo titular sem confirmar e-ma
     name: 'Titular fictício',
     email: 'expired@example.test',
     crp: '12/12005',
-    plan: 'Teste',
+    plan: 'monthly',
     active: 'active',
   }
   assert.equal((await post('admin/psychologists', person, root)).statusCode, 201)

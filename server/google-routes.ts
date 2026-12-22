@@ -268,14 +268,14 @@ export async function googleRoutes(
         const same = await client.query(
           `SELECT 1 FROM appointments ap
           WHERE ap.psychologist_id=$1 AND ap.professional_id=$6 AND ap.id=$2 AND ap.revision=$3
-           AND ap.mode='Online' AND ap.status='scheduled' AND ap.ends_at>$4 AND ap.manual_meet_url=$5 FOR UPDATE OF ap`,
+           AND ap.mode='online' AND ap.status='scheduled' AND ap.ends_at>$4 AND ap.manual_meet_url=$5 FOR UPDATE OF ap`,
           [owner, id, input.revision, now, input.url, professional],
         )
         if (same.rowCount) return true
       }
       const result = await client.query(
         `UPDATE appointments SET manual_meet_url=$4,revision=revision+1
-    WHERE psychologist_id=$1 AND professional_id=$6 AND id=$2 AND revision=$3 AND mode='Online' AND status='scheduled' AND ends_at>$5`,
+    WHERE psychologist_id=$1 AND professional_id=$6 AND id=$2 AND revision=$3 AND mode='online' AND status='scheduled' AND ends_at>$5`,
         [
           owner,
           id,

@@ -156,7 +156,7 @@ test('Etapas da avaliação, leitura por titular, isolamento e descarte após co
   }
   await db.query(
     `WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
- VALUES($1,'Pessoa','p@example.test','Semanal','hash') RETURNING id)
+ VALUES($1,'Pessoa','p@example.test','weekly','hash') RETURNING id)
  INSERT INTO patient_sessions SELECT $2,$1,id,0,0,now()+interval '1 hour' FROM p`,
     [a.psychologist_id, tokenHash('portal')],
   )

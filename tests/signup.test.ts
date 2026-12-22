@@ -267,7 +267,7 @@ test('Término exato sem carência. Portal e agenda existente preservados, legad
     ).statusCode,
     409,
   )
-  const patient = { name: 'Pessoa', email: 'p@example.test', frequency: 'Avulsa', fee: '' }
+  const patient = { name: 'Pessoa', email: 'p@example.test', frequency: 'single', fee: '' }
   const id = (await call('patients', owner, patient)).json().id
   await call(
     'availability',
@@ -275,7 +275,7 @@ test('Término exato sem carência. Portal e agenda existente preservados, legad
     { days: [1], starts_at: '09:00', ends_at: '12:00', duration: '50', fee: '100' },
     'PUT',
   )
-  const input = { patient_id: id, date: '2032-03-01', time: '09:00', mode: 'Online' }
+  const input = { patient_id: id, date: '2032-03-01', time: '09:00', mode: 'online' }
   await call('patients/' + id + '/invite', owner, { expected_email: patient.email })
   await call('portal/activate', '', {
     token: await letter('patient_invite'),

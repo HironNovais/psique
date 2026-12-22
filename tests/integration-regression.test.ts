@@ -88,7 +88,7 @@ async function model(t: TestContext, settings: Settings = {}) {
       assert.equal(availability.statusCode, 200, availability.body)
       const patients = await f.db.query<{ id: string }>(
         `INSERT INTO patients(psychologist_id,name,email,frequency,portal_password)
-         VALUES($1,'Pessoa','p@example.test','Avulsa','x'),($1,'Pessoa 2','p2@example.test','Avulsa','x')
+         VALUES($1,'Pessoa','p@example.test','single','x'),($1,'Pessoa 2','p2@example.test','single','x')
          RETURNING id`,
         [office.psychologist_id],
       )
@@ -100,7 +100,7 @@ async function model(t: TestContext, settings: Settings = {}) {
     call('appointments', offices[office].token, {
       date: '2032-03-01',
       time,
-      mode: 'Online',
+      mode: 'online',
       patient_id: offices[office].patients[patient],
     })
   const connectGoogle = async () => {
@@ -136,7 +136,7 @@ async function checkAgenda<T>(
           .call(
             'appointments/' + appointment,
             'a',
-            { date: '2032-03-01', time: '10:00', mode: 'Online', revision: 1 },
+            { date: '2032-03-01', time: '10:00', mode: 'online', revision: 1 },
             'PUT',
           )
           .then((r) => {
