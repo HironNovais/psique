@@ -9,7 +9,7 @@ import { type SignupSettings, signupRoutes, signupReviewRoutes } from './signup.
 import { teamRoutes } from './team.ts'
 import { allowed, type Permission, registerPractice, directoryFields } from './organizations.ts'
 import { contactCount, receiveLead, pendingReviews, keepSeparate } from './leads.ts'
-import { withCreationAccess } from './db.ts'
+import { assertSchemaReady, withCreationAccess } from './db.ts'
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify'
 import cookie from '@fastify/cookie'
 import rateLimit from '@fastify/rate-limit'
@@ -138,8 +138,7 @@ export async function createApp(
   })
   app.get('/api/ready', async (_, reply) => {
     try {
-      const probe = { text: 'SELECT id FROM mail_outbox LIMIT 0', query_timeout: 2000 }
-      await db.query(probe)
+      await assertSchemaReady(db)
       return { ready: true }
     } catch {
       return reply.code(503).send({ ready: false })

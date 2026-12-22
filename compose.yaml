@@ -17,6 +17,7 @@ services:
   app:
     build: .
     environment:
+      PSIQUE_REQUIRE_MIGRATED: ${PSIQUE_REQUIRE_MIGRATED:-false}
       CLINIC_TIMEZONE: ${CLINIC_TIMEZONE:-America/Sao_Paulo}
       LOCAL_CHARGE_SIMULATION: ${LOCAL_CHARGE_SIMULATION:-false}
       MAIL_TRANSPORT: ${MAIL_TRANSPORT:-local}

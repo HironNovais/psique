@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises'
 import { Pool, type PoolClient } from 'pg'
 import { credentials } from '../contracts.ts'
 import { hashPassword } from './auth.ts'
@@ -15,9 +14,7 @@ export function database(options?: string, mailRoute = 'local') {
   return pool
 }
 
-export async function initialize(db: Pool) {
-  await db.query(await readFile(new URL('./schema.sql', import.meta.url), 'utf8'))
-}
+export { initialize, assertSchemaReady, prepareLocalSchema } from './migrations.ts'
 
 export async function bootstrap(db: Pool, email?: string, password?: string) {
   const data = credentials.parse({ email, password })

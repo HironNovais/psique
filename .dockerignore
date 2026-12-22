@@ -7,6 +7,8 @@
 !server/
 !server/*.ts
 !server/schema.sql
+!server/migrations/
+!server/migrations/*.sql
 !web/
 !web/*.tsx
 !web/*.css

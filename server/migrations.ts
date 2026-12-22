@@ -1,0 +1,263 @@
+/* Baseline imutável. Novas versões acrescentam arquivos SQL numerados.
+ * Hash LF canônico evita divergência de CRLF Windows. */
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import type { Pool, PoolClient } from "pg";
+
+const versions = [
+  {
+    version: 1,
+    path: "./schema.sql",
+    sha256: "33473f04a2e1ad4483e9cfdee24f0671acc66cd6d00f17faafd34e06ca6aa3e1",
+  },
+  // { version: 2, path: './migrations/0002_example.sql', sha256: '...' },
+] as const;
+
+const tables = (
+  "account_email_changes account_notices account_recovery_codes account_security_events accounts " +
+  "appointments availability billing_policies calendar_events checkout_events export_audit " +
+  "google_connections google_identities google_oauth lead_events leads mail_identity mail_outbox " +
+  "manual_receipts memberships office_preferences organization_trials organizations patient_charge_events " +
+  "patient_charges patient_preferences patient_sessions patients platform_acceptances platform_audit " +
+  "platform_checkouts platform_conversions platform_customer_owners platform_events platform_initial_invoices " +
+  "platform_invoices platform_notices platform_orders platform_payer_key platform_payers platform_prices " +
+  "platform_rate_exceptions platform_rate_log platform_rate_runs platform_rates platform_schedules platform_stops " +
+  "platform_subscriptions platform_withdrawals professional_profiles professional_reports professional_review_events " +
+  "professional_verifications receiver_accounts receiver_customers receiver_events receiver_history receiver_hooks " +
+  "receiver_log receiver_orders receiver_platforms receiver_sharing sessions signup_key signup_requests signup_reviews " +
+  "simulated_payments team_audit team_invites trial_events"
+).split(" ");
+const views =
+  "account_access clinics eligible_team_invites notice_invoices office_directory owner_inbox platform_periods verification_directory".split(
+    " ",
+  );
+const functions = (
+  "assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
+  "eligible_anchor enqueue_owner_notice guard_membership has_plan_access invalidate_identity invalidate_membership " +
+  "invalidate_organization invoice_shared late_cycles monthly_anchor next_anchor pin_platform_customer_owner " +
+  "preserve_platform_history preserve_platform_payer preserve_professional_review prevent_registry_alias price_offers " +
+  "professional_can_admit protect_charge_source protect_customer_binding protect_order_customer_binding protect_receiver_order " +
+  "slot_issue stop_changed_invoice track_patient_contact track_patient_profile trial_expired trial_status unique_local"
+).split(" ");
+const relation = "psique_schema_migrations";
+const protection = "psique_protect_schema_migrations";
+const error = () =>
+  new Error(
+    "Versão do banco incompatível ou esquema incompleto. Confira o backup e a migração do Psique.",
+  );
+
+type Migration = { version: number; sha256: string; sql: string };
+type Installed = { version: number; sha256: string };
+type State = { schema: string; installed: Installed[] | null };
+let loaded: Promise<Migration[]> | undefined;
+function migrationPlan(): Promise<Migration[]> {
+  return (loaded ??= Promise.all(
+    versions.map(async (entry, i) => {
+      if (entry.version !== i + 1) throw error();
+      const sql = (
+        await readFile(new URL(entry.path, import.meta.url), "utf8")
+      ).replace(/\r\n/g, "\n");
+      if (
+        createHash("sha256").update(sql, "utf8").digest("hex") !== entry.sha256
+      )
+        throw error();
+      return { ...entry, sql };
+    }),
+  ));
+}
+const ident = (s: string) => '"' + s.replaceAll('"', '""') + '"';
+const ledger = (schema: string) => ident(schema) + "." + relation;
+function validSchema(schema: string | null | undefined): schema is string {
+  return (
+    !!schema &&
+    schema !== "pg_catalog" &&
+    schema !== "information_schema" &&
+    !schema.startsWith("pg_temp_")
+  );
+}
+async function state(tx: PoolClient, plan: Migration[]): Promise<State> {
+  const scopeProbe = {
+    text: "SELECT current_schema() AS schema, (SELECT c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname=$1) AS kind",
+    values: [relation],
+    query_timeout: 2000,
+  };
+  const {
+    rows: [scope],
+  } = await tx.query<{ schema: string | null; kind: string | null }>(
+    scopeProbe,
+  );
+  if (!validSchema(scope?.schema)) throw error();
+  if (!scope.kind) return { schema: scope.schema, installed: null };
+  if (scope.kind !== "r") throw error();
+  const ledgerProbe = {
+    text:
+      "SELECT version,sha256 FROM " +
+      ledger(scope.schema) +
+      " ORDER BY version",
+    query_timeout: 2000,
+  };
+  const { rows } = await tx.query<Installed>(ledgerProbe);
+  // Aceitar apenas prefixo exato e não vazio: ledger vazio é inválido, pois sua criação e baseline são atômicos. Não sobrescrever registro nem adotar futuro.
+  if (
+    rows.length === 0 ||
+    rows.length > plan.length ||
+    rows.some(
+      (row, i) =>
+        row.version !== plan[i].version || row.sha256 !== plan[i].sha256,
+    )
+  )
+    throw error();
+  return { schema: scope.schema, installed: rows };
+}
+async function preflightLegacy(tx: PoolClient, schema: string) {
+  const {
+    rows: [r],
+  } = await tx.query<{ nonempty: boolean; account: boolean; anchors: number }>(
+    "WITH objects AS (SELECT c.oid,c.relname,c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=ANY($2::text[])) " +
+      "SELECT (EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind IN ('r','p','v','m','f','S','c')) OR EXISTS(SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=$1) OR EXISTS(SELECT FROM pg_type p JOIN pg_namespace n ON n.oid=p.typnamespace WHERE n.nspname=$1)) AS nonempty,coalesce(bool_or(relname='accounts' AND relkind='r'),false) AS account," +
+      "(SELECT count(*)::int FROM pg_attribute a JOIN objects o ON o.oid=a.attrelid AND o.relname='accounts' WHERE a.attnum>0 AND NOT a.attisdropped AND " +
+      "((a.attname IN ('id','psychologist_id') AND a.atttypid='uuid'::regtype) OR (a.attname IN ('role','email','password_hash') AND a.atttypid='text'::regtype))) AS anchors FROM objects",
+    [schema, [...tables, ...views]],
+  );
+  // Banco novo sem objetos Psique, ou legado reconhecível. Não adotar
+  // esquema parcial estranho ou outra aplicação apenas por nome de DB.
+  if (r.nonempty && (!r.account || r.anchors !== 5)) throw error();
+}
+async function assertManifest(tx: PoolClient, schema: string) {
+  const manifestProbe = {
+    text:
+      "SELECT NOT EXISTS (SELECT FROM unnest($2::text[]) expected(name) WHERE NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=expected.name AND c.relkind IN ('r','p') AND has_table_privilege(c.oid,'SELECT'))) " +
+      "AND NOT EXISTS (SELECT FROM unnest($3::text[]) expected(name) WHERE NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=expected.name AND c.relkind='v' AND has_table_privilege(c.oid,'SELECT'))) " +
+      "AND NOT EXISTS (SELECT FROM unnest($4::text[]) expected(name) WHERE NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=$1 AND p.proname=expected.name AND has_function_privilege(p.oid,'EXECUTE'))) AND EXISTS(SELECT FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace pn ON pn.oid=p.pronamespace WHERE n.nspname=$1 AND c.relname=$5 AND t.tgname=$6 AND t.tgenabled IN ('O','A') AND pn.nspname=$1 AND p.proname=$6) AS correct",
+    values: [
+      schema,
+      [...tables, relation],
+      views,
+      functions,
+      relation,
+      protection,
+    ],
+    query_timeout: 2000,
+  };
+  const result = await tx.query<{ correct: boolean }>(manifestProbe);
+  if (!result.rows[0]?.correct) throw error();
+}
+async function readSnapshot<T>(
+  db: Pool,
+  work: (tx: PoolClient) => Promise<T>,
+): Promise<T> {
+  const tx = await db.connect();
+  let poisoned: Error | undefined;
+  const bounded = (text: string) => ({ text, query_timeout: 2000 });
+  try {
+    // Uma visão coerente da versão e manifesto, sem DDL/mutação/locks amplos.
+    await tx.query(bounded("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"));
+    await tx.query(
+      bounded(
+        "SET LOCAL statement_timeout='1500ms'; SET LOCAL lock_timeout='1200ms'",
+      ),
+    );
+    const result = await work(tx);
+    await tx.query(bounded("COMMIT"));
+    return result;
+  } catch (cause) {
+    // Se for timeout da conexão, descartar o socket encerra a transação no
+    // servidor e não deixa uma consulta pendente chegar ao próximo cliente.
+    poisoned = cause instanceof Error ? cause : error();
+    throw cause;
+  } finally {
+    tx.release(poisoned);
+  }
+}
+export async function assertSchemaReady(db: Pool) {
+  const plan = await migrationPlan();
+  await readSnapshot(db, async (tx) => {
+    const installed = await state(tx, plan);
+    if (installed.installed?.length !== plan.length) throw error();
+    await assertManifest(tx, installed.schema);
+  });
+}
+export async function initialize(db: Pool) {
+  const plan = await migrationPlan();
+  const tx = await db.connect();
+  let poisoned: Error | undefined;
+  try {
+    await tx.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+    await tx.query(
+      "SET LOCAL lock_timeout='15s'; SET LOCAL statement_timeout='120s'",
+    );
+    const scope = await tx.query<{ schema: string | null }>(
+      "SELECT current_schema() AS schema",
+    );
+    const schema = scope.rows[0]?.schema;
+    if (!validSchema(schema)) throw error();
+    // Evitar fallback de search_path/public ao executar o DDL; pg_catalog
+    // permanece implicitamente acessível a funções incorporadas.
+    await tx.query("SELECT set_config('search_path',quote_ident($1),true)", [
+      schema,
+    ]);
+    await tx.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended(current_database()||':'||current_schema()||':psique-schema-v1',0))",
+    );
+    let installed = await state(tx, plan);
+    if (!installed.installed) {
+      await preflightLegacy(tx, schema);
+      await tx.query(
+        "CREATE TABLE " +
+          ledger(schema) +
+          " (version integer PRIMARY KEY CHECK(version>0),sha256 text NOT NULL CHECK(sha256 ~ '^[0-9a-f]{64}$'),applied_at timestamptz NOT NULL DEFAULT clock_timestamp())",
+      );
+      const fn = ident(schema) + "." + protection;
+      await tx.query(
+        "CREATE FUNCTION " +
+          fn +
+          "() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Histórico de migração imutável' USING ERRCODE='23514'; END $$",
+      );
+      await tx.query(
+        "CREATE TRIGGER " +
+          protection +
+          " BEFORE UPDATE OR DELETE OR TRUNCATE ON " +
+          ledger(schema) +
+          " FOR EACH STATEMENT EXECUTE FUNCTION " +
+          fn +
+          "()",
+      );
+      installed = { schema, installed: [] };
+    }
+    for (const entry of plan.slice(installed.installed?.length ?? 0)) {
+      await tx.query(entry.sql);
+      await tx.query(
+        "INSERT INTO " + ledger(schema) + "(version,sha256) VALUES($1,$2)",
+        [entry.version, entry.sha256],
+      );
+    }
+    await assertManifest(tx, schema);
+    await tx.query("COMMIT");
+  } catch (cause) {
+    try {
+      await tx.query("ROLLBACK");
+    } catch (rollback) {
+      // Não devolver conexão possivelmente presa em transação.
+      poisoned =
+        rollback instanceof Error
+          ? rollback
+          : new Error("Rollback da migração falhou.");
+    }
+    throw cause;
+  } finally {
+    tx.release(poisoned);
+  }
+}
+export async function prepareLocalSchema(db: Pool, requireMigrated: boolean) {
+  const plan = await migrationPlan();
+  const pending = await readSnapshot(db, async (tx) => {
+    const installed = await state(tx, plan);
+    // Nunca recapturar UNKNOWN/EDITED e tratá-lo como pendência migrável.
+    return installed.installed?.length !== plan.length;
+  });
+  if (pending) {
+    if (requireMigrated) throw error();
+    await initialize(db);
+  }
+  await assertSchemaReady(db);
+}
