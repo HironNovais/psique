@@ -87,8 +87,8 @@ async function setup(t: TestContext, delivery?: (d: Delivery) => Delivery) {
           return JSON.parse(data)
         }),
     )
-  const sync = async () =>
-    assert.equal((await call('subscription/sync', {})).json().confirmed, true)
+  const sync = async (expected = true) =>
+    assert.equal((await call('subscription/sync', {})).json().confirmed, expected)
   const order = async () => {
     const res = await call('subscription/order', {
       due: day,
@@ -391,7 +391,7 @@ test('Worker pula organização em conciliação e não publica cópia antiga ou
   await sync()
   assert.ok((await feed()).items.some((n) => n.category === 'soon'))
   bills.pop()
-  await sync()
+  await sync(false)
   while (await mail.run()) {}
   assert.equal((await letters()).length, 0)
   at('2032-03-04')

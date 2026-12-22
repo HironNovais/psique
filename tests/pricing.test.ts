@@ -6,7 +6,7 @@ import { asaas, Refused } from '../server/asaas.ts'
 import { initialize } from '../server/db.ts'
 import type { Finance } from '../contracts.ts'
 
-async function setup(t: TestContext, anchor = '20') {
+async function setup(t: TestContext, anchor = '20', febStatus = 'RECEIVED') {
   let day = '2032-01-' + anchor
   const fake = fakePlatform(),
     p = fake.provider
@@ -103,7 +103,7 @@ async function setup(t: TestContext, anchor = '20') {
     return item
   }
   list[0].status = 'CONFIRMED'
-  add('feb', anchor === '31' ? '2032-02-29' : '2032-02-' + anchor, 'RECEIVED')
+  add('feb', anchor === '31' ? '2032-02-29' : '2032-02-' + anchor, febStatus)
   sub.nextDueDate = '2032-04-' + (anchor === '31' ? '30' : anchor)
   assert.ok(await sync())
   const at = (d: string) => {
@@ -179,8 +179,8 @@ test('Reajuste global, antecedência, avisos por titular, aceite, cancelamento e
 })
 
 test('15/03, dívida anterior, parcela de 20/03 gerada, futura liquidada, atraso e encerramento', async (t) => {
-  const { db, p, root, sub, schedule, accept, at, info, acct, sync, stop, add } = await setup(t)
-  const overdue = add('debt', '2032-03-10', 'OVERDUE')
+  const { db, p, root, sub, schedule, accept, at, info, acct, sync, stop, add, list } = await setup(t,'20','OVERDUE')
+  const overdue = list.find(i=>i.id==='pay_feb')!
   const due = add('mar', '2032-03-20')
   const prepaid = add('may', '2032-05-20', 'RECEIVED')
   await schedule()
@@ -207,7 +207,7 @@ test('15/03, dívida anterior, parcela de 20/03 gerada, futura liquidada, atraso
   assert.equal(prepaid.value, 9000)
   assert.equal((await info(root)).mrr, 11000)
   assert.equal((await acct()).paid_until, '2032-06-20')
-  assert.equal((await acct()).grace_until, '2032-03-17')
+  assert.equal((await acct()).grace_until, '2032-02-27')
   at('2032-03-20')
   assert.equal((await acct()).billing_blocked, true)
   overdue.status = 'RECEIVED'

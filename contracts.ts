@@ -378,7 +378,10 @@ export const subscriptionOrder = z.strictObject({
   amount: fee.refine((c) => c > 0, 'Informe um valor maior que zero.'),
   due: z.iso.date('Informe o primeiro vencimento.'),
 })
+export type InvoiceReview = 'competence' | 'amount' | 'duplicate' | 'state_conflict' | 'unknown_status' | 'missing'
 export type Bill = {
+  review_reason?: InvoiceReview | null
+  recorded_state?: 'paid' | 'open' | 'late' | 'other' | 'removed' | null
   contracted_method?: 'PIX' | 'BOLETO' | 'CREDIT_CARD' | null
   settlement_method?: 'PIX' | 'BOLETO' | 'CREDIT_CARD' | null
   id: string

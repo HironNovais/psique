@@ -272,15 +272,18 @@ VALUES(1,'-infinity',7,6,3) ON CONFLICT DO NOTHING;
 ALTER TABLE platform_invoices
   ADD COLUMN IF NOT EXISTS paid_on date,
   ADD COLUMN IF NOT EXISTS seen_overdue boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS grace_days integer CHECK (grace_days BETWEEN 0 AND 365);
+  ADD COLUMN IF NOT EXISTS grace_days integer CHECK (grace_days BETWEEN 0 AND 365),
+  ADD COLUMN IF NOT EXISTS financial_verified boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS integrity_review text,
+  ADD COLUMN IF NOT EXISTS observed_status text;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS billing_grace_until date;
 
 -- Preserva as dívidas legadas, sem alterar sessões ou estimar datas de baixa.
 UPDATE platform_invoices SET seen_overdue=true, grace_days=7
-WHERE status='OVERDUE' AND grace_days IS NULL;
+WHERE status='OVERDUE' AND financial_verified AND grace_days IS NULL;
 UPDATE accounts a SET billing_grace_until=d.deadline,billing_blocked=true
 FROM (SELECT psychologist_id,min(due+grace_days) AS deadline FROM platform_invoices
-      WHERE status='OVERDUE' GROUP BY psychologist_id) d
+      WHERE status='OVERDUE' AND financial_verified GROUP BY psychologist_id) d
 WHERE a.role='psychologist' AND a.psychologist_id=d.psychologist_id AND a.billing_grace_until IS NULL;
 
 -- O campo legado billing_blocked sinaliza dívida conciliada. A restrição é calculada
@@ -844,7 +847,7 @@ RETURNS integer LANGUAGE sql STABLE AS $$
      bool_or(status='OVERDUE' OR (status IN ('RECEIVED','RECEIVED_IN_CASH','CONFIRMED')
        AND coalesce(paid_on>due,seen_overdue))) AS late
    FROM platform_invoices
-   WHERE psychologist_id=owner_id AND due<before_day AND status<>'DELETED'
+   WHERE psychologist_id=owner_id AND due<before_day AND status<>'DELETED' AND financial_verified
    AND NOT EXISTS(SELECT FROM platform_subscriptions sub JOIN platform_stops x USING(reference)
       WHERE sub.subscription_id=platform_invoices.subscription_id AND x.kind='subscription' AND platform_invoices.due>x.cutoff)
    GROUP BY cycle ORDER BY cycle DESC LIMIT window_size
@@ -988,7 +991,7 @@ CREATE OR REPLACE VIEW platform_periods AS
  FROM platform_subscriptions s JOIN platform_invoices i USING(psychologist_id,subscription_id)
  LEFT JOIN platform_orders o ON o.reference=s.reference
  LEFT JOIN platform_conversions v ON v.psychologist_id=s.psychologist_id AND v.subscription_id=s.subscription_id
- WHERE (i.status IN ('RECEIVED','CONFIRMED') OR (o.reference IS NULL AND i.status='RECEIVED_IN_CASH'))
+ WHERE i.financial_verified AND (i.status IN ('RECEIVED','CONFIRMED') OR (o.reference IS NULL AND i.status='RECEIVED_IN_CASH'))
  AND i.due>=s.first_due AND i.due=monthly_anchor(s.first_due,i.due,0)
  AND ((o.reference IS NULL AND i.cents=coalesce(v.cents,s.cents)) OR
   (v.reference=s.reference AND i.cents=contract_cents(s.reference,i.due,i.payment_id) AND (i.payment_id=v.payment_id OR i.due>s.first_due)));
@@ -1002,7 +1005,7 @@ CREATE OR REPLACE FUNCTION has_plan_access(org uuid, instant timestamptz) RETURN
  AND p.due<=(instant AT TIME ZONE s.billing_zone)::date
  AND (p.until_day>(instant AT TIME ZONE s.billing_zone)::date OR
    (x.kind IS DISTINCT FROM 'subscription' AND (v.payment_id=p.payment_id OR p.until_day=monthly_anchor(s.first_due,(instant AT TIME ZONE s.billing_zone)::date,0)) AND EXISTS(
-     SELECT FROM platform_invoices f WHERE f.subscription_id=s.subscription_id
+     SELECT FROM platform_invoices f WHERE f.subscription_id=s.subscription_id AND f.financial_verified
       AND f.due=monthly_anchor(s.first_due,(instant AT TIME ZONE s.billing_zone)::date,0)
       AND f.cents=coalesce(contract_cents(s.reference,f.due,f.payment_id),s.cents) AND f.due<=(instant AT TIME ZONE s.billing_zone)::date
       AND (f.status='OVERDUE' OR (f.status='PENDING' AND f.due=(instant AT TIME ZONE s.billing_zone)::date))
@@ -1264,7 +1267,7 @@ CREATE OR REPLACE VIEW notice_invoices AS
  SELECT s.reference,s.environment,s.psychologist_id,i.payment_id,i.cents,i.due,i.status,i.seen_overdue
  FROM platform_invoices i JOIN platform_subscriptions s USING(psychologist_id,subscription_id)
  LEFT JOIN platform_stops x USING(reference)
- WHERE s.phase='linked' AND NOT s.failed AND i.notice_verified
+ WHERE s.phase='linked' AND NOT s.failed AND i.notice_verified AND i.financial_verified AND i.integrity_review IS NULL
  AND i.cents=coalesce(contract_cents(s.reference,i.due,i.payment_id),s.cents)
  AND ((x.kind='subscription' AND i.due<=x.cutoff) OR (x.reference IS NULL AND s.status='ACTIVE'));
 
@@ -1771,3 +1774,51 @@ CREATE OR REPLACE FUNCTION protect_order_customer_binding() RETURNS trigger LANG
  THEN RAISE EXCEPTION 'Identidade ou método liquidado imutável'; END IF; RETURN NEW;
 END $$;
 CREATE OR REPLACE TRIGGER receiver_binding_immutable BEFORE UPDATE ON receiver_orders FOR EACH ROW EXECUTE FUNCTION protect_order_customer_binding();
+
+-- Auditoria A: quarentena de observações financeiras sem apagar a cobrança original.
+-- A primeira migração preserva situações legítimas; divergências legadas não
+-- constituem prova de nova dívida, nova baixa ou permissão de pagar.
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='platform_invoices'::regclass AND conname='platform_invoice_review_reason') THEN
+  UPDATE platform_invoices i SET financial_verified=false,integrity_review='competence',observed_status=i.status,invoice_url=NULL,notice_verified=false
+   FROM platform_subscriptions s WHERE i.subscription_id=s.subscription_id AND (i.due<s.first_due OR i.due<>monthly_anchor(s.first_due,i.due,0));
+  UPDATE platform_invoices i SET financial_verified=false,integrity_review='amount',observed_status=i.status,invoice_url=NULL,notice_verified=false
+   FROM platform_subscriptions s JOIN platform_orders o USING(reference)
+   WHERE i.subscription_id=s.subscription_id AND i.integrity_review IS NULL AND i.status IN ('PENDING','OVERDUE','RECEIVED','CONFIRMED','RECEIVED_IN_CASH')
+   AND i.cents<>contract_cents(s.reference,i.due,i.payment_id);
+  -- Legados sem aceite versionado podem ter parcelas históricas de valor
+  -- diferente. Preservar baixas/dívidas já registradas, bloquear link e
+  -- deixar a divergência para conferência, sem inferir preço anterior.
+  UPDATE platform_invoices i SET financial_verified=financial_verified AND i.status<>'PENDING',
+    integrity_review='amount',observed_status=i.status,invoice_url=NULL,notice_verified=false
+   FROM platform_subscriptions s WHERE i.subscription_id=s.subscription_id AND i.integrity_review IS NULL
+   AND NOT EXISTS(SELECT FROM platform_orders o WHERE o.reference=s.reference)
+   AND i.status IN ('PENDING','OVERDUE','RECEIVED','CONFIRMED','RECEIVED_IN_CASH') AND i.cents<>s.cents;
+  WITH duplicates AS (
+   SELECT subscription_id,due,count(*) FILTER(WHERE status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH') AND financial_verified) AS known_paid
+   FROM platform_invoices WHERE status NOT IN ('REFUNDED','DELETED') GROUP BY subscription_id,due HAVING count(*)>1
+  )
+  UPDATE platform_invoices i SET integrity_review='duplicate',observed_status=i.status,invoice_url=NULL,notice_verified=false,
+    financial_verified=(i.financial_verified AND d.known_paid=1 AND i.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH'))
+  FROM duplicates d WHERE i.subscription_id=d.subscription_id AND i.due=d.due AND i.status NOT IN ('REFUNDED','DELETED') AND i.integrity_review IS NULL;
+  UPDATE platform_subscriptions s SET failed=true,retry_at=clock_timestamp() WHERE EXISTS(SELECT FROM platform_invoices i WHERE i.subscription_id=s.subscription_id AND i.integrity_review IS NOT NULL);
+  -- Não deixar dívida espúria previamente importada sustentar uma restrição.
+  UPDATE organizations o SET billing_blocked=d.deadline IS NOT NULL,billing_grace_until=d.deadline
+   FROM (SELECT x.psychologist_id,min(i.due+i.grace_days) FILTER(WHERE i.financial_verified AND i.status='OVERDUE'
+      AND NOT EXISTS(SELECT FROM platform_subscriptions sub JOIN platform_stops st USING(reference) WHERE sub.subscription_id=i.subscription_id AND st.kind='subscription' AND i.due>st.cutoff)) AS deadline
+    FROM (SELECT DISTINCT psychologist_id FROM platform_invoices WHERE integrity_review IS NOT NULL) x
+    LEFT JOIN platform_invoices i USING(psychologist_id) GROUP BY x.psychologist_id) d WHERE o.id=d.psychologist_id;
+  ALTER TABLE platform_invoices ADD CONSTRAINT platform_invoice_review_reason
+    CHECK(integrity_review IN ('competence','amount','duplicate','state_conflict','unknown_status','missing')),
+   ADD CONSTRAINT platform_invoice_observed_status CHECK(observed_status IS NULL OR observed_status ~ '^[A-Z_]{1,60}$'),
+   ADD CONSTRAINT platform_invoice_review_safety CHECK(
+    (financial_verified OR integrity_review IS NOT NULL)
+    AND (integrity_review IS NULL OR (invoice_url IS NULL AND notice_verified IS NOT TRUE))
+    AND (observed_status IS NULL OR integrity_review IS NOT NULL));
+ END IF;
+END $$;
+
+-- No máximo uma obrigação financeira aceita por competência/assinatura.
+-- Instrumentos recusados ou em revisão não são tratados como novas dívidas.
+CREATE UNIQUE INDEX IF NOT EXISTS platform_verified_competence
+ ON platform_invoices(subscription_id,due) WHERE financial_verified AND status NOT IN ('REFUNDED','DELETED');

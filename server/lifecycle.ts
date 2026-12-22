@@ -11,7 +11,7 @@ import { finishStop } from './termination.ts'
 
 export const paidUntil =
   '(SELECT max(until_day) FROM platform_periods p WHERE p.reference=s.reference)'
-export const balance = `(SELECT coalesce(sum(cents),0)::bigint FROM platform_invoices i WHERE i.subscription_id=s.subscription_id AND i.status IN ('PENDING','OVERDUE') AND i.due<=coalesce(x.cutoff,$4::date))`
+export const balance = `(SELECT coalesce(sum(cents),0)::bigint FROM platform_invoices i WHERE i.subscription_id=s.subscription_id AND i.financial_verified AND i.status IN ('PENDING','OVERDUE') AND i.due<=coalesce(x.cutoff,$4::date))`
 export const renewable = `(s.environment=$3 AND (s.phase='rejected' OR
  (x.state='stopped' AND NOT s.failed AND
  ((x.kind='checkout' AND s.phase='confirming' AND c.state IN ('CANCELED','EXPIRED')) OR

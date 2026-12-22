@@ -17,6 +17,7 @@ const label = {
   removed: 'Cancelada',
   review: 'Em revisão',
 }
+const reviewReason = {competence:'Vencimento fora da competência do contrato.',amount:'Valor divergente do contrato.',duplicate:'Mais de uma cobrança para a mesma competência.',state_conflict:'O Asaas informou estados incompatíveis.',unknown_status:'Situação externa não reconhecida.',missing:'A cobrança não apareceu na última consulta ao Asaas.'}
 const status = { ACTIVE: 'Ativa', INACTIVE: 'Inativa', DELETED: 'Removida', EXPIRED: 'Expirada' }
 const resource = (person: Membership) => 'admin/subscriptions/' + person.psychologist_id
 const invoicePath = (bill: Bill) => '/api/subscription/invoices/' + bill.id
@@ -1029,6 +1030,8 @@ function Invoices({ accounts, admin }: { accounts: Membership[]; admin: boolean 
                     >
                       {label[i.state]}
                     </span>
+                    {i.review_reason && <small>{reviewReason[i.review_reason]} Confira no Asaas e atualize a situação.</small>}
+                    {i.recorded_state && <small>Último registro confirmado: {label[i.recorded_state]}.</small>}
                   </td>
                   {!admin && (
                     <td>

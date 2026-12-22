@@ -576,3 +576,136 @@ test('Pagador idêntico por consultório e ambiente é reutilizado; contato alte
   assert.equal((await db.query('SELECT FROM platform_payers')).rowCount, 3)
   assert.equal((await db.query('SELECT FROM platform_customer_owners')).rowCount, 3)
 })
+
+test('A: estorno confirmado não volta a ser pagável por leitura contraditória', async (t) => {
+  const { db, fake, buy, info, sync, send } = await setup(t)
+  assert.equal((await buy('BOLETO')).statusCode,201)
+  const remote = fake.invoices.get('sub_test1')![0]
+  remote.status='RECEIVED'
+  remote.clientPaymentDate='2032-01-31'
+  assert.equal(await sync(),true)
+  const id=(await info()).invoices[0].id
+  remote.status='REFUNDED'
+  assert.equal(await sync(),true)
+  assert.equal((await info()).invoices[0].payable,false)
+  for(const state of ['PENDING','OVERDUE']) {
+    remote.status=state
+    assert.equal(await sync(),false)
+    const saved=(await db.query("SELECT status,paid_on::text,invoice_url FROM platform_invoices WHERE id=$1",[id])).rows[0]
+    assert.deepEqual(saved,{status:'REFUNDED',paid_on:'2032-01-31',invoice_url:null})
+    assert.equal((await info()).invoices[0].payable,false)
+    assert.equal((await send('subscription/invoices/'+id)).statusCode,404)
+  }
+  remote.status='REFUNDED'
+  assert.equal(await sync(),true)
+  assert.equal((await info()).invoices[0].payable,false)
+})
+
+test('A: competência duplicada ou fora da âncora não oferece cobrança nem cria dívida espúria', async (t) => {
+  const { db, fake, buy, info, sync, send } = await setup(t)
+  assert.equal((await buy('BOLETO')).statusCode,201)
+  const list=fake.invoices.get('sub_test1')!
+  list[0].status='RECEIVED'
+  list[0].clientPaymentDate='2032-01-31'
+  assert.equal(await sync(),true)
+  const valid={...list[0],id:'pay_fev_valid',status:'PENDING',dueDate:'2032-02-29',originalDueDate:null,clientPaymentDate:null,invoiceUrl:'https://sandbox.asaas.com/i/valid'}
+  list.push(valid)
+  assert.equal(await sync(),true)
+  const first=(await info()).invoices.find(x=>x.due==='2032-02-29')!
+  assert.equal(first.payable,true)
+  const duplicate={...valid,id:'pay_fev_duplicate',invoiceUrl:'https://sandbox.asaas.com/i/dup'}
+  const outOfCycle={...valid,id:'pay_off_anchor',dueDate:'2032-02-15',status:'OVERDUE',invoiceUrl:'https://sandbox.asaas.com/i/off'}
+  list.push(duplicate,outOfCycle)
+  // Mesmo antes da próxima conciliação, reler a competência impede o redirecionamento.
+  assert.equal((await send('subscription/invoices/'+first.id)).statusCode,404)
+  assert.equal(await sync(),false)
+  let bills=(await info()).invoices
+  assert.equal(bills.filter(x=>x.due==='2032-02-29').length,2)
+  assert.ok(bills.filter(x=>x.due==='2032-02-29'||x.due==='2032-02-15').every(x=>x.state==='review'&&!x.payable))
+  assert.equal((await info()).billing_blocked,false)
+  assert.equal((await send('subscription/invoices/'+first.id)).statusCode,404)
+  await assert.rejects(db.query("UPDATE platform_invoices SET financial_verified=true WHERE payment_id='pay_fev_duplicate'"))
+  await assert.rejects(db.query("UPDATE platform_invoices SET invoice_url='https://sandbox.asaas.com/i/forged' WHERE payment_id='pay_fev_duplicate'"))
+  const snapshot=(await db.query('SELECT payment_id,status,cents,due::text,financial_verified,integrity_review FROM platform_invoices ORDER BY payment_id')).rows
+  await initialize(db)
+  assert.deepEqual((await db.query('SELECT payment_id,status,cents,due::text,financial_verified,integrity_review FROM platform_invoices ORDER BY payment_id')).rows,snapshot)
+  // Uma cobrança que some da listagem não comprova retirada.
+  list.splice(list.indexOf(duplicate),1)
+  assert.equal(await sync(),false)
+  assert.equal((await info()).invoices.find(x=>x.id===first.id)?.payable,false)
+  duplicate.status='REFUNDED'
+  list.push(duplicate)
+  // A API pode retornar a nova cobrança antes do estorno anterior.
+  // A anomalia da segunda competência não contamina a mensalidade válida.
+  assert.equal(await sync(),false)
+  bills=(await info()).invoices
+  assert.equal(bills.find(x=>x.id===first.id)?.payable,true)
+  assert.ok(bills.every(x=>x.due!=='2032-02-15'||!x.payable))
+  assert.equal((await db.query("SELECT count(*)::int n FROM platform_invoices")).rows[0].n,4)
+  assert.equal((await send('subscription/invoices/'+first.id)).statusCode,302)
+})
+
+test('A: baixa após disputa comprovada não reabre instrumento e estorno termina dívida observada', async(t)=>{
+  const {db,fake,buy,info,sync,send}=await setup(t)
+  await buy('PIX')
+  const bill=fake.invoices.get('sub_test1')![0]
+  bill.status='RECEIVED'
+  assert.equal(await sync(),true)
+  bill.status='CHARGEBACK_REQUESTED'
+  assert.equal(await sync(),true)
+  bill.status='CHARGEBACK_DISPUTE'
+  assert.equal(await sync(),true)
+  bill.status='PENDING'
+  assert.equal(await sync(),false)
+  assert.equal((await info()).invoices[0].payable,false)
+  bill.status='AWAITING_CHARGEBACK_REVERSAL'
+  assert.equal(await sync(),true)
+  bill.status='RECEIVED'
+  assert.equal(await sync(),true)
+  assert.equal((await info()).invoices[0].state,'paid')
+  const late={...bill,id:'pay_older',status:'OVERDUE',dueDate:'2032-02-29',originalDueDate:null,clientPaymentDate:null}
+  fake.invoices.get('sub_test1')!.push(late)
+  assert.equal(await sync(),true)
+  late.status='REFUNDED'
+  assert.equal(await sync(),true)
+  assert.equal((await db.query("SELECT status FROM platform_invoices WHERE payment_id='pay_older'")).rows[0].status,'REFUNDED')
+  const invoice=(await info()).invoices.find(i=>i.due==='2032-02-29')!
+  assert.equal(invoice.payable,false)
+  assert.equal((await send('subscription/invoices/'+invoice.id)).statusCode,404)
+})
+
+test('A: substituição comprovada independe da ordem da listagem e preserva baixa original',async(t)=>{
+ const {db,fake,buy,sync,info}=await setup(t)
+ await buy('PIX')
+ const list=fake.invoices.get('sub_test1')!
+ list[0].status='RECEIVED'
+ assert.equal(await sync(),true)
+ const a={...list[0],id:'pay_fev_old',dueDate:'2032-02-29',status:'PENDING'}
+ list.push(a)
+ assert.equal(await sync(),true)
+ a.status='REFUNDED'
+ const b={...a,id:'pay_fev_new',status:'RECEIVED'}
+ list.unshift(b) // nova baixa vem antes do estorno do instrumento anterior
+ assert.equal(await sync(),true)
+ const rows=(await db.query("SELECT payment_id,status,financial_verified FROM platform_invoices WHERE due='2032-02-29' ORDER BY payment_id")).rows
+ assert.deepEqual(rows,[{payment_id:b.id,status:'RECEIVED',financial_verified:true},{payment_id:a.id,status:'REFUNDED',financial_verified:true}])
+ assert.equal((await info()).invoices.filter(i=>i.due==='2032-02-29'&&i.payable).length,0)
+})
+
+test('A: primeira mensalidade substituída no provedor exige desfecho canônico do instrumento anterior',async(t)=>{
+ const {db,fake,buy,info,sync}=await setup(t)
+ await buy('BOLETO')
+ const items=fake.invoices.get('sub_test1')!
+ const first=items[0]
+ const replacement={...first,id:'pay_first_replacement',status:'RECEIVED'}
+ items.splice(0,1,replacement)
+ assert.equal(await sync(),false)
+ assert.equal((await info()).converted,false)
+ first.status='REFUNDED'
+ items.push(first)
+ assert.equal(await sync(),true)
+ assert.equal((await info()).converted,true)
+ assert.equal((await db.query('SELECT payment_id FROM platform_initial_invoices')).rows[0].payment_id,first.id)
+ assert.equal((await db.query('SELECT payment_id FROM platform_conversions')).rows[0].payment_id,replacement.id)
+ assert.equal((await db.query('SELECT count(*)::int n FROM platform_invoices')).rows[0].n,2)
+})

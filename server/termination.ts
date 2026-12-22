@@ -1,3 +1,4 @@
+import { terminalInvoice, remoteInvoiceState } from './platform-invoice-policy.ts'
 import type { PoolClient } from 'pg'
 import { invoiceMethodMatches, type Invoice, type Platform, type Subscriber } from './asaas.ts'
 
@@ -150,12 +151,16 @@ export async function stopRenewal(
     'SELECT first_due::text AS anchor,cents FROM platform_subscriptions WHERE reference=$1',
     [ref],
   )
-  let clear = true
+  // Mesmo durante o encerramento, uma competência com dois instrumentos
+  // não autoriza retirada automática de um deles nem nova assinatura.
+  const live = new Map<string,number>()
+  for(const i of list) if(!terminalInvoice(remoteInvoiceState(i))) live.set(due(i),(live.get(due(i))??0)+1)
+  let clear = ![...live.values()].some(n=>n>1)
   for (const i of list) {
     const prev = known.get(i.id)
     if (!prev)
       known.set(i.id, { due: due(i), value: i.value, status: i.status, seen_overdue: false })
-    if (due(i) <= stop.cutoff || removed(i) || paid(i)) continue
+    if (due(i) <= stop.cutoff || removed(i) || paid(i) || (live.get(due(i))??0)>1) continue
     const match = await tx.query(
       'SELECT contract_cents($5,$2,$3) AS expected WHERE $2::date=monthly_anchor($1,$2,0) AND $2::date>=$1::date AND NOT EXISTS(SELECT FROM platform_invoices WHERE payment_id=$3 AND subscription_id<>$4)',
       [policy.anchor, due(i), i.id, id, ref],

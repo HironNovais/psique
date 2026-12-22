@@ -18,6 +18,7 @@ import { lifecycleRoutes, stopJoin, renewable, paidUntil, balance } from './life
 import { enrollmentRoutes, checkoutEvent } from './enrollment.ts'
 import { price, pricingRoutes, notices, deliverNotices } from './pricing.ts'
 import { reconcile } from './billing.ts'
+import { terminalInvoice, remoteInvoiceState } from './platform-invoice-policy.ts'
 
 export const webhookPath = '/api/webhooks/asaas/platform'
 const param = z.strictObject({ id: z.uuid() })
@@ -193,7 +194,7 @@ export async function billingRoutes(
     const admin = user.role === 'admin'
     if (!admin && provider)
       await deliverNotices(db, today(), clock(), provider.mode, user.organization_id!)
-    const { rows } = await db.query<Membership>(
+    const { rows } = await db.query<Membership & {conversion_proven:boolean}>(
       `SELECT a.psychologist_id,a.name,a.crp,a.plan,a.active,
  billing_restricted(a.billing_blocked,a.billing_grace_until,$4,trial_expired(a.psychologist_id,$5)) AS billing_blocked,trial_status(a.psychologist_id,$5) AS trial,a.billing_grace_until::text AS grace_until,
  (SELECT json_build_object('version',f.version,'old_cents',f.old_cents,'cents',f.cents,'starts',f.starts::text,
@@ -203,6 +204,7 @@ export async function billingRoutes(
  FROM price_offers($4) f WHERE f.reference=s.reference AND s.environment=$3 AND ($1 OR f.starts-f.notice<=$4)
  ORDER BY f.version DESC LIMIT 1) AS adjustment,
  o.method, CASE WHEN NOT $1 THEN o.payer_name END AS payer_name, CASE WHEN NOT $1 THEN o.payer_type END AS payer_type, has_plan_access(a.psychologist_id,$5) AS converted,
+ EXISTS(SELECT FROM platform_conversions v WHERE v.reference=s.reference AND v.subscription_id=s.subscription_id) AS conversion_proven,
  s.ticket,coalesce(${renewable},false) AS renewable,
  ${paidUntil}::text AS paid_until, ${balance}::float8 AS balance,
  x.cutoff::text AS cutoff,x.state AS stopping,x.kind AS stop_kind,
@@ -218,14 +220,19 @@ export async function billingRoutes(
  s.phase,s.status,s.cents,coalesce(s.next_due,CASE WHEN s.status IS NULL THEN s.first_due END)::text AS next_due,
  coalesce(s.failed,false) AS failed,s.synced_at,
  ARRAY(SELECT json_build_object('id',i.id,'cents',i.cents,'due',i.due::text,
- 'initial',EXISTS(SELECT FROM platform_initial_invoices f WHERE f.reference=past.reference AND f.payment_id=i.payment_id),
- 'viewable',NOT $1 AND i.status IN ${paidOnline} AND i.invoice_url IS NOT NULL AND coalesce(past.environment=$3,false)
+ 'initial',(EXISTS(SELECT FROM platform_initial_invoices f WHERE f.reference=past.reference AND f.payment_id=i.payment_id)
+ OR (i.due=past.first_due AND i.financial_verified AND i.integrity_review IS NULL AND po.method IN ('PIX','BOLETO') AND i.status IN ('PENDING','OVERDUE','RECEIVED','CONFIRMED'))),
+ 'viewable',NOT $1 AND i.financial_verified AND i.integrity_review IS NULL AND i.status IN ${paidOnline} AND i.invoice_url IS NOT NULL AND coalesce(past.environment=$3,false)
  AND po.reference IS NOT NULL AND po.method IN ('PIX','BOLETO') AND i.cents=contract_cents(past.reference,i.due,i.payment_id),
- 'contracted_method',po.method,'settlement_method',i.settlement_method,'previous',past.retired_at IS NOT NULL,'state',CASE WHEN i.status='DELETED' THEN 'removed'
+ 'contracted_method',po.method,'settlement_method',i.settlement_method,'previous',past.retired_at IS NOT NULL,
+ 'review_reason',i.integrity_review,
+ 'recorded_state',CASE WHEN i.integrity_review IS NOT NULL AND i.financial_verified THEN CASE
+ WHEN i.status IN ${settled} THEN 'paid' WHEN i.status='DELETED' THEN 'removed' WHEN i.status='OVERDUE' THEN 'late' WHEN i.status='PENDING' THEN 'open' ELSE 'other' END END,'state',CASE WHEN i.integrity_review IS NOT NULL OR NOT i.financial_verified THEN 'review' WHEN i.status='DELETED' THEN 'removed'
  WHEN po.reference IS NOT NULL AND i.status IN ('PENDING','OVERDUE','CONFIRMED','RECEIVED') AND i.cents<>contract_cents(past.reference,i.due,i.payment_id) THEN 'review'
  WHEN px.kind='subscription' AND i.due>px.cutoff AND i.status IN ${payable} THEN 'review' WHEN i.status IN ${settled} THEN 'paid' WHEN i.status='OVERDUE' THEN 'late'
  WHEN i.status='PENDING' THEN 'open' ELSE 'other' END,
- 'payable',po.method IS DISTINCT FROM 'CREDIT_CARD' AND i.invoice_url IS NOT NULL AND i.status IN ${payable} AND coalesce(past.environment=$3,false)
+ 'payable',i.financial_verified AND i.integrity_review IS NULL AND po.method IS DISTINCT FROM 'CREDIT_CARD' AND i.invoice_url IS NOT NULL
+ AND (po.reference IS NULL OR i.cents=contract_cents(past.reference,i.due,i.payment_id)) AND i.status IN ${payable} AND coalesce(past.environment=$3,false)
  AND (px.kind IS DISTINCT FROM 'subscription' OR i.due<=px.cutoff))
  FROM platform_invoices i JOIN platform_subscriptions past USING(psychologist_id,subscription_id)
  LEFT JOIN platform_orders po ON po.reference=past.reference LEFT JOIN platform_stops px ON px.reference=past.reference
@@ -244,7 +251,7 @@ export async function billingRoutes(
             sum +
             (row.status === 'ACTIVE' &&
             row.stop_kind !== 'subscription' &&
-            (!row.method || row.converted)
+            (!row.method || row.conversion_proven)
               ? (row.cents ?? 0)
               : 0),
           0,
@@ -274,7 +281,7 @@ export async function billingRoutes(
       : undefined
     return {
       payerDefaults,
-      accounts: rows,
+      accounts: rows.map(({conversion_proven: _proof, ...account})=>account),
       mrr,
       today: today(),
       enabled: !!provider,
@@ -303,6 +310,7 @@ export async function billingRoutes(
  LEFT JOIN platform_orders o ON o.reference=s.reference
  LEFT JOIN platform_stops x ON x.reference=s.reference
  WHERE i.psychologist_id=$1 AND i.id=$2 AND s.environment=$3
+ AND i.financial_verified AND i.integrity_review IS NULL
  AND (o.reference IS NULL OR i.cents=contract_cents(s.reference,i.due,i.payment_id))
  AND CASE WHEN $4::boolean THEN o.method IN ('PIX','BOLETO') AND i.status IN ${paidOnline}
       ELSE o.method IS DISTINCT FROM 'CREDIT_CARD' AND i.status IN ${payable}
@@ -335,6 +343,20 @@ export async function billingRoutes(
         !(paid ? ['RECEIVED', 'CONFIRMED'] : ['PENDING', 'OVERDUE']).includes(remote.status)
       )
         return unavailableInvoice()
+      // O recurso individual não demonstra que não exista outra cobrança
+      // ativa da mesma competência. Releia a lista antes de liberar pagamento.
+      if (!paid) {
+        try {
+          const list = await provider.invoices(row.subscription_id)
+          const matches = list.filter(i => (i.originalDueDate??i.dueDate)===row.due && !terminalInvoice(remoteInvoiceState(i)))
+          if (list.filter(i=>i.id===row.payment_id).length!==1 || matches.length!==1 || matches[0].id!==row.payment_id || matches[0].customer!==row.customer_id ||
+              matches[0].subscription!==row.subscription_id || matches[0].value!==row.cents ||
+              (row.method && !invoiceMethodMatches(row.method,matches[0])) ||
+              !['PENDING','OVERDUE'].includes(matches[0].status)) return unavailableInvoice()
+        } catch {
+          return reply.code(503).send({message:'O Asaas não confirmou a competência. Atualize a assinatura.'})
+        }
+      }
       // Não manter locks enquanto o provedor responde. Reautorizar e conferir
       // o mesmo snapshot antes de liberar o endereço hospedado.
       const current = await authorize(req, reply, 'owner')

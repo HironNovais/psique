@@ -4,6 +4,7 @@ import { applyRate, reserveRate, rateJob, recordRate } from './repricing.ts'
 import { deliverNotices } from './pricing.ts'
 import { stopping, stopRenewal, stopCheckout, finishStop, audit } from './termination.ts'
 import type { Pool, PoolClient } from 'pg'
+import { activeCompetences, anchored, invoiceCompetence, knownState, payableInvoice, remoteInvoiceState, reversingInvoice, settledInvoice, stateConflict, terminalInvoice, type InvoiceReview, type KnownInvoice } from './platform-invoice-policy.ts'
 import {
   Refused,
   invoiceMethodMatches,
@@ -105,60 +106,100 @@ export async function linkCustomer(
     throw invalid()
 }
 
-async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items: Invoice[]) {
-  const ids = new Set<string>()
+async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items: Invoice[], legacyCents: number) {
+  const ids = new Set<string>(), eligible = new Set<string>()
   const owner = row.psychologist_id
+  // Não associar observação de outro contrato/cliente, nem IDs duplicados.
   for (const item of items) {
-    if (
-      item.customer !== row.customer ||
-      item.subscription !== row.subscription_id ||
-      (row.method && !invoiceMethodMatches(row.method, item)) ||
-      ids.has(item.id)
-    )
+    if (item.customer !== row.customer || item.subscription !== row.subscription_id ||
+        (row.method && !invoiceMethodMatches(row.method, item)) || ids.has(item.id))
       throw invalid()
     ids.add(item.id)
-    const status = item.deleted ? 'DELETED' : item.status
-    const result = await tx.query(
-      `INSERT INTO platform_invoices AS old
- (payment_id,psychologist_id,subscription_id,cents,due,status,invoice_url,paid_on,seen_overdue,notice_verified,settlement_method)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$6='OVERDUE',true,$10)
- ON CONFLICT(payment_id) DO UPDATE SET cents=CASE WHEN old.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH')
- THEN old.cents ELSE excluded.cents END,
- notice_verified=(old.due=excluded.due AND (old.status<>'OVERDUE'
-   OR excluded.status IN ('OVERDUE','RECEIVED','CONFIRMED','RECEIVED_IN_CASH','DELETED'))),
- paid_on=coalesce(excluded.paid_on,old.paid_on),seen_overdue=old.seen_overdue OR excluded.seen_overdue,
- settlement_method=coalesce(old.settlement_method,excluded.settlement_method),
- status=CASE WHEN old.status='OVERDUE' AND excluded.status NOT IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH','DELETED')
- THEN old.status ELSE excluded.status END,invoice_url=excluded.invoice_url
- WHERE old.psychologist_id=excluded.psychologist_id AND old.subscription_id=excluded.subscription_id
- AND (old.settlement_method IS NULL OR excluded.settlement_method IS NULL OR old.settlement_method=excluded.settlement_method)
- AND (old.due=excluded.due OR ($9::date IS NULL AND excluded.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH')))
- AND (old.cents=excluded.cents OR excluded.status IN ('REFUNDED','DELETED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE') OR old.status NOT IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH'))
- AND NOT (old.status IN ('REFUNDED','DELETED','CHARGEBACK_REQUESTED','CHARGEBACK_DISPUTE') AND excluded.status IN ('CONFIRMED','RECEIVED','RECEIVED_IN_CASH'))
- AND NOT (old.status IN ('RECEIVED','CONFIRMED','RECEIVED_IN_CASH') AND excluded.status IN ('PENDING','OVERDUE'))`,
-      [
-        item.id,
-        owner,
-        row.subscription_id,
-        item.value,
-        item.originalDueDate ?? item.dueDate,
-        status,
-        safeInvoice(provider.mode, item.invoiceUrl),
-        ['RECEIVED', 'CONFIRMED', 'RECEIVED_IN_CASH'].includes(status)
-          ? (item.clientPaymentDate ?? item.paymentDate ?? null)
-          : null,
-        item.originalDueDate ?? null,
-        !item.deleted && ['RECEIVED','CONFIRMED'].includes(status) && ['PIX','BOLETO','CREDIT_CARD'].includes(item.billingType??'') ? item.billingType : null,
-      ],
-    )
-    // Um retorno contraditório não deve reabrir uma fatura paga para nova cobrança.
-    if (!result.rowCount) throw invalid()
   }
-  // A ausência de um registro na resposta não comprova quitação.
-  await tx.query(
-    `UPDATE platform_invoices SET invoice_url=NULL,notice_verified=false WHERE psychologist_id=$1 AND subscription_id=$3 AND NOT(payment_id=ANY($2::text[]))`,
-    [owner, [...ids], row.subscription_id],
+  const previous = (await tx.query<KnownInvoice>(
+    'SELECT payment_id,due::text,status,cents,paid_on::text,financial_verified,integrity_review,observed_status,settlement_method FROM platform_invoices WHERE psychologist_id=$1 AND subscription_id=$2',
+    [owner,row.subscription_id],
+  )).rows
+  const old = new Map(previous.map(i=>[i.payment_id,i]))
+  const counts = activeCompetences(items,previous)
+  const first = row.method && !row.converted ? (await tx.query(
+    'SELECT payment_id FROM platform_initial_invoices WHERE reference=$1',[row.reference],
+  )).rows[0]?.payment_id : null
+  // Um primeiro instrumento jamais é substituído por mera ausência. Para
+  // Pix/boleto, uma retirada/estorno integral comprovado na leitura completa
+  // permite reconhecer outro instrumento único do MESMO contrato/competência.
+  // O identificador inicial fica no histórico; checkout de cartão é imutável.
+  const retiredFirst = !!first && row.method!=='CREDIT_CARD' && items.some(i=>i.id===first &&
+    invoiceCompetence(i,old.get(i.id))===row.due && terminalInvoice(remoteInvoiceState(i)) &&
+    !stateConflict(old.get(first)?.status??remoteInvoiceState(i),remoteInvoiceState(i)))
+  const dueById = new Map(items.map(i=>[i.id,invoiceCompetence(i,old.get(i.id))]))
+  const amounts = row.method ? new Map<string,number>((await tx.query(
+    'SELECT x.id,contract_cents($1,x.due,x.id) AS cents FROM unnest($2::text[],$3::date[]) x(id,due)',
+    [row.reference,[...dueById.keys()],[...dueById.values()]],
+  )).rows.map(r=>[r.id,r.cents])) : new Map<string,number>()
+  let problem = false
+  // Aplicar desfechos terminais antes de novas obrigações da mesma competência,
+  // independente da ordem paginada devolvida pelo provedor.
+  const ordered = [...items].sort((a,b)=>Number(terminalInvoice(remoteInvoiceState(b)))-Number(terminalInvoice(remoteInvoiceState(a))))
+  for (const item of ordered) {
+    const prior = old.get(item.id)
+    const observed = remoteInvoiceState(item), due = dueById.get(item.id)!
+    const verifiedMethod = !item.deleted && ['RECEIVED','CONFIRMED'].includes(observed) &&
+      ['PIX','BOLETO','CREDIT_CARD'].includes(item.billingType??'') ? item.billingType! : null
+    // Contrato legado não possui aceite versionado. Nova competência usa a
+    // mensalidade da assinatura canônica; a parcela já comprovada mantém o
+    // valor histórico mesmo após mudança legítima da recorrência.
+    const expected = row.method ? amounts.get(item.id) ?? null
+      : prior?.financial_verified && prior.integrity_review!=='amount' ? prior.cents : legacyCents
+    const contradiction = prior && (stateConflict(prior.status,observed) ||
+      (prior.settlement_method && verifiedMethod && prior.settlement_method!==verifiedMethod))
+    let review: InvoiceReview | null = null
+    if (contradiction) review='state_conflict'
+    else if (!anchored(row.due,due) || (prior && prior.due!==due) ||
+      (first && !retiredFirst && due===row.due && item.id!==first && !terminalInvoice(observed))) review='competence'
+    else if (!knownState(observed)) review='unknown_status'
+    else if (!terminalInvoice(observed) && (counts.get(due)??0)>1) review='duplicate'
+    else if (expected!=null && (settledInvoice(observed)||payableInvoice(observed)) && item.value!==expected) review='amount'
+    if (review) problem=true
+    // Reversão canônica da mesma fatura sempre retira a prova de baixa, ainda
+    // que haja outra inconsistência; nunca converte estorno em nova dívida.
+    const adverse = !!prior && !contradiction && (terminalInvoice(observed)||reversingInvoice(observed) ||
+      (review==='duplicate' && payableInvoice(prior.status) && observed==='OVERDUE' && item.value===prior.cents && due===prior.due))
+    const preserve = !!prior && (!!contradiction || (!!review && prior.financial_verified && !adverse))
+    const status = preserve || (prior?.financial_verified && prior.status==='OVERDUE' && observed==='PENDING')
+      ? prior!.status : observed
+    const cents = prior && (preserve || (prior.financial_verified && settledInvoice(prior.status))) ? prior.cents : item.value
+    const verified = !review || !!prior?.financial_verified
+    const paidOn = !review && settledInvoice(observed) ? (item.clientPaymentDate??item.paymentDate??prior?.paid_on??null) : prior?.paid_on??null
+    const settlement = prior?.settlement_method ?? (!review ? verifiedMethod : null)
+    const visible = !review && (payableInvoice(status)||settledInvoice(status)) && !terminalInvoice(observed)
+    const notice = !review && !(prior?.status==='OVERDUE'&&observed==='PENDING')
+    const saved = await tx.query(
+      `INSERT INTO platform_invoices AS old
+       (payment_id,psychologist_id,subscription_id,cents,due,status,invoice_url,paid_on,seen_overdue,notice_verified,settlement_method,financial_verified,integrity_review,observed_status)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+       ON CONFLICT(payment_id) DO UPDATE SET cents=excluded.cents,status=excluded.status,
+        invoice_url=excluded.invoice_url,paid_on=excluded.paid_on,seen_overdue=old.seen_overdue OR excluded.seen_overdue,
+        notice_verified=excluded.notice_verified,settlement_method=excluded.settlement_method,
+        financial_verified=excluded.financial_verified,integrity_review=excluded.integrity_review,observed_status=excluded.observed_status
+       WHERE old.psychologist_id=excluded.psychologist_id AND old.subscription_id=excluded.subscription_id`,
+      [item.id,owner,row.subscription_id,cents,prior?.due??due,status,
+        visible?safeInvoice(provider.mode,item.invoiceUrl):null,paidOn,(!review||adverse)&&status==='OVERDUE',
+        notice,settlement,verified,review,review?observed:null],
+    )
+    if (!saved.rowCount) throw invalid()
+    if (!review) eligible.add(item.id)
+  }
+  // Ausência não comprova retirada. Preservar fatos antes verificados, mas
+  // não publicar o instrumento nem uma notificação sem leitura recente.
+  const missing = await tx.query(
+    `UPDATE platform_invoices SET invoice_url=NULL,notice_verified=false,
+       integrity_review=CASE WHEN status NOT IN ('REFUNDED','DELETED') THEN coalesce(integrity_review,'missing') ELSE integrity_review END
+       WHERE psychologist_id=$1 AND subscription_id=$3 AND NOT(payment_id=ANY($2::text[]))
+       RETURNING status,integrity_review`,
+    [owner,[...ids],row.subscription_id],
   )
+  if (missing.rows.some(i=>i.integrity_review)) problem=true
   // Calcule após importar o lote inteiro. A ordem dos retornos não altera os ciclos.
   // A carência fica fixada na primeira conciliação do atraso, sem redução retroativa.
   await tx.query(
@@ -167,17 +208,18 @@ async function applyInvoices(tx: PoolClient, provider: Platform, row: Row, items
          late_cycles(i.psychologist_id,date_trunc('month',i.due::timestamp)::date,p.cycles)>=p.threshold
          THEN p.reduced_days ELSE p.grace_days END
        FROM billing_policies p WHERE p.starts_on<=i.due ORDER BY p.version DESC LIMIT 1)
-     WHERE psychologist_id=$1 AND status='OVERDUE' AND grace_days IS NULL`,
+     WHERE psychologist_id=$1 AND status='OVERDUE' AND financial_verified AND grace_days IS NULL`,
     [owner],
   )
   await tx.query(
     `UPDATE clinics SET billing_blocked=d.deadline IS NOT NULL,billing_grace_until=d.deadline
     FROM (SELECT min(due+grace_days) AS deadline FROM platform_invoices
-    WHERE psychologist_id=$1 AND status='OVERDUE'
+    WHERE psychologist_id=$1 AND status='OVERDUE' AND financial_verified
     AND NOT EXISTS(SELECT FROM platform_subscriptions sub JOIN platform_stops x USING(reference)
        WHERE sub.subscription_id=platform_invoices.subscription_id AND x.kind='subscription' AND platform_invoices.due>x.cutoff)) d WHERE psychologist_id=$1`,
     [owner],
   )
+  return {problem,eligible}
 }
 
 const dueWork = `(s.retry_at<=clock_timestamp() OR (NOT s.failed AND EXISTS (SELECT FROM platform_events e WHERE e.psychologist_id=s.psychologist_id AND e.subscription_id=s.subscription_id AND processed_at IS NULL)))`
@@ -487,26 +529,17 @@ export async function reconcile(
       )
         throw invalid()
       const initial = items.filter(
-        (i) => (i.originalDueDate ?? i.dueDate) === row.due && !i.deleted && i.status !== 'DELETED',
+        (i) => (i.originalDueDate ?? i.dueDate) === row.due && !terminalInvoice(remoteInvoiceState(i)),
       )
-      if (row.method && !row.converted && initial.length) {
-        const first = initial[0]
-        if (initial.length !== 1 || first.value !== row.cents || (!card && first.checkoutSession))
-          throw invalid()
-        const known = await tx.query(
-          'SELECT payment_id FROM platform_initial_invoices WHERE reference=$1',
-          [row.reference],
-        )
-        if (known.rowCount && known.rows[0].payment_id !== first.id) throw invalid()
-      }
       const previouslyLate = (
         await tx.query(
-          "SELECT payment_id FROM platform_invoices WHERE subscription_id=$1 AND status='OVERDUE'",
+          "SELECT payment_id FROM platform_invoices WHERE subscription_id=$1 AND status='OVERDUE' AND financial_verified",
           [id],
         )
       ).rows.map((i) => i.payment_id)
-      await applyInvoices(tx, provider, row, items)
-      if (row.method && !row.converted && initial.length === 1)
+      const imported = await applyInvoices(tx, provider, row, items, state.value)
+      if(imported.problem) rateProblem=true
+      if (row.method && !row.converted && initial.length === 1 && imported.eligible.has(initial[0].id))
         await tx.query(
           'INSERT INTO platform_initial_invoices(reference,payment_id) VALUES($1,$2) ON CONFLICT(reference) DO NOTHING',
           [row.reference, initial[0].id],
@@ -520,6 +553,7 @@ export async function reconcile(
         const paid = initial[0]
         if (
           initial.length === 1 &&
+          imported.eligible.has(paid.id) &&
           paid.value === row.cents &&
           invoiceMethodMatches(row.method, paid) &&
           ['RECEIVED', 'CONFIRMED'].includes(paid.status) &&

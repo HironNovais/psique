@@ -553,7 +553,12 @@ test('Preço vigente e contratação Pix no limite exato, perda de resposta, pro
   await sync()
   assert.equal(await blocked(), true)
   bill.id = original
-  // A primeira resposta divergente não deve constituir prova de conversão.
+  // Desaparecer da listagem não prova a retirada da cobrança divergente.
+  await sync()
+  assert.equal(await blocked(), true)
+  const disputed = { ...bill, id:'pay_new', status:'REFUNDED' }
+  fake.invoices.get('sub_test1')!.push(disputed)
+  // Somente a prova canônica do desfecho permite recuperar o contrato.
   await sync()
   assert.equal(await blocked(), false)
   assert.equal((await setPrice(1, '134')).statusCode, 409) // sem atalho imediato após o preço inicial

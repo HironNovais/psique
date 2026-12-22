@@ -210,7 +210,7 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
   const count = async () => (await db.query('SELECT * FROM platform_events')).rowCount
   assert.equal(await count(), 0)
   first.status = 'OVERDUE'
-  bills.push({ ...first, id: 'pay_second', invoiceUrl: 'https://example.test/i/evil' })
+  bills.push({ ...first, id: 'pay_second', dueDate: '2032-04-12', status: 'PENDING', invoiceUrl: 'https://example.test/i/evil' })
   const post = () => webhook('evt_1', 'PAYMENT_OVERDUE', notice)
   const both = await Promise.all([post(), post()])
   assert.deepEqual(
@@ -274,6 +274,11 @@ test('Fluxo A isolado, reserva concorrente, conciliação, suspensão e pagament
   const blocked = (await data(restricted)).accounts[0]
   assert.equal(blocked.billing_blocked, true)
   assert.equal(blocked.invoices.filter((x: { payable: boolean }) => x.payable).length, 1)
+  now = new Date('2032-04-20T12:00Z')
+  bills[1].status = 'OVERDUE'
+  await webhook('evt_second_overdue','PAYMENT_OVERDUE',{payment:bills[1]})
+  await syncBilling(db,provider)
+  assert.equal((await data(restricted)).accounts[0].billing_blocked,true)
   first.status = 'RECEIVED'
   await webhook('evt_2', 'PAYMENT_RECEIVED', { payment: first })
   await syncBilling(db, provider)
@@ -652,4 +657,24 @@ test('Asaas: identificação canônica de cliente por referência ou ID e recusa
   await assert.rejects(provider.customerIdentity(ref))
   await assert.rejects(provider.customerIdentity(ref))
   await assert.rejects(provider.customerIdentity(ref, 'cus_a'))
+})
+
+test('A legado: cobrança nova de valor estranho à assinatura não é dívida nem link', async(t)=>{
+ const {provider,invoices}=fakePlatform()
+ const {app,db}=await fixture(t,false,()=>new Date('2032-03-20T12:00Z'),null,provider)
+ const office=await seedOffice(db,'legado-valor@example.test','12/75331')
+ await seedSession(db,'legado',office.id)
+ await legacy(db,provider,office.psychologist_id,13725)
+ const list=invoices.get('sub_test1')!
+ list[0].status='RECEIVED'
+ assert.equal(await reconcile(db,provider,office.psychologist_id),true)
+ list.push({...list[0],id:'pay_unexpected_value',value:500000,status:'OVERDUE',dueDate:'2032-04-12'})
+ assert.equal(await reconcile(db,provider,office.psychologist_id),false)
+ const data=(await app.inject({url:'/api/subscription',cookies:{psique:'legado'}})).json().accounts[0]
+ assert.equal(data.billing_blocked,false)
+ const row=data.invoices.find((x:{due:string})=>x.due==='2032-04-12')
+ assert.equal(row.state,'review')
+ assert.equal(row.payable,false)
+ assert.equal((await app.inject({url:'/api/subscription/invoices/'+row.id,cookies:{psique:'legado'}})).statusCode,404)
+ assert.deepEqual((await db.query("SELECT financial_verified,integrity_review FROM platform_invoices WHERE payment_id='pay_unexpected_value'")).rows,[{financial_verified:false,integrity_review:'amount'}])
 })
