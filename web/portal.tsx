@@ -1,3 +1,4 @@
+import {ReportProfile} from './verification.tsx'
 import { useToast } from './toast.tsx'
 import { ExportButton } from './export.tsx'
 import { PatientReminders } from './preferences.tsx'
@@ -177,6 +178,7 @@ function Overview({
           {data.crp && <span>CRP {data.crp}</span>}
         </div>
         <p>{dateText(data.today)}</p>
+        <ReportProfile/>
       </div>
       <div className="portalHome">
         <section className="nextSession">

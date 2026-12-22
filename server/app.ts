@@ -20,6 +20,7 @@ import type { Pool } from 'pg'
 import { z } from 'zod'
 import { staffLogin, psychologist, lead, status } from '../contracts.ts'
 import { profileRoutes } from './profile.ts'
+import { mayAdmit, registerVerificationRoutes, adminVerificationRoutes } from './verification.ts'
 import { current, hashPassword, login, tokenHash } from './auth.ts'
 
 import { billingRoutes, webhookPath } from './billing-routes.ts'
@@ -52,6 +53,8 @@ export async function createApp(
     SIGNUP_HMAC_KEY: process.env.SIGNUP_HMAC_KEY,
   },
   receiver: ReceiverConfig | null = receiverFromEnv(),
+  // Injetado explicitamente pelas fixtures; não existe configuração de ambiente para contornar revisão.
+  syntheticAdmission = false,
 ) {
   const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
   const simulation =
@@ -191,8 +194,8 @@ export async function createApp(
     async () =>
       (
         await db.query(
-          'SELECT psychologist_id, name, crp FROM office_directory WHERE active AND NOT billing_restricted(billing_blocked,billing_grace_until,$1,trial_expired(psychologist_id,$2)) ORDER BY name, crp',
-          [today(), clock()],
+          `SELECT psychologist_id, name, crp FROM office_directory WHERE active AND NOT billing_restricted(billing_blocked,billing_grace_until,$1,trial_expired(psychologist_id,$2)) AND ($3::boolean OR professional_can_admit(psychologist_id,(SELECT account_id FROM memberships WHERE organization_id=psychologist_id AND role='owner'))) ORDER BY name, crp`,
+          [today(), clock(), syntheticAdmission],
         )
       ).rows,
   )
@@ -209,8 +212,8 @@ export async function createApp(
   app.post('/api/leads', limits(15), async (req, reply) => {
     z.strictObject({}).parse(req.query)
     const data = lead.parse(req.body)
-    const result = await withCreationAccess(db, data.psychologist_id, today, clock, (tx) =>
-      receiveLead(tx, data, clock),
+    const result = await withCreationAccess(db, data.psychologist_id, today, clock, async (tx) =>
+      (await mayAdmit(tx,data.psychologist_id,null,syntheticAdmission)) ? receiveLead(tx, data, clock) : null,
     )
     if (!result)
       return reply
@@ -224,6 +227,7 @@ export async function createApp(
 
   await recoveryRoutes(app, db, mail, delivery.key, clock)
   profileRoutes(app, db, mail, delivery.key, clock, signup.SIGNUP_HMAC_KEY)
+  registerVerificationRoutes(app,db,clock)
   app.post('/api/login', limits(10), async (req, reply) => {
     const data = staffLogin.parse(req.body)
     const token = await login(db, data.email, data.password, data.factor, delivery.key, clock())
@@ -273,6 +277,7 @@ export async function createApp(
     mail.minutes,
     today,
     clock,
+    syntheticAdmission,
   )
   signupRoutes(app, db, mail, clock, delivery.key, signup)
   teamRoutes(
@@ -322,11 +327,11 @@ export async function createApp(
     async (req, reply) => (await authorize(req, reply, 'owner'))?.organization_id,
   )
   await billingRoutes(app, db, platform, authorize, clock, zone)
-  const care = careAccess(app, db, (req, reply) => authorize(req, reply, 'profile'), clock, zone)
+  const care = careAccess(app, db, (req, reply) => authorize(req, reply, 'profile'), clock, zone, syntheticAdmission)
   await googleRoutes(app, db, care, google, clock)
   await portalRoutes(app, db, mail, clock, zone, care)
   exportRoutes(app, db, clock, zone, mail)
-  await clinicRoutes(app, db, care, clock, zone, simulation, mail.receiverMode)
+  await clinicRoutes(app, db, care, clock, zone, simulation, mail.receiverMode, syntheticAdmission)
   app.get('/api/me', async (req, reply) => {
     const user = await authorize(req, reply, 'profile')
     if (!user) return
@@ -385,6 +390,7 @@ export async function createApp(
         await authorize(req, reply, 'admin')
       })
       signupReviewRoutes(admin, db, clock)
+      adminVerificationRoutes(admin,db,clock,delivery.key)
       admin.get(
         '/psychologists',
         async () =>

@@ -26,6 +26,7 @@ export async function fixture(
     delivery?: (local: Delivery) => Delivery
     minutes?: number
     beforeOrganizations?: boolean
+    enforceVerification?: boolean
     signup?: import('../server/signup.ts').SignupSettings
   } = {},
 ) {
@@ -52,6 +53,7 @@ export async function fixture(
     settings.simulation ?? 'false',
     settings.signup ?? {},
     settings.receiver ?? null,
+    !settings.enforceVerification,
   )
   await db.query('CREATE SCHEMA ' + schema)
   t.after(async () => {

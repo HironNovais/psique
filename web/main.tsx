@@ -1,3 +1,4 @@
+import {ReportProfile} from './verification.tsx'
 import { useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ToastProvider, useToast } from './toast.tsx'
@@ -55,6 +56,7 @@ function ContactForm() {
   if (!data.length)
     return <p role="status">No momento, não há profissionais disponíveis para receber contatos.</p>
   return (
+    <>
     <form
       key={submission}
       noValidate
@@ -129,6 +131,8 @@ function ContactForm() {
         {form.pending ? 'Enviando…' : 'Enviar contato'}
       </button>
     </form>
+    {office&&<ReportProfile office={office} key={office}/>}
+    </>
   )
 }
 

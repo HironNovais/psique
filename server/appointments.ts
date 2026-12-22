@@ -1,3 +1,4 @@
+import { mayAdmit, reviewMessage } from './verification.ts'
 import { lockCare, type AuthorizeCare, type Scope } from './care.ts'
 import { mayCreate } from './db.ts'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
@@ -214,6 +215,7 @@ export async function appointmentRoutes(
   authorize: AuthorizeCare,
   clock: () => Date,
   zone: string,
+  syntheticAdmission = false,
 ) {
   const day = new Intl.DateTimeFormat('sv-SE', {
     timeZone: zone,
@@ -383,6 +385,7 @@ export async function appointmentRoutes(
       await lockCare(client, scope, req)
       if (req.method === 'POST' && !(await mayCreate(client, owner, day.format(clock()), clock())))
         throw new BookingError('Regularize a assinatura para criar consultas.', undefined, 403)
+      if(req.method==='POST' && !(await mayAdmit(client,owner,scope.professional,syntheticAdmission)))throw new BookingError(reviewMessage,undefined,403)
       const result =
         req.method === 'PATCH'
           ? await changeStatus(client, scope, clock, req)

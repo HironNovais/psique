@@ -1,4 +1,5 @@
 import { mayCreate } from './db.ts'
+import {mayAdmit,reviewMessage} from './verification.ts'
 import { contactCount } from './leads.ts'
 import { careWrite, type AuthorizeCare, type Scope } from './care.ts'
 import { appointmentRoutes } from './appointments.ts'
@@ -47,8 +48,9 @@ export async function clinicRoutes(
   zone: string,
   simulation: boolean,
   receiverMode: 'sandbox' | 'production' | null,
+  syntheticAdmission = false,
 ) {
-  await appointmentRoutes(app, db, authorize, clock, zone)
+  await appointmentRoutes(app, db, authorize, clock, zone, syntheticAdmission)
   app.get('/api/summary', async (req, reply) => {
     const scope = await authorize(req, reply)
     if (!scope) return
@@ -189,6 +191,7 @@ export async function clinicRoutes(
         ))
       )
         return null
+      if(!(await mayAdmit(tx,scope.org,scope.professional,syntheticAdmission)))return 'review' as const
       return tx.query(
         `INSERT INTO patients(psychologist_id,professional_id,name,email,frequency,fee_cents,registration,source_lead_id)
      SELECT $1,$2,$3,$4,$5,$6,jsonb_strip_nulls($7::jsonb),$8
@@ -211,6 +214,7 @@ export async function clinicRoutes(
     })
     if (!result)
       return reply.code(403).send({ message: 'Regularize a assinatura para cadastrar pacientes.' })
+    if(result==='review') return reply.code(403).send({message:reviewMessage})
     if (!result.rowCount)
       return reply.code(409).send({ message: 'Contato alterado ou indisponível. Reabra a ficha.' })
     return reply.code(201).send(result.rows[0])

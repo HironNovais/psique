@@ -314,3 +314,8 @@
     text-align: center;
   }
 }
+.reportProfile { margin-block: 1rem; overflow-wrap: anywhere; }
+.reportProfile form { display:grid; gap:.75rem; margin-block:12px; }
+.verificationInfo { display:grid; grid-template-columns:minmax(100px,1fr) minmax(0,1fr); gap:8px; }
+.verificationInfo dd { margin:0; font-weight:600; overflow-wrap:anywhere; }
+.reportProfile .reportLink { background:transparent; color:inherit; text-decoration:underline; font-size:13px; padding:6px; min-height:32px; border:0; }

@@ -22,7 +22,7 @@ export type AuthorizeCare = (req: FastifyRequest, reply: FastifyReply) => Promis
 const denied = () => Object.assign(new Error('Escopo clínico indisponível'), { statusCode: 403 })
 const directory = `SELECT p.account_id AS id,p.display_name AS name,
  (m.active AND a.active AND m.role IN ('owner','professional')) AS active,
- p.account_id=s.account_id AS self
+ p.account_id=s.account_id AS self,professional_can_admit(p.organization_id,p.account_id) AS verified_admission
  FROM professional_profiles p JOIN memberships m USING(organization_id,account_id)
  JOIN accounts a ON a.id=m.account_id
  JOIN sessions s ON s.organization_id=p.organization_id AND s.token_hash=$2
@@ -36,6 +36,7 @@ export function careAccess(
   profile: Actor,
   clock: () => Date,
   zone: string,
+  syntheticAdmission = false,
 ): AuthorizeCare {
   app.get('/api/care', async (req, reply) => {
     const actor = await profile(req, reply)
@@ -59,7 +60,7 @@ export function careAccess(
     )
     if (!office) throw denied()
     return {
-      choices: rows.filter((r) => r.active || actor.membership_role === 'owner'),
+      choices: rows.filter((r) => r.active || actor.membership_role === 'owner').map(({verified_admission,...r})=>({...r,can_admit:r.active&&(syntheticAdmission||verified_admission)})),
       restricted: office.restricted,
       zone: office.calendar_zone ?? zone,
     }

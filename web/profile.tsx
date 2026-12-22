@@ -1,3 +1,4 @@
+import { Verification } from './verification.tsx'
 import { useState, useRef, type ReactNode } from 'react'
 import { ShieldCheck, UserRound, Building2, KeyRound, Mail, Smartphone, Camera } from 'lucide-react'
 import { useForm, useLinkToken, useData, Load, Feedback, Brand } from './common.tsx'
@@ -503,6 +504,7 @@ export function MyProfile() {
       </p>
       <Personal key={data.profile_revision} data={data} refresh={after} />
       <Email key={data.pending_email?.expires_at ?? data.email} data={data} refresh={after} />
+      {data.activity==='psychology' && <Verification key={data.identity_revision}/>}
       {data.organization && (
         <Organization key={data.organization.profile_revision} data={data} refresh={after} />
       )}

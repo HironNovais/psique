@@ -43,6 +43,7 @@ import { Billing } from './billing.tsx'
 import { SignupReviews, TrialNotice, trialText } from './signup.tsx'
 import { Team } from './team.tsx'
 import { Integrations, MeetingDialog } from './google.tsx'
+import { ProfessionalReviews } from './verification.tsx'
 import { MyProfile } from './profile.tsx'
 import { Preferences } from './preferences.tsx'
 import { Settings } from './settings.tsx'
@@ -68,7 +69,7 @@ const navigation = [
 ]
 type Directory = {
   zone: string
-  choices: { id: string; name: string; active: boolean; self: boolean }[]
+  choices: { id: string; name: string; active: boolean; self: boolean; can_admit:boolean }[]
   restricted: boolean
 }
 function accessible(profile: Profile, title: string) {
@@ -590,6 +591,7 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
       {creating && <NewAccount close={close} save={saved} />}
       <Feedback error={failure} />
       <SignupReviews />
+      <ProfessionalReviews />
       <Records
         title="Lista de consultórios"
         columns={['Consultório', 'CRP', 'Plano', 'Situação', 'Ação']}
@@ -658,7 +660,7 @@ export function Panel() {
   const staffPage = staff && accessible(profile, section.title) && section.title !== 'Contatos'
   const staffContactsPage = staff && !staffPage
   const directory = useData<Directory>(
-    clinical || (staffContactsPage && !coordinator) ? 'care' : null,
+    clinical || (staffContactsPage && !coordinator) || (!!profile && profile.role==='psychologist' && location.pathname==='/painel') ? 'care' : null,
     0,
     true,
   )
@@ -669,6 +671,8 @@ export function Panel() {
   )
   const readOnly = clinical && !selectedProfessional?.active
   const restricted = profile?.billing_blocked || !!directory.data?.restricted
+  const verificationRestricted = (clinical || (staffContactsPage && !coordinator) || (!!profile && profile.role==='psychologist' && location.pathname==='/painel')) && selectedProfessional?.can_admit!==true
+  const creationRestricted = restricted || verificationRestricted
   const professional = clinical
     ? !!selectedProfessional && (!staff || !!selected)
     : profile?.role === 'psychologist'
@@ -892,7 +896,7 @@ export function Panel() {
                   <button
                     ref={add}
                     className="secondary"
-                    disabled={restricted || !summary.data || (showPatients && !listing.data)}
+                    disabled={creationRestricted || !summary.data || (showPatients && !listing.data)}
                     onClick={() => setCreating(true)}
                   >
                     <UserPlus />
@@ -901,7 +905,7 @@ export function Panel() {
                 )}
                 <button
                   className="primary"
-                  disabled={restricted || !schedule.data || !summary.data}
+                  disabled={creationRestricted || !schedule.data || !summary.data}
                   onClick={() => open({ type: 'new' })}
                 >
                   <Plus />
@@ -912,6 +916,7 @@ export function Panel() {
           </div>
         </header>
         <main>
+          {selectedProfessional && !selectedProfessional.can_admit && <p className="notice">Novas admissões e consultas para {selectedProfessional.name} aguardam revisão do registro e da identidade. Atendimentos e pagamentos existentes continuam disponíveis. {selectedProfessional.self?<a href="/painel/perfil">Conferir Meu Perfil</a>: 'Procure o profissional responsável.'}</p>}
           {profile.profile_incomplete && !profilePage && location.pathname === '/painel' && (
             <section className="card profilePrompt">
               <div>
@@ -930,7 +935,7 @@ export function Panel() {
               feed={leads}
               readOnly={profile.membership_role === 'professional'}
               convert={coordinator ? undefined : convert}
-              disabled={restricted || !selectedProfessional?.active}
+              disabled={creationRestricted || !selectedProfessional?.active}
             />
           ) : admin && finance ? (
             <Billing admin />
@@ -1068,7 +1073,7 @@ export function Panel() {
                 <Contacts
                   feed={leads}
                   convert={convert}
-                  disabled={restricted || readOnly || !summary.data}
+                  disabled={creationRestricted || readOnly || !summary.data}
                 />
               ) : clinical && !directory.data ? (
                 <Load error={directory.error} />
@@ -1099,7 +1104,7 @@ export function Panel() {
                       )
                     }}
                     query={query}
-                    create={restricted ? undefined : () => setCreating(true)}
+                    create={creationRestricted ? undefined : () => setCreating(true)}
                     edit={setEditing}
                     remove={(person) => changed(person, 'delete')}
                   />
@@ -1127,7 +1132,7 @@ export function Panel() {
                 <Load error={schedule.error} />
               ) : onAgenda ? (
                 <Agenda
-                  restricted={restricted}
+                  restricted={creationRestricted}
                   coordinator={coordinator}
                   personal={!clinical || selectedProfessional?.self}
                   readOnly={readOnly}

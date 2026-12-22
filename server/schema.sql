@@ -1568,3 +1568,100 @@ BEGIN
  END IF;
 END $$;
 CREATE TABLE IF NOT EXISTS account_security_events (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,account_id uuid NOT NULL REFERENCES accounts(id),action text NOT NULL CHECK(action IN ('profile','organization','email_requested','email_confirmed','password','revoke_session','totp_enabled','totp_disabled','password_reset')),occurred_at timestamptz NOT NULL DEFAULT clock_timestamp());
+
+-- Revisão profissional é por vínculo, não suspensão do consultório.
+CREATE OR REPLACE FUNCTION crp_key(value text) RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $$
+ SELECT split_part(value,'/',1)||'/'||coalesce(nullif(ltrim(split_part(value,'/',2),'0'),''),'0')
+$$;
+CREATE INDEX IF NOT EXISTS professional_crp_key_lookup ON professional_profiles(crp_key(crp)) WHERE crp IS NOT NULL;
+CREATE OR REPLACE FUNCTION prevent_registry_alias() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+  IF OLD.activity='psychology' AND NEW.activity<>'psychology' THEN
+   RAISE EXCEPTION 'Atividade regulamentada não pode ser alterada para contornar revisão' USING ERRCODE='23514';
+  END IF;
+  IF OLD.crp IS NOT DISTINCT FROM NEW.crp THEN RETURN NEW; END IF;
+ END IF;
+ IF NEW.crp IS NOT NULL THEN
+  PERFORM pg_advisory_xact_lock(hashtextextended(crp_key(NEW.crp),2));
+  IF EXISTS(SELECT FROM professional_profiles p WHERE p.account_id<>NEW.account_id AND p.crp IS NOT NULL AND crp_key(p.crp)=crp_key(NEW.crp)) THEN
+   RAISE EXCEPTION 'CRP já cadastrado' USING ERRCODE='23505',CONSTRAINT='professional_profiles_crp_key';
+  END IF;
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER professional_registry_alias BEFORE INSERT OR UPDATE OF crp,activity ON professional_profiles FOR EACH ROW EXECUTE FUNCTION prevent_registry_alias();
+CREATE TABLE IF NOT EXISTS professional_verifications (
+ organization_id uuid NOT NULL,
+ professional_id uuid NOT NULL,
+ identity_revision integer NOT NULL CHECK(identity_revision>0),
+ membership_revision integer NOT NULL CHECK(membership_revision>0),
+ version integer NOT NULL DEFAULT 1 CHECK(version>0),
+ requested_at timestamptz NOT NULL,
+ registry text NOT NULL DEFAULT 'pending' CHECK(registry IN ('pending','active','inactive','divergent')),
+ identity text NOT NULL DEFAULT 'pending' CHECK(identity IN ('pending','confirmed','divergent')),
+ source_state text NOT NULL DEFAULT 'unchecked' CHECK(source_state IN ('unchecked','available','unavailable')),
+ state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','decided')),
+ reviewed_at timestamptz,
+ reviewed_by uuid REFERENCES accounts(id),
+ reason text CHECK(reason IN ('matched','inactive','registry_mismatch','identity_mismatch','identity_pending','source_unavailable','review_requested','risk_confirmed')),
+ PRIMARY KEY(organization_id,professional_id),
+ FOREIGN KEY(organization_id,professional_id) REFERENCES professional_profiles(organization_id,account_id),
+ CHECK ((reviewed_at IS NULL)=(reviewed_by IS NULL)),
+ CHECK ((reviewed_at IS NULL)=(reason IS NULL)),
+ CHECK (state<>'decided' OR reviewed_at IS NOT NULL)
+);
+CREATE TABLE IF NOT EXISTS professional_review_events (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ organization_id uuid NOT NULL,
+ professional_id uuid NOT NULL,
+ version integer NOT NULL CHECK(version>0),
+ identity_revision integer NOT NULL CHECK(identity_revision>0),
+ membership_revision integer NOT NULL CHECK(membership_revision>0),
+ actor_id uuid NOT NULL REFERENCES accounts(id),
+ action text NOT NULL CHECK(action IN ('submitted','reviewed')),
+ registry text NOT NULL CHECK(registry IN ('pending','active','inactive','divergent')),
+ identity text NOT NULL CHECK(identity IN ('pending','confirmed','divergent')),
+ source_state text NOT NULL CHECK(source_state IN ('unchecked','available','unavailable')),
+ reason text,
+ occurred_at timestamptz NOT NULL,
+ UNIQUE(organization_id,professional_id,version),
+ FOREIGN KEY(organization_id,professional_id) REFERENCES professional_profiles(organization_id,account_id)
+);
+CREATE OR REPLACE FUNCTION professional_can_admit(org uuid, target uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT coalesce((SELECT a.active AND m.active AND m.role IN ('owner','professional') AND
+  (p.activity<>'psychology' OR (a.email_verified_at IS NOT NULL AND v.identity_revision=a.identity_revision AND v.membership_revision=m.revision AND v.registry='active' AND v.identity='confirmed' AND p.crp IS NOT NULL AND NOT EXISTS(SELECT FROM professional_profiles x WHERE x.account_id<>p.account_id AND x.crp IS NOT NULL AND crp_key(x.crp)=crp_key(p.crp))))
+ FROM professional_profiles p JOIN memberships m USING(organization_id,account_id)
+ JOIN accounts a ON a.id=p.account_id LEFT JOIN professional_verifications v ON v.organization_id=p.organization_id AND v.professional_id=p.account_id
+ WHERE p.organization_id=org AND p.account_id=target),false)
+$$;
+CREATE OR REPLACE VIEW verification_directory AS
+ SELECT p.organization_id,p.account_id AS professional_id,p.display_name,p.activity,p.crp,a.name AS legal_name,
+  (a.email_verified_at IS NOT NULL) AS email_confirmed,a.identity_revision,m.revision AS membership_revision,
+  (m.active AND a.active AND m.role IN ('owner','professional')) AS active,
+  coalesce(v.version,0) AS version,v.requested_at,v.reviewed_at,v.reviewed_by,
+  CASE WHEN v.professional_id IS NULL THEN 'not_sent' WHEN v.identity_revision<>a.identity_revision OR v.membership_revision<>m.revision THEN 'review_required' ELSE v.state END AS state,
+  CASE WHEN v.identity_revision=a.identity_revision AND v.membership_revision=m.revision THEN v.registry ELSE 'pending' END AS registry,
+  CASE WHEN v.identity_revision=a.identity_revision AND v.membership_revision=m.revision THEN v.identity ELSE 'pending' END AS identity,
+  CASE WHEN v.identity_revision=a.identity_revision AND v.membership_revision=m.revision THEN v.source_state ELSE 'unchecked' END AS source_state,
+  CASE WHEN v.identity_revision=a.identity_revision AND v.membership_revision=m.revision THEN v.reason END AS reason,
+  EXISTS(SELECT FROM professional_profiles x WHERE x.account_id<>p.account_id AND x.crp IS NOT NULL AND crp_key(x.crp)=crp_key(p.crp)) AS registry_conflict,
+  professional_can_admit(p.organization_id,p.account_id) AS can_admit
+ FROM professional_profiles p JOIN memberships m USING(organization_id,account_id) JOIN accounts a ON a.id=p.account_id
+ LEFT JOIN professional_verifications v ON v.organization_id=p.organization_id AND v.professional_id=p.account_id;
+CREATE TABLE IF NOT EXISTS professional_reports (
+ id uuid PRIMARY KEY DEFAULT gen_random_uuid(),organization_id uuid NOT NULL,professional_id uuid NOT NULL,
+ source text NOT NULL CHECK(source IN ('public','patient')),category text NOT NULL CHECK(category IN ('registry','identity','presentation','other')),
+ detail text NOT NULL DEFAULT '' CHECK(length(detail)<=200),report_day date NOT NULL, fingerprint text NOT NULL,
+ created_at timestamptz NOT NULL,handled_at timestamptz,handled_by uuid REFERENCES accounts(id),
+ FOREIGN KEY(organization_id,professional_id) REFERENCES professional_profiles(organization_id,account_id),
+ UNIQUE(organization_id,professional_id,report_day,fingerprint), CHECK((handled_at IS NULL)=(handled_by IS NULL))
+);
+CREATE INDEX IF NOT EXISTS professional_reports_pending ON professional_reports(created_at DESC) WHERE handled_at IS NULL;
+-- A decisão corrente pode evoluir, mas o registro de revisão não é regravado.
+CREATE OR REPLACE FUNCTION preserve_professional_review() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ RAISE EXCEPTION 'Histórico de revisão imutável' USING ERRCODE='23514';
+END $$;
+CREATE OR REPLACE TRIGGER preserve_professional_review_event BEFORE UPDATE OR DELETE ON professional_review_events
+ FOR EACH ROW EXECUTE FUNCTION preserve_professional_review();

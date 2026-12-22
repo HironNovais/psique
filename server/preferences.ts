@@ -94,6 +94,7 @@ export function preferenceRoutes(
   minutes: number,
   today: () => string,
   clock: () => Date,
+  syntheticAdmission = false,
 ) {
   const settings = projection + ',portal_brand,reminders,minutes,revision'
   app.get(
@@ -106,8 +107,8 @@ export function preferenceRoutes(
         rows: [result],
       } = await db.query(
         `SELECT ${projection} FROM office_directory o LEFT JOIN office_preferences s ON s.organization_id=o.psychologist_id
-   WHERE o.psychologist_id=$1 AND active AND NOT billing_restricted(billing_blocked,billing_grace_until,$2,trial_expired(o.psychologist_id,$3))`,
-        [id, today(), clock()],
+   WHERE o.psychologist_id=$1 AND active AND NOT billing_restricted(billing_blocked,billing_grace_until,$2,trial_expired(o.psychologist_id,$3)) AND ($4::boolean OR professional_can_admit(o.psychologist_id,(SELECT account_id FROM memberships WHERE organization_id=o.psychologist_id AND role='owner')))`,
+        [id, today(), clock(), syntheticAdmission],
       )
       if (!result) return reply.code(404).send({ message: 'Consultório indisponível.' })
       return { appearance: result.palette ? result : null }
