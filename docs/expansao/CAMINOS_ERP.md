@@ -43,6 +43,8 @@ Preservar Node.js/Fastify/TypeScript/React/PostgreSQL/Docker Compose. Monólito 
 
 Não tornar campos de saúde, CRP, TUSS ou prontuário obrigatórios no núcleo. Cada novo segmento exige descoberta de operação, validação de requisitos e definição de escopo antes de desenvolver.
 
+**Diretriz de 22/12/2026:** separar segmento, cargo/função/permissões, profissão/ocupação, especialidade ou área de atuação e serviço ofertado. Catálogo curado por atividade, com requisitos de registro/qualificação quando aplicáveis e vínculos explícitos de prestador por unidade. Titular pode não ser prestador; secretaria com formação clínica não é profissional ofertante apenas por ter diploma. Vitrine pública exige opt-in individual (desligado por padrão), vínculo/serviço ativo, verificações e elegibilidade da organização. Filtrar somente ofertas efetivamente publicáveis de prestadores; outras verticais podem reutilizar o núcleo e optar por diretório próprio, sem exposição automática. Ver [modelagem e regras do diretório](DIRETORIO_PROFISSIONAIS.md#5-segmento-cargo-profissão-especialidade-serviço-e-publicação).
+
 ## 4. Superfícies e responsabilidades
 
 | Superfície | Acesso | Jornadas futuras a especificar |
@@ -89,7 +91,7 @@ Distinguir contratante da assinatura, cliente atendido, paciente, responsável l
 | --- | --- | --- |
 | 0 — MVP vigente | 21 itens, ampliações autorizadas, testes e homologação | Hiron confirma conclusão/aceite; checklist e evidências preservados. |
 | 1 — Fundação | Plano de migração, branch de expansão, staging, flags/licenciamento, regressão | Revisão da base, isolamento, migração reversível e paridade do agendador. |
-| 2 — Pessoas/equipes/unidades | Cadastros, vínculos, permissões e recursos | Provas de isolamento, preservação de IDs e acessos revogáveis. |
+| 2 — Pessoas/equipes/unidades | Cadastros, vínculos, permissões, recursos; taxonomia segmento/profissão/especialidade/serviço e atribuição de prestador separada de cargo | Provas de isolamento, preservação de IDs, acessos revogáveis, compatibilidade de especialidades e nenhum privilégio adquirido por qualificação declarada. |
 | 3 — Portal/recepção | Marca própria, usuários externos, check-in/fila, agenda multirrecurso; [diretório público e captação por profissional](DIRETORIO_PROFISSIONAIS.md) como proposta independente de TISS, depois autoagendamento se aprovado | Jornadas, isolamento, publicação, concorrência, exceções e regressão de portal existentes. |
 | 4 — Financeiro | Título/cobrança/baixa, AP/AR, caixa, conciliação, repasses, registro presencial manual | Regras e conciliação verificadas; invariantes A–D e sem custódia. |
 | 5 — Clínico | Registros por especialidade, documentos e assinatura conforme exigências verificadas | Validação profissional/legal, acesso e auditoria. |
