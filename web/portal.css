@@ -41,8 +41,7 @@
   width: 24px;
   height: 24px;
 }
-.activation h1,
-.welcome h1 {
+.activation h1 {
   margin-top: 4px;
 }
 .activation > div > p {
@@ -104,15 +103,6 @@
 .portal h1 {
   font-size: 24px;
 }
-.welcome {
-  border-radius: 20px;
-  background: linear-gradient(115deg, var(--dark), var(--action));
-  color: white;
-  padding: 24px 30px;
-  box-shadow: var(--glow);
-}
-.welcome .eyebrow,
-.careProvider,
 .homeHeading h2,
 .sessionMeta,
 .sessionMeta span,
@@ -120,35 +110,6 @@
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.welcome .eyebrow {
-  color: white;
-}
-.portal .welcome h1 {
-  font-size: 30px;
-  line-height: 1.2;
-}
-.careProvider {
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  width: fit-content;
-  font-size: 12px;
-  border: 1px solid #ffffff47;
-  background: #1e134620;
-  padding: 8px 14px;
-  border-radius: 12px;
-  margin-block: 16px;
-}
-.welcome p {
-  color: white;
-  font-style: italic;
-  font-size: 13px;
-}
-.portalHome {
-  display: grid;
-  grid-template-columns: minmax(0, 2.1fr) minmax(248px, 1fr);
-  gap: 24px 28px;
-  align-items: start;
 }
 .homeHeading {
   margin-bottom: 14px;
@@ -166,23 +127,6 @@
   padding-block: 13px;
   margin-block: -8px;
 }
-.homeSummary {
-  grid-column: 2;
-  grid-row: 1 / span 3;
-  display: grid;
-  gap: 20px;
-}
-.portalBalance,
-.profileShortcut {
-  padding: 20px;
-}
-.homeSummary h2 {
-  font-size: 14px;
-}
-.portalBalance svg {
-  color: #047857;
-}
-.balanceStatus,
 .sessionEmpty {
   display: grid;
   justify-items: center;
@@ -190,27 +134,8 @@
   text-align: center;
   gap: 6px;
 }
-.balanceStatus {
-  border: 1px solid #bbf7d0;
-  border-radius: 12px;
-  background: #f0fdf4;
-  color: #047857;
-  padding: 16px 10px;
-  font-size: 12px;
-}
-.balanceStatus.owing {
-  color: #a51439;
-  background: #fff1f2;
-  border-color: #fecdd3;
-}
-.owing strong {
-  font-size: 20px;
-}
-.balanceStatus.reviewing {
-  margin-top: 10px;
-  color: #92400e;
-  background: #fffbeb;
-  border-color: #fde68a;
+.profileShortcut {
+  padding: 20px;
 }
 .profileShortcut {
   text-align: center;
@@ -430,18 +355,6 @@
     padding: 4px;
   }
 }
-@media (max-width: 799px) {
-  .portalHome,
-  .homeSummary {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .homeSummary {
-    display: contents;
-  }
-  .profileShortcut {
-    order: 1;
-  }
-}
 @media (max-width: 639px) {
   .publicActions {
     width: 100%;
@@ -455,7 +368,6 @@
   .public header .wrap {
     flex-wrap: wrap;
   }
-  .portal .welcome h1,
   .activation h1 {
     font-size: 24px;
     line-height: 1.33;
@@ -464,12 +376,8 @@
     flex-direction: column;
     align-items: flex-start;
   }
-  .welcome,
   .sessionHighlight {
     padding: 20px;
-  }
-  .careProvider {
-    margin-block: 12px;
   }
   .sessionHighlight h3 {
     font-size: 19px;
@@ -519,4 +427,76 @@
 }
 .profileDownload {
   margin-top: 16px;
+}
+
+/* Visão Geral — composição do HTML aprovado, sem os controles do protótipo.
+   A cor configurada pelo consultório continua sendo respeitada. */
+.portalGreeting {
+  gap: 16px;
+  align-items: end;
+  flex-wrap: wrap;
+}
+.portalGreeting > div { min-width: 0; max-width: 100%; }
+.portalGreeting h1 { overflow-wrap:anywhere; font-size: 30px; margin: 4px 0; line-height: 1.2; }
+.portalGreeting p { font-size: 14px; margin: 3px 0 6px; overflow-wrap: anywhere; }
+.portalGreeting p strong { color: #1e1b2e; }
+.portalGreeting .eyebrow { color: var(--dark); }
+.portalGreeting .greetingRequest { min-height: 40px; color: #1e1b2e; }
+.greetingRequest svg { color: var(--action); }
+.portalHome { display: grid; grid-template-columns: minmax(0,1fr); gap: 24px; }
+.portalHome .nextSession, .portalHome .portalMetrics, .portalHome .portalStats { grid-column: 1; }
+.sessionHighlight {
+  background: linear-gradient(115deg,var(--action),var(--primary));
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  box-shadow: var(--glow);
+  min-height: 156px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.sessionHighlight::before,.sessionHighlight::after {
+  content:""; position:absolute; z-index:-1; border-radius:50%;
+  background: #ffffff15; pointer-events:none;
+}
+.sessionHighlight::before { width:168px; height:168px; right:-20px; top:-42px; }
+.sessionHighlight::after { width:130px; height:130px; right:-52px; bottom:-55px; }
+.sessionHighlightInfo { min-width: 0; }
+.sessionFlag { display: inline-flex; align-items:center; gap:5px; background:#ffffff26; color:white; padding:5px 10px; border-radius:999px; font-size:12px; font-weight:600; margin-bottom:12px; }
+.sessionHighlight h3 { font-size: 28px; margin-bottom:8px; overflow-wrap:anywhere; }
+.sessionHighlight .nextActions { justify-content:end; margin:0; }
+.sessionHighlight .joinMeeting { background:white; color:var(--dark); border-color:white; }
+.sessionHighlight .nextActions button { background:#ffffff18; }
+.portalMetrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:20px; }
+.portalMetric { padding:24px; min-width:0; min-height:138px; display:flex; flex-direction:column; gap:6px; }
+.metricHeading { gap:8px; align-items:center; }
+.metricHeading h2 { font-size:12px; font-weight:600; text-transform:uppercase; color:var(--muted); }
+.portalBalance:not(.portalMetricOwing) .metricHeading .icon {color:#047857;background:#d1fae5;}
+.portalMetricOwing .metricHeading h2 { color:#a51439; }
+.portalMetricOwing .metricHeading .icon { color:#a51439; background:#ffe4e6; }
+.portalGreeting .reportProfile { margin-block: 4px; }
+.metricHeading .icon { flex:none; }
+.metricHeading .metricDone { color:#047857; background:#d1fae5; }
+.metricValue { font-size:21px; letter-spacing:-.025em; overflow-wrap:anywhere; }
+.portalMetric p,.portalMetric a { font-size:12px; }
+.portalMetric a { align-self:flex-start; margin-top:auto; color:var(--dark); min-height:32px; display:inline-flex; align-items:center; gap:4px; }
+.activities .activityHeading { padding:16px 20px; border-bottom:1px solid var(--line); }
+.activities .activityHeading h2 { font-size:16px; }
+.activities .activityHeading a { font-size:12px; color:var(--dark); }
+.activities .activityHeading + .row { border-top:0; }
+.portalHome .profileShortcut { order:0; padding:20px; }
+@media(max-width:799px) {
+  .portalGreeting { align-items:start; }
+  .portalGreeting h1 { font-size:24px; line-height:1.3; }
+  .sessionHighlight { flex-direction:column; align-items:stretch; justify-content:start; gap:18px; }
+  .sessionHighlight h3 { font-size:24px; }
+  .sessionHighlight .nextActions { flex-direction:column; align-items:stretch; }
+  .portalMetrics { grid-template-columns:minmax(0,1fr); gap:16px; }
+}
+@media(max-width:359px) {
+  .portalGreeting h1 { font-size:22px; }
+  .portalMetric { padding:18px; }
+  .sessionHighlight h3 { font-size:22px; }
 }

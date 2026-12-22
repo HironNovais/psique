@@ -1,3 +1,4 @@
+import type { WorkerCycle } from './runtime-health.ts'
 import { z } from 'zod'
 import type { Pool, PoolClient } from 'pg'
 import { ExpiredGrant, meetLink, reveal, type GoogleConfig } from './google.ts'
@@ -183,13 +184,17 @@ export async function runCalendarJob(db: Pool, google: GoogleConfig, now: Date) 
   }
 }
 
-export function startCalendar(db: Pool, google: GoogleConfig, clock: () => Date) {
+export function startCalendar(db: Pool, google: GoogleConfig, clock: () => Date, cycle?: WorkerCycle) {
   let running = false
   const timer = setInterval(async () => {
     if (running) return
     running = true
     try {
-      for (let i = 0; i < 5; i++) if (!(await runCalendarJob(db, google, clock()))) break
+      const work = async () => {
+        for (let i = 0; i < 5; i++) if (!(await runCalendarJob(db, google, clock()))) break
+      }
+      if (cycle) await cycle.run(work)
+      else await work()
     } catch {
       console.error('Sincronização do Calendar interrompida.')
     } finally {
@@ -197,5 +202,5 @@ export function startCalendar(db: Pool, google: GoogleConfig, clock: () => Date)
     }
   }, 5000)
   timer.unref()
-  return () => clearInterval(timer)
+  return () => { cycle?.stop(); clearInterval(timer) }
 }

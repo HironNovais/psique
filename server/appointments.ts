@@ -409,6 +409,9 @@ export async function appointmentRoutes(
       return reply.code(req.method === 'POST' ? 201 : 200).send(result)
     } catch (error) {
       await client.query('ROLLBACK')
+      if (error && typeof error === 'object' && 'code' in error && error.code === '23P01' &&
+          'constraint' in error && error.constraint === 'appointment_no_overlap')
+        return reply.code(409).send({ message: 'Revise os campos.', code:'slot_conflict', fields: { time: ['O horário coincide com outra consulta.'] } })
       if (!(error instanceof BookingError)) throw error
       return reply.code(error.status).send({
         message: error.field ? 'Revise os campos.' : error.message,

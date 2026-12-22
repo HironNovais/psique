@@ -29,6 +29,8 @@ export function chargeFragment() {
 type Errors = Record<string, string[]>
 class RequestError extends Error {
   fields: Errors = {}
+  code?:string
+  requestId?:string
 }
 // Mantido apenas em memória, separado entre painel e portal.
 export const scopedPage = [
@@ -96,6 +98,8 @@ async function request(
     const data = await response.json()
     const error = new RequestError(data.message)
     error.fields = data.fields ?? {}
+    error.code = typeof data.code==='string'?data.code:undefined
+    error.requestId = typeof data.request_id==='string'?data.request_id:undefined
     throw error
   }
   return response

@@ -20,7 +20,7 @@ async function setup(t: TestContext, anchor = '20', febStatus = 'RECEIVED') {
     path: string,
     data?: object,
     user = 'a',
-    method: 'PUT' | 'POST' | 'GET' = data ? 'POST' : 'GET',
+    method: 'PUT' | 'POST' | 'GET' | 'PATCH' = data ? 'POST' : 'GET',
   ) =>
     app.inject({
       url: '/api/' + path,
@@ -378,3 +378,131 @@ test('Recorrência atualizada com uma fatura incerta oculta o link até a releit
   assert.equal((await acct()).invoices[0].payable, true)
   assert.equal(calls, 1)
 })
+
+test('A: agenda independente durante PUT de reajuste lento', { timeout: 15000 }, async (t) => {
+  const f = await setup(t)
+  assert.equal(
+    (
+      await f.call(
+        'availability',
+        {
+          days: [1, 2, 3, 4, 5, 6, 7],
+          starts_at: '08:00',
+          ends_at: '20:00',
+          duration: '50',
+          fee: '120',
+        },
+        'a',
+        'PUT',
+      )
+    ).statusCode,
+    200,
+  )
+  const patient = (
+    await f.db.query(
+      "INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES($1,'Pessoa','p@example.test','single','x') RETURNING id",
+      [f.a.psychologist_id],
+    )
+  ).rows[0].id
+  const booked = await f.call('appointments', {
+    date: '2032-04-01',
+    time: '09:00',
+    mode: 'online',
+    patient_id: patient,
+  })
+  assert.equal(booked.statusCode, 201, booked.body)
+  f.add('mar', '2032-03-20')
+  await f.schedule()
+  f.at('2032-03-15')
+  assert.equal((await f.accept()).statusCode, 200)
+  const original = f.p.updateSubscription
+  let arrived!: () => void, release!: () => void
+  const entered = new Promise<void>((r) => (arrived = r)),
+    barrier = new Promise<void>((r) => (release = r))
+  f.p.updateSubscription = async (id, cents) => {
+    arrived()
+    await barrier
+    return original(id, cents)
+  }
+  const ongoing = f.sync()
+  let moving: ReturnType<typeof f.call> | undefined
+  try {
+    await entered
+    moving = f.call(
+      'appointments/' + booked.json().id,
+      { date: '2032-04-01', time: '10:00', mode: 'online', revision: 1 },
+      'a',
+      'PUT',
+    )
+    let timer: NodeJS.Timeout | undefined
+    try {
+      const result = await Promise.race([
+        moving,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(Error('Agenda não concluiu antes de liberar PUT reajuste')),
+            3000,
+          )
+        }),
+      ])
+      assert.equal(result.statusCode, 200, result.body)
+      assert.equal(result.json().revision, 2)
+    } finally {
+      clearTimeout(timer)
+    }
+  } finally {
+    release()
+    await Promise.allSettled([ongoing, moving])
+  }
+  assert.equal(await ongoing, true)
+})
+
+test(
+  'A: suspensão administrativa se serializa com PUT reservado de reajuste',
+  { timeout: 15000 },
+  async (t) => {
+    const f = await setup(t)
+    f.add('mar', '2032-03-20')
+    await f.schedule()
+    f.at('2032-03-15')
+    assert.equal((await f.accept()).statusCode, 200)
+    const original = f.p.updateSubscription
+    let arrived!: () => void, release!: () => void
+    const entered = new Promise<void>((r) => (arrived = r)),
+      barrier = new Promise<void>((r) => (release = r))
+    let writes = 0
+    f.p.updateSubscription = async (id, cents) => {
+      writes++
+      arrived()
+      await barrier
+      return original(id, cents)
+    }
+    const ongoing = f.sync()
+    let suspension: ReturnType<typeof f.call> | undefined
+    try {
+      await entered
+      suspension = f.call(
+        'admin/psychologists/' + f.a.psychologist_id,
+        { active: false },
+        f.root,
+        'PATCH',
+      )
+      const result = await Promise.race([
+        suspension.then(() => true),
+        new Promise<false>((r) => setTimeout(() => r(false), 500)),
+      ])
+      assert.equal(result, false, 'Suspensão não deve passar à frente de PUT já reservado')
+    } finally {
+      release()
+      await Promise.allSettled([ongoing, suspension])
+    }
+    assert.equal(await ongoing, true)
+    assert.equal((await suspension!).statusCode, 200)
+    assert.equal(writes, 1)
+    assert.deepEqual(
+      (await f.db.query('SELECT active FROM organizations WHERE id=$1', [f.a.psychologist_id]))
+        .rows,
+      [{ active: false }],
+    )
+  },
+)

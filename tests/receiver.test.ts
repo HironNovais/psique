@@ -50,6 +50,8 @@ async function setup(t: TestContext, hosted = false) {
     ...extra,
   })
   const simple = (version: number) => ({ version, mode: 'sandbox' })
+  // Independent charge fixtures occupy distinct historical slots.
+  let visitIndex=0
   const order = async (user = 'a') => {
     const org = user === 'b' ? b.psychologist_id : a.psychologist_id
     const patient = (
@@ -65,8 +67,8 @@ async function setup(t: TestContext, hosted = false) {
     ])
     const appointment = (
       await db.query(
-        "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,now(),now()+interval '1 hour','online') RETURNING id",
-        [org, patient],
+        "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,now()-$3::int*interval '2 hours',now()-$3::int*interval '2 hours'+interval '1 hour','online') RETURNING id",
+        [org, patient, visitIndex++],
       )
     ).rows[0].id
     return {

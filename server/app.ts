@@ -1,3 +1,5 @@
+import { errorContract } from './error-contract.ts'
+import { RuntimeHealth, runtimeHealthReport } from './runtime-health.ts'
 import { platformPayerTag } from './platform-payer.ts'
 import { receivingRoutes } from './receiver-orders.ts'
 import { receiverHook } from './receiver-hooks.ts'
@@ -18,7 +20,7 @@ import type { Socket } from 'node:net'
 import { resolve } from 'node:path'
 import { readFile, readdir } from 'node:fs/promises'
 import type { Pool, PoolClient } from 'pg'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { transaction } from './owner-access.ts'
 import { z } from 'zod'
 import { staffLogin, psychologist, lead, status } from '../contracts.ts'
@@ -75,7 +77,10 @@ export async function createApp(
       ? { config: receiver, platform }
       : null
   const mail = createMail(db, delivery, clock, zone, simulation, platform?.mode ?? null, receiving)
-  const app = Fastify({ bodyLimit: 8192 })
+  const app = Fastify({ bodyLimit: 8192, requestIdHeader:false, genReqId:()=>randomUUID() })
+  errorContract(app)
+  const health = new RuntimeHealth({ mail: true, billing: !!platform, calendar: !!google, receiver: !!receiving })
+  app.decorate('runtimeHealth', health)
   // No Node 24, closeIdleConnections não alcança pré-conexões TCP sem
   // primeiro pedido. Preserve inclusive cabeçalhos parcialmente recebidos.
   const fresh = new Set<Socket>()
@@ -121,7 +126,7 @@ export async function createApp(
         return reply
           .code(409)
           .header('X-Psique-Refresh', '1')
-          .send({ message: 'A sessão mudou em outra aba. Reabra o formulário.' })
+          .send({ message: 'A sessão mudou em outra aba. Reabra o formulário.',code:'session_changed' })
       if (route === '/api/me' || route === '/api/portal/me')
         reply.header('X-Psique-Context', context)
     }
@@ -149,12 +154,12 @@ export async function createApp(
       if (error instanceof z.ZodError) {
         return reply
           .code(400)
-          .send({ message: 'Revise os campos.', fields: z.flattenError(error).fieldErrors })
+          .send({ message: 'Revise os campos.', code:'validation', fields: z.flattenError(error).fieldErrors })
       }
       if (error.constraint === 'patient_cpf_locked')
-        return reply.code(409).send({ message: 'O CPF já foi registrado e não pode ser alterado.' })
+        return reply.code(409).send({ message: 'O CPF já foi registrado e não pode ser alterado.',code:'immutable_identity' })
       if (error.constraint === 'patient_source_lead')
-        return reply.code(409).send({ message: 'Este contato já foi convertido em paciente.' })
+        return reply.code(409).send({ message: 'Este contato já foi convertido em paciente.',code:'already_converted' })
       if (
         error.code === '23505' &&
         ['accounts_email_key', 'professional_profiles_crp_key', 'unique_patient_email'].includes(
@@ -164,7 +169,7 @@ export async function createApp(
         const field = error.constraint === 'professional_profiles_crp_key' ? 'crp' : 'email'
         return reply
           .code(409)
-          .send({ message: 'Revise os campos.', fields: { [field]: ['Já cadastrado.'] } })
+          .send({ message: 'Revise os campos.', code:'duplicate', fields: { [field]: ['Já cadastrado.'] } })
       }
       if (
         error.code === '23503' &&
@@ -173,6 +178,7 @@ export async function createApp(
         return reply
           .code(409)
           .send({
+            code:'linked_history',
             message:
               'Não é possível excluir este paciente. Há consultas vinculadas, inclusive no histórico.',
           })
@@ -429,6 +435,20 @@ export async function createApp(
         await authorize(req, reply, 'admin')
       })
       signupReviewRoutes(admin, db, clock)
+      admin.get('/runtime-health', limits(30), async (req, reply) => {
+        z.strictObject({}).parse(req.query)
+        const report = await transaction(db, async (tx) => {
+          await tx.query("SET LOCAL statement_timeout='2s'; SET LOCAL lock_timeout='1s'")
+          if (!(await adminSession(tx, req))) return
+          return runtimeHealthReport(tx, health, {
+            mailRoute: delivery.delivery.route ?? 'local',
+            billing: platform?.mode ?? null,
+            calendar: !!google,
+            receiver: receiving?.config.mode ?? null,
+          })
+        })
+        return report ?? reply.code(403).send({ message: 'Acesso revogado.' })
+      })
       adminVerificationRoutes(admin, db, clock, delivery.key)
       admin.get(
         '/psychologists',

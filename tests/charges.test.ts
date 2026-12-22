@@ -46,6 +46,8 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
     const owner = await seedOffice(db, 'tester' + n + '@example.test', '12/' + n)
     await seedSession(db, staff, owner.id)
     const patients = []
+    // Distinct synthetic sessions within the same professional.
+    let visitIndex = 0
     for (const m of [1, 2]) {
       const patient_id = (
         await db.query(
@@ -62,8 +64,8 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
       const appointment = async () => {
         const appointment_id = (
           await db.query(
-            `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,now(),now()+interval '1 hour','online') RETURNING id`,
-            [owner.psychologist_id, patient_id],
+            `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,now()-$3::int*interval '2 hours',now()-$3::int*interval '2 hours'+interval '1 hour','online') RETURNING id`,
+            [owner.psychologist_id, patient_id, visitIndex++],
           )
         ).rows[0].id
         return {

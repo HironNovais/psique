@@ -1134,3 +1134,118 @@ test(
     assert.equal((await f.db.query('SELECT FROM platform_conversions')).rowCount, 0)
   },
 )
+
+for (const kind of ['subscribe', 'deactivate', 'deactivate-timeout', 'cancelCheckout'] as const)
+  test('A: agenda independente durante chamada lenta ' + kind, { timeout: 15000 }, async (t) => {
+    const f = await setup(t)
+    assert.equal(
+      (
+        await f.send(
+          'availability',
+          {
+            days: [1, 2, 3, 4, 5, 6, 7],
+            starts_at: '08:00',
+            ends_at: '20:00',
+            duration: '50',
+            fee: '120',
+          },
+          'a',
+          'PUT',
+        )
+      ).statusCode,
+      200,
+    )
+    const patient = (
+      await f.db.query(
+        "INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES($1,'Pessoa','p@example.test','single','x') RETURNING id",
+        [f.a.psychologist_id],
+      )
+    ).rows[0].id
+    const booked = await f.send('appointments', {
+      date: '2032-03-01',
+      time: '09:00',
+      mode: 'online',
+      patient_id: patient,
+    })
+    assert.equal(booked.statusCode, 201, booked.body)
+    if (kind !== 'subscribe') {
+      assert.equal(
+        (await f.buy(kind === 'cancelCheckout' ? 'CREDIT_CARD' : 'BOLETO')).statusCode,
+        kind === 'cancelCheckout' ? 202 : 201,
+      )
+    }
+    const membership = await f.info()
+    let arrived!: () => void, release!: () => void
+    const entered = new Promise<void>((r) => (arrived = r)),
+      barrier = new Promise<void>((r) => (release = r))
+    if (kind === 'subscribe') {
+      const orig = f.p.subscribe
+      f.p.subscribe = async (plan) => {
+        arrived()
+        await barrier
+        return orig(plan)
+      }
+    } else if (kind === 'deactivate' || kind === 'deactivate-timeout') {
+      const orig = f.p.deactivate
+      f.p.deactivate = async (id) => {
+        arrived()
+        await barrier
+        const result = await orig(id)
+        if (kind === 'deactivate-timeout') throw Error('Timeout após inativação')
+        return result
+      }
+    } else {
+      const orig = f.p.cancelCheckout
+      f.p.cancelCheckout = async (id, ref) => {
+        arrived()
+        await barrier
+        return orig(id, ref)
+      }
+    }
+    const ongoing = kind === 'subscribe' ? f.buy('BOLETO') : f.stop(membership)
+    let moving: ReturnType<typeof f.send> | undefined
+    try {
+      await entered
+      moving = f.send(
+        'appointments/' + booked.json().id,
+        { date: '2032-03-01', time: '10:00', mode: 'online', revision: 1 },
+        'a',
+        'PUT',
+      )
+      let timer: NodeJS.Timeout | undefined
+      try {
+        const result = await Promise.race([
+          moving,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(Error('Agenda não concluiu antes de liberar ' + kind)),
+              3000,
+            )
+          }),
+        ])
+        assert.equal(result.statusCode, 200, result.body)
+        assert.equal(result.json().revision, 2)
+      } finally {
+        clearTimeout(timer)
+      }
+    } finally {
+      release()
+      await Promise.allSettled([ongoing, moving])
+    }
+    assert.equal((await ongoing).statusCode, kind === 'subscribe' ? 201 : 200)
+  })
+
+test('Aviso de conta conserva associação do destinatário e instrumento ao contrato autorizado',async t=>{
+ const f=await setup(t)
+ assert.equal((await f.buy('BOLETO')).statusCode,201)
+ const {rows:[contract]}=await f.db.query("SELECT reference,psychologist_id,subscription_id FROM platform_subscriptions WHERE psychologist_id=$1",[f.a.psychologist_id])
+ const {rows:[invoice]}=await f.db.query('SELECT payment_id,due,cents FROM platform_invoices WHERE subscription_id=$1',[contract.subscription_id])
+ const {rows:[other]}=await f.db.query("SELECT id FROM accounts WHERE email='b@example.test'")
+ const insert=(recipient:string)=>f.db.query("INSERT INTO account_notices(organization_id,recipient,reference,event,payment_id,due,cents,delivered_at) VALUES($1,$2,$3,'late',$4,$5,$6,clock_timestamp())",[contract.psychologist_id,recipient,contract.reference,invoice.payment_id,invoice.due,invoice.cents])
+ await assert.rejects(insert(other.id),{code:'23514'})
+ await insert(f.a.id)
+ await assert.rejects(f.db.query("UPDATE account_notices SET recipient=$1 WHERE recipient=$2 AND event='late'",[other.id,f.a.id]),{code:'23514'})
+ await f.db.query("UPDATE account_notices SET read_at=clock_timestamp() WHERE recipient=$1 AND event='late'",[f.a.id])
+ assert.equal((await f.db.query("SELECT FROM account_notices WHERE recipient=$1 AND event='late' AND read_at IS NOT NULL",[f.a.id])).rowCount,1)
+ await assert.rejects(f.db.query("UPDATE platform_initial_invoices SET payment_id=payment_id WHERE reference=$1",[contract.reference]),{code:'23514'})
+})

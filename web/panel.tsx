@@ -1,3 +1,4 @@
+import { RuntimeHealthPanel } from './runtime-health.tsx'
 import { useToast } from './toast.tsx'
 import { Notifications, type Inbox as NotificationFeed } from './notifications.tsx'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -588,6 +589,7 @@ function Admin({ creating, close }: { creating: boolean; close: () => void }) {
       <Feedback error={failure} />
       <SignupReviews />
       <ProfessionalReviews />
+      <RuntimeHealthPanel />
       <Records
         title="Lista de consultórios"
         columns={['Consultório', 'CRP', 'Plano', 'Situação', 'Ação']}

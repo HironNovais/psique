@@ -1,3 +1,4 @@
+import type { WorkerCycle } from './runtime-health.ts'
 import { holdActiveOffice } from './owner-access.ts'
 import { dispatcher, NotPublished } from './mail-dispatch.ts'
 export { NotPublished } from './mail-dispatch.ts'
@@ -442,14 +443,18 @@ export function createMail(
       }
   }
   const notices = () => trialNotices(db, clock())
-  function start() {
+  function start(cycle?: WorkerCycle) {
     let stopped = false
     let timer: NodeJS.Timeout
+    async function work() {
+      await reminders()
+      await notices()
+      for (let n = 0; !stopped && n < 50; n++) if (!(await run())) break
+    }
     async function tick() {
       try {
-        await reminders()
-        await notices()
-        for (let n = 0; !stopped && n < 50; n++) if (!(await run())) break
+        if (cycle) await cycle.run(work)
+        else await work()
       } catch {
         console.error('Falha ao processar a fila de mensagens.')
       }
@@ -458,6 +463,7 @@ export function createMail(
     void tick()
     return () => {
       stopped = true
+      cycle?.stop()
       clearTimeout(timer)
     }
   }

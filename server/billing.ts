@@ -1,3 +1,4 @@
+import type { WorkerCycle } from './runtime-health.ts'
 import { orderPayer, resolvePayer, bindPayer, type PayerTag } from './platform-payer.ts'
 import { billingNotices } from './notifications.ts'
 import { applyRate, reserveRate, rateJob, recordRate } from './repricing.ts'
@@ -336,10 +337,12 @@ export async function reconcile(
           })()
         : undefined
       await tx.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+      // FOR KEY SHARE protege contra suspensão (FOR UPDATE) sem impedir agenda.
+      // A trava de escrita da organização só será necessária ao aplicar o extrato.
       if (
         !(
           await tx.query(
-            'SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE' +
+            'SELECT id FROM organizations WHERE id=$1 FOR KEY SHARE' +
               (trigger === 'timer' && !writeVersion ? ' SKIP LOCKED' : ''),
             [owner],
           )
@@ -562,6 +565,9 @@ export async function reconcile(
           [id],
         )
       ).rows.map((i) => i.payment_id)
+      // Nenhuma chamada externa abaixo. Serializar a mudança local da
+      // inadimplência com a agenda, preservando a decisão de acesso vigente.
+      await tx.query('SELECT id FROM organizations WHERE id=$1 FOR NO KEY UPDATE', [owner])
       const imported = await applyInvoices(tx, provider, row, items, state.value)
       if(imported.problem) rateProblem=true
       if (row.method && !row.converted && initial.length === 1 && imported.eligible.has(initial[0].id))
@@ -721,13 +727,15 @@ export async function syncBilling(
     )
 }
 
-export function startBilling(db: Pool, provider: Platform, payerTag?: PayerTag) {
+export function startBilling(db: Pool, provider: Platform, payerTag?: PayerTag, cycle?: WorkerCycle) {
   let running = false
   const timer = setInterval(async () => {
     if (running) return
     running = true
     try {
-      await syncBilling(db, provider, () => new Date(), payerTag)
+      const work = () => syncBilling(db, provider, () => new Date(), payerTag)
+      if (cycle) await cycle.run(work)
+      else await work()
     } catch {
       console.error('Falha na conciliação das assinaturas.')
     } finally {
@@ -735,5 +743,5 @@ export function startBilling(db: Pool, provider: Platform, payerTag?: PayerTag) 
     }
   }, 5000)
   timer.unref()
-  return () => clearInterval(timer)
+  return () => { cycle?.stop(); clearInterval(timer) }
 }

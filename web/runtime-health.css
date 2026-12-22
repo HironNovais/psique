@@ -1,0 +1,48 @@
+.runtimeHealthHeading {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+}
+.runtimeHealthHeading > div {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.runtimeHealthNote {
+  margin: 12px 0;
+}
+.runtimeHealthGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  gap: 12px;
+}
+.runtimeHealthWorker {
+  border: 1px solid var(--border, #e7e2f4);
+  border-radius: 12px;
+  padding: 12px;
+  min-width: 0;
+}
+.runtimeHealthWorker h3 {
+  margin: 0 0 8px;
+}
+.runtimeHealthWorker dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px 8px;
+  margin-bottom: 0;
+  font-size: 0.88rem;
+}
+.runtimeHealthWorker dt,
+.runtimeHealthWorker dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.runtimeHealthWorker dd {
+  text-align: right;
+}
+.runtimeHealth {
+  padding: 18px;
+}
+.runtimeHealthNeutral {
+  color: var(--muted);
+  background: var(--soft);
+}

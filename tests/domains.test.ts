@@ -96,3 +96,21 @@ test('Métodos B: códigos fechados na API e persistência, rótulo V1 preservad
  await assert.rejects(db.query("UPDATE patient_charges SET method='bank_transfer' WHERE id=$1",[c.id]))
  assert.equal((await db.query('SELECT method,payment_label_v1(method) AS label FROM patient_charges WHERE id=$1',[c.id])).rows[0].label,'Dinheiro')
 })
+
+test('Guarda de histórico mantém autorização e destinatário na organização de origem',async t=>{
+ const {db}=await fixture(t)
+ const a=await seedOffice(db,'audit-a@example.test','11/7891')
+ const b=await seedOffice(db,'audit-b@example.test','11/7892')
+ const add=async(org:string,email:string)=>(await db.query("INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Fictício',$2,'single') RETURNING id",[org,email])).rows[0].id
+ const p=await add(a.psychologist_id,'pa@example.test'),q=await add(b.psychologist_id,'pb@example.test')
+ const exportAudit=(org:string,actor:string,patient:string)=>db.query("INSERT INTO export_audit(organization_id,actor_id,actor_role,scope,patient_id) VALUES($1,$2,'owner','patient',$3)",[org,actor,patient])
+ await exportAudit(a.psychologist_id,a.id,p)
+ await assert.rejects(exportAudit(a.psychologist_id,b.id,p),{code:'23514'})
+ await assert.rejects(exportAudit(a.psychologist_id,a.id,q),{code:'23514'})
+ assert.equal((await db.query('SELECT FROM export_audit')).rowCount,1)
+ // Não armazenar dados pessoais no diagnóstico nem apagar auditoria anterior.
+ await db.query("INSERT INTO account_security_events(account_id,action) VALUES($1,'profile')",[a.id])
+ await assert.rejects(db.query("UPDATE account_security_events SET action='password' WHERE account_id=$1",[a.id]))
+ await assert.rejects(db.query("DELETE FROM account_security_events WHERE account_id=$1",[a.id]))
+ assert.equal((await db.query("SELECT action FROM account_security_events WHERE account_id=$1",[a.id])).rows[0].action,'profile')
+})

@@ -18,6 +18,8 @@ const versions = [
   { version: 7, path: "./migrations/0007_legacy_cpf.sql", sha256: "d9b22d0f35dcec96f9c84cb2c187dde4532ffe3f3946b7c024de90540d49208a" },
   {version:8,path:"./migrations/0008_payment_methods.sql",sha256:"4defb710a0f38d27bfba5aa71e634975c4890a48d5e411bd5b9fe701e663d7b6"},
   {version:9,path:"./migrations/0009_platform_refunds.sql",sha256:"8d60a648a7e684f1b551f5a4a986b20a5c723ca8bec0dddd1d8e356c7c1d0dc2"},
+  {version:10,path:"./migrations/0010_tenant_integrity.sql",sha256:"94ad9a8c2843c45da87b72f9c7e4e60d502b4d5f30fd9e9bb2b98b9d0599e046"},
+  {version:11,path:"./migrations/0011_appointment_overlap.sql",sha256:"4ab6e5d91fefef6b3395aafb02068c847c32016afd880a22011f0ca1a9102d8a"},
 ] as const;
 
 const tables = (
@@ -39,7 +41,7 @@ const views =
     " ",
   );
 const functions = (
-  "guard_platform_refund payment_code payment_label_v1 advance_lead_revision valid_crp validate_professional_classification legacy_plan_guard specialty_history_guard legacy_specialty_guard registration_labels registration_keys cpf_valid valid_civil_date registration_value_valid registration_public registration_export_v1 registration_mapped registration_guard availability_windows_valid availability_rules_valid frequency_label_v1 mode_label_v1 registration_merge assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
+  "assert_scoped_record guard_platform_refund payment_code payment_label_v1 advance_lead_revision valid_crp validate_professional_classification legacy_plan_guard specialty_history_guard legacy_specialty_guard registration_labels registration_keys cpf_valid valid_civil_date registration_value_valid registration_public registration_export_v1 registration_mapped registration_guard availability_windows_valid availability_rules_valid frequency_label_v1 mode_label_v1 registration_merge assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
   "eligible_anchor enqueue_owner_notice guard_membership has_plan_access invalidate_identity invalidate_membership " +
   "invalidate_organization invoice_shared late_cycles monthly_anchor next_anchor pin_platform_customer_owner " +
   "preserve_platform_history preserve_platform_payer preserve_professional_review prevent_registry_alias price_offers " +
@@ -47,6 +49,15 @@ const functions = (
   "slot_issue stop_changed_invoice track_patient_contact track_patient_profile trial_expired trial_status unique_local"
 ).split(" ");
 const guards = [
+  ["export_audit","scoped_record","assert_scoped_record"],
+  ["account_notices","scoped_record","assert_scoped_record"],
+  ["platform_notices","scoped_record","assert_scoped_record"],
+  ["platform_initial_invoices","scoped_record","assert_scoped_record"],
+  ["receiver_history","scoped_record","assert_scoped_record"],
+  ["receiver_sharing","scoped_record","assert_scoped_record"],
+  ["team_audit","preserve_team_audit","preserve_platform_history"],
+  ["account_security_events","preserve_account_security","preserve_platform_history"],
+
   ["platform_invoices","guard_platform_refund","guard_platform_refund"],
   ["accounts","identity_status","invalidate_identity"],
   ["memberships","membership_status","invalidate_membership"],
@@ -180,6 +191,12 @@ async function assertManifest(tx: PoolClient, schema: string) {
   };
   const safeguards=await tx.query<{correct:boolean}>(safeguardProbe);
   if (!safeguards.rows[0]?.correct) throw error();
+  const schedulingProbe = {
+    text: "SELECT EXISTS(SELECT FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_index i ON i.indexrelid=c.conindid WHERE n.nspname=$1 AND t.relname='appointments' AND c.conname='appointment_no_overlap' AND c.contype='x' AND c.convalidated AND i.indisvalid AND i.indisready AND i.indisexclusion AND c.conexclop=ARRAY['=(uuid,uuid)'::regoperator::oid,'=(uuid,uuid)'::regoperator::oid,'&&(anyrange,anyrange)'::regoperator::oid] AND c.conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid=t.oid AND attname='psychologist_id'),(SELECT attnum FROM pg_attribute WHERE attrelid=t.oid AND attname='professional_id'),0::smallint] AND pg_get_expr(i.indpred,t.oid)='(status = ''scheduled''::text)' AND pg_get_expr(i.indexprs,t.oid)='tstzrange(starts_at, ends_at, ''[)''::text)') AS correct",
+    values: [schema], query_timeout: 2000
+  };
+  const scheduling=await tx.query<{ correct: boolean }>(schedulingProbe);
+  if (!scheduling.rows[0]?.correct) throw error();
 }
 async function readSnapshot<T>(
   db: Pool,

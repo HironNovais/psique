@@ -1,3 +1,4 @@
+import type { RuntimeHealth } from './runtime-health.ts'
 import { platformPayerTag } from "./platform-payer.ts";
 import {
   database,
@@ -88,23 +89,35 @@ if (migrate) {
       const sync = app.hasDecorator("runReceiver")
         ? app.getDecorator<() => Promise<void>>("runReceiver")
         : null;
-      const timer = sync
-        ? setInterval(() => {
-            void sync().catch(() => console.error("Conciliação B pendente."));
+      const health = app.getDecorator<RuntimeHealth>("runtimeHealth");
+      const receiverCycle = sync ? health.start("receiver") : undefined;
+      let receiverRunning = false;
+      const timer = sync && receiverCycle
+        ? setInterval(async () => {
+            if (receiverRunning) return;
+            receiverRunning = true;
+            try {
+              await receiverCycle.run(sync);
+            } catch {
+              console.error("Conciliação B pendente.");
+            } finally {
+              receiverRunning = false;
+            }
           }, 15000)
         : undefined;
-      const stopMail = app.getDecorator<Mail>("mail").start();
+      const stopMail = app.getDecorator<Mail>("mail").start(health.start("mail"));
       const platform = platformFromEnv();
       const stopBilling = platform
-        ? startBilling(db, platform, platformPayerTag(setup.key))
+        ? startBilling(db, platform, platformPayerTag(setup.key), health.start('billing'))
         : undefined;
       const google = googleFromEnv();
       const stop = google
-        ? startCalendar(db, google, () => new Date())
+        ? startCalendar(db, google, () => new Date(), health.start('calendar'))
         : undefined;
       console.log("Psique em", url);
       async function close() {
         clearInterval(timer);
+        receiverCycle?.stop();
         stopMail();
         stopBilling?.();
         stop?.();

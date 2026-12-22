@@ -18,6 +18,9 @@ const password = z
 export const credentials = z.strictObject({ email, password })
 export const factor = z.string().trim().max(40).optional().default('')
 export const staffLogin = credentials.extend({ factor })
+export const apiErrorCode = z.enum(['validation','unauthenticated','forbidden','not_found','conflict','payload_too_large','unsupported_media','provider_refused','rate_limited','provider_unavailable','unavailable','internal','invalid_request','session_changed','duplicate','immutable_identity','already_converted','linked_history','slot_conflict'])
+export type ApiErrorCode=z.infer<typeof apiErrorCode>
+export const apiError=z.strictObject({message:z.string().min(1),code:apiErrorCode,request_id:z.uuid(),fields:z.record(z.string(),z.array(z.string())).optional()})
 export const status = z.strictObject({ active: z.boolean() })
 // CFP: 24 regionais. A validade formal do número não confirma a situação do registro.
 export const crpNumber = z.string().trim().regex(/^(0[1-9]|1[0-9]|2[0-4])\/[0-9]{1,8}$/, 'Informe a região de 01 a 24 e o número do CRP (ex. 12/12345).').refine((v) => /[1-9]/.test(v.split('/')[1] ?? ''), 'Informe um número de CRP positivo.')
@@ -691,4 +694,37 @@ export type OfficeSettings = Appearance & {
   minutes: number | null
   default_minutes: number
   revision: number
+}
+
+// Visibilidade operacional do Super Admin; sem IDs, credenciais ou dados clínicos.
+export const runtimeWorkers = ['mail', 'billing', 'calendar', 'receiver'] as const
+export type RuntimeWorker = (typeof runtimeWorkers)[number]
+export const runtimeWorkerStates = [
+  'disabled', 'not_started', 'scheduled', 'running', 'cycle_ok', 'degraded', 'stale', 'stopped',
+] as const
+export type RuntimeWorkerState = (typeof runtimeWorkerStates)[number]
+export type RuntimeWorkerReport = {
+  worker: RuntimeWorker
+  state: RuntimeWorkerState
+  last_started_at: string | null
+  last_success_at: string | null
+  last_failure_at: string | null
+  consecutive_failures: number
+}
+export type RuntimeQueueReport = {
+  worker: RuntimeWorker
+  waiting: number
+  due: number
+  review: number
+  failed: number
+  blocked: number
+  oldest_due_seconds: number | null
+  pending_events: number
+}
+export type RuntimeHealthReport = {
+  observed_at: string
+  heartbeat_scope: 'instance'
+  queue_scope: 'installation'
+  workers: RuntimeWorkerReport[]
+  queues: RuntimeQueueReport[]
 }
