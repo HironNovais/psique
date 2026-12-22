@@ -276,7 +276,7 @@ test('Término exato sem carência. Portal e agenda existente preservados, legad
     'PUT',
   )
   const input = { patient_id: id, date: '2032-03-01', time: '09:00', mode: 'Online' }
-  await call('patients/' + id + '/invite', owner, {})
+  await call('patients/' + id + '/invite', owner, { expected_email: patient.email })
   await call('portal/activate', '', {
     token: await letter('patient_invite'),
     password,

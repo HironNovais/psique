@@ -153,7 +153,7 @@ test('Backup pareado, chaves, reinicialização, trial e uso único após pg_res
       "INSERT INTO patients(psychologist_id,name,email,frequency) SELECT id,'Cliente Exemplo',$1,'Semanal' FROM organizations RETURNING id",
       [patient],
     )
-    await app.post('patients/' + p.id + '/invite', {}, 202, cookie)
+    await app.post('patients/' + p.id + '/invite', { expected_email: patient }, 202, cookie)
     // Dados sintéticos: o segundo fator e seus códigos dependem da mesma chave de instalação.
     const started = await (await app.post('profile/totp/start', { password }, 200, cookie)).json()
     const factors = await (

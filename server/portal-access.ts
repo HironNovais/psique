@@ -35,8 +35,8 @@ export async function accessRoutes(
     .max(1440)
     .parse(process.env.RESET_MINUTES ?? 30)
   // A conta sem senha só aceita convite. Após ativação, só aceita recuperação.
-  async function issue(clinic: string, target: string, request?: FastifyRequest, assigned?: Scope) {
-    const invite = !!request
+  async function issue(clinic: string, target: string, invitation?: { req: FastifyRequest; assigned: Scope; email: string }) {
+    const invite = Boolean(invitation)
     const { id, hash } = mail.issue()
     const write = (tx: Pool | PoolClient) =>
       tx.query(
@@ -44,7 +44,7 @@ export async function accessRoutes(
       UPDATE patients p SET link_hash=$3,link_expires_at=clock_timestamp()+$4*interval '1 minute',
         link_clinic_version=a.portal_version
        FROM clinics a WHERE p.psychologist_id=$1 AND a.psychologist_id=p.psychologist_id AND a.active
-       AND ${invite ? 'p.id=$2 AND p.professional_id=$7 AND p.portal_password IS NULL' : 'p.email=$2 AND p.portal_password IS NOT NULL'}
+       AND ${invite ? 'p.id=$2 AND p.professional_id=$7 AND p.portal_password IS NULL AND p.email=$8' : 'p.email=$2 AND p.portal_password IS NOT NULL'}
        RETURNING p.psychologist_id,p.id)
       INSERT INTO mail_outbox(id,kind,psychologist_id,patient_id) SELECT $5,$6,psychologist_id,id FROM recipient`,
         [
@@ -54,11 +54,11 @@ export async function accessRoutes(
           invite ? hours * 60 : reset,
           id,
           invite ? 'patient_invite' : 'patient_reset',
-          ...(assigned ? [assigned.professional] : []),
+          ...(invitation ? [invitation.assigned.professional, invitation.email] : []),
         ],
       )
     const result =
-      request && assigned ? await careWrite(db, assigned, request, write) : await write(db)
+      invitation ? await careWrite(db, invitation.assigned, invitation.req, write) : await write(db)
     if (result.rowCount) await mail.flush(id)
     return !!result.rowCount
   }
@@ -66,10 +66,10 @@ export async function accessRoutes(
     const clinic = await owner(req, reply)
     if (!clinic) return
     if (!clinic.owner) return reply.code(403).send({ message: 'Acesso restrito.' })
-    z.strictObject({}).parse(req.body ?? {})
+    const { expected_email } = z.strictObject({ expected_email: portalRecovery.shape.email }).parse(req.body ?? {})
     const { id } = z.strictObject({ id: z.uuid() }).parse(req.params)
-    if (!(await issue(clinic.org, id, req, clinic)))
-      return reply.code(409).send({ message: 'Paciente indisponível ou com acesso já ativado.' })
+    if (!(await issue(clinic.org, id, { req, assigned: clinic, email: expected_email })))
+      return reply.code(409).send({ message: 'Paciente indisponível, e-mail alterado ou acesso já ativado. Atualize a lista antes de enviar.' })
     return reply.code(202).send({ local: mail.local })
   })
   app.post(scope + '/password/request', limit(5), async (req, reply) => {

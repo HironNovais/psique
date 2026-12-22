@@ -1,5 +1,5 @@
 import { mayAdmit, reviewMessage } from './verification.ts'
-import { lockCare, type AuthorizeCare, type Scope } from './care.ts'
+import { lockCare, revalidateCare, type AuthorizeCare, type Scope } from './care.ts'
 import { mayCreate } from './db.ts'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
@@ -260,10 +260,19 @@ export async function appointmentRoutes(
       LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id AND av.professional_id=ap.professional_id
       LEFT JOIN calendar_events e ON e.psychologist_id=ap.psychologist_id AND e.professional_id=ap.professional_id AND e.appointment_id=ap.id AND ${currentEvent}
       LEFT JOIN google_connections g ON g.psychologist_id=ap.psychologist_id AND g.professional_id=ap.professional_id
-      WHERE ap.psychologist_id=$1 AND ap.professional_id=$7 AND (NOT $9::boolean OR (ap.status='scheduled' AND ap.ends_at>$3)))
+      WHERE ap.psychologist_id=$1 AND ap.professional_id=$7 AND (NOT $9::boolean OR (ap.status='scheduled' AND ap.ends_at>$3))
+      AND (NOT $6::boolean OR (
+        ap.starts_at >= (date_trunc('week',$3::timestamptz AT TIME ZONE $2) AT TIME ZONE $2)
+          - CASE WHEN unique_local(date_trunc('week',$3::timestamptz AT TIME ZONE $2),$2)
+            THEN interval '0' ELSE interval '36 hours' END
+        AND ap.starts_at < ((date_trunc('week',$3::timestamptz AT TIME ZONE $2)+interval '7 days') AT TIME ZONE $2)
+          + CASE WHEN unique_local(date_trunc('week',$3::timestamptz AT TIME ZONE $2)+interval '7 days',$2)
+            THEN interval '0' ELSE interval '36 hours' END
+      )))
      SELECT * FROM agenda WHERE NOT $6::boolean OR this_week ORDER BY date,time,id`,
         [owner, localZone, now, ...window, week, scope.professional, scope.self, scope.coordinator],
       )
+      await revalidateCare(db, scope, req)
       return {
         today: new Intl.DateTimeFormat('sv-SE', { timeZone: localZone }).format(now),
         zone: localZone,
@@ -281,6 +290,7 @@ export async function appointmentRoutes(
        AND portal_password IS NOT NULL ORDER BY name,id`,
       [scope.org, scope.professional],
     )
+    await revalidateCare(db, scope, req)
     return rows
   })
   app.post(path + '/slots', async (req, reply) => {
@@ -301,6 +311,7 @@ export async function appointmentRoutes(
        WHERE a.psychologist_id=$1 AND a.professional_id=$2`,
       [scope.org, scope.professional, zone, input.appointment_id ?? null, scope.coordinator, now],
     )
+    await revalidateCare(db, scope, req)
     if (
       !policy ||
       input.expected_zone !== policy.zone ||
@@ -366,6 +377,7 @@ export async function appointmentRoutes(
         policy.pending_start,
       ],
     )
+    await revalidateCare(db, scope, req)
     return rows
   })
   async function write(req: FastifyRequest, reply: FastifyReply) {

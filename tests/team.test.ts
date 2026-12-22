@@ -455,7 +455,7 @@ test('Sessão de proprietário revogada enquanto aguardava bloqueio não cria co
     await tx.query('SELECT id FROM organizations WHERE id=$1 FOR UPDATE', [org])
     const pending = Promise.all([
       call(path, a, invite),
-      call('patients/' + patient.id + '/invite', a, {}),
+      call('patients/' + patient.id + '/invite', a, { expected_email: patient.email }),
       call('patients', a, { name: 'Novo', frequency: 'Semanal', fee: '', email: 'n@example.test' }),
       call('appointments', a, {
         patient_id: patient.id,

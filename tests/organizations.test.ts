@@ -120,6 +120,7 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
     )
   }
   const before = await snapshot(tables)
+  for (const { record } of before[tables.indexOf('leads')]) record.revision = 1
   for (const { record } of before[tables.indexOf('patient_charges')]) record.source = 'simulation'
   for (const { record } of before[tables.indexOf('patients')])
     Object.assign(record, {

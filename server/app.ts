@@ -4,7 +4,7 @@ import { receiverHook } from './receiver-hooks.ts'
 import { receiverRoutes, receiverFromEnv, type ReceiverConfig } from './receiver.ts'
 import { notificationRoutes } from './notifications.ts'
 import { appearance, preferenceRoutes } from './preferences.ts'
-import { careAccess } from './care.ts'
+import { careAccess, revalidateMembership } from './care.ts'
 import { type SignupSettings, signupRoutes, signupReviewRoutes } from './signup.ts'
 import { teamRoutes } from './team.ts'
 import { allowed, type Permission, registerPractice, directoryFields } from './organizations.ts'
@@ -357,7 +357,9 @@ export async function createApp(
     const user = await authorize(req, reply, 'review')
     if (!user) return
     z.strictObject({}).parse(req.query)
-    return (await db.query(pendingReviews, [user.organization_id])).rows
+    const { rows } = await db.query(pendingReviews, [user.organization_id])
+    await revalidateMembership(db, req, user)
+    return rows
   })
 
   app.post('/api/leads/reviews/:id', async (req, reply) => {
@@ -380,10 +382,13 @@ export async function createApp(
     const user = await authorize(req, reply, 'contacts')
     if (!user) return
     const { count } = z.strictObject({ count: z.literal('1').optional() }).parse(req.query)
-    if (count) return (await db.query(contactCount, [user.organization_id])).rows[0]
-    return (
-      await db.query(
-        `SELECT l.id,l.name,l.email,l.phone,l.created_at,l.last_contact_at,l.legacy_review,
+    if (count) {
+      const result = (await db.query(contactCount, [user.organization_id])).rows[0]
+      await revalidateMembership(db, req, user)
+      return result
+    }
+    const { rows } = await db.query(
+        `SELECT l.id,l.name,l.email,l.phone,l.created_at,l.last_contact_at,l.legacy_review,l.revision,
            (SELECT e.message FROM lead_events e WHERE e.psychologist_id=l.psychologist_id
              AND e.lead_id=l.id AND e.message IS NOT NULL ORDER BY e.sequence DESC LIMIT 1) AS message,
            EXISTS (SELECT FROM patients p WHERE p.psychologist_id=l.psychologist_id
@@ -392,8 +397,9 @@ export async function createApp(
          FROM leads l WHERE l.psychologist_id=$1 AND l.merged_into IS NULL
          ORDER BY l.last_contact_at DESC,l.id`,
         [user.organization_id, user.membership_role, tokenHash(req.cookies.psique!)],
-      )
-    ).rows
+    )
+    await revalidateMembership(db, req, user)
+    return rows
   })
 
   async function issueActivation(tx: PoolClient, accountId: string) {

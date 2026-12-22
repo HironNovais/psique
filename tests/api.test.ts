@@ -137,18 +137,19 @@ test('Captação isolada, acesso por perfil e suspensão', async (t) => {
     const created = await request(patients, sessionA, sample)
     assert.equal(created.statusCode, 201, created.body)
     const item = patients + '/' + created.json().id
-    assert.equal((await request(item, sessionA)).json().fee_cents, 12345)
+    const detail = (await request(item, sessionA)).json()
+    assert.equal(detail.fee_cents, 12345)
     assert.equal((await request(patients, sessionA, sample)).statusCode, 409)
     assert.deepEqual((await request(patients, sessionB)).json(), [])
     assert.equal((await request(item, sessionB)).statusCode, 404)
-    assert.equal((await request(item, sessionB, sample, 'PUT')).statusCode, 404)
+    assert.equal((await request(item, sessionB, { ...sample, profile_revision: detail.profile_revision }, 'PUT')).statusCode, 404)
     assert.equal((await request(item, sessionB, {}, 'DELETE')).statusCode, 404)
     assert.equal(
       (await request(patients, sessionB, { ...sample, name: 'Paciente B' })).statusCode,
       201,
     )
     assert.equal(
-      (await request(item, sessionA, { ...sample, name: 'Nome atualizado' }, 'PUT')).json().name,
+      (await request(item, sessionA, { ...sample, name: 'Nome atualizado', profile_revision: detail.profile_revision }, 'PUT')).json().name,
       'Nome atualizado',
     )
     const hours = { days: [1, 3], starts_at: '09:00', ends_at: '12:00', duration: '50', fee: '145' }
@@ -508,7 +509,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
     y = await enroll(a, 2, '10:00'),
     z = await enroll(b, 1, '09:00')
   const invite = (user: typeof x, actor = user.clinic.staff) =>
-    call('patients/' + user.id + '/invite', actor, {})
+    call('patients/' + user.id + '/invite', actor, { expected_email: user.data.email })
   const seen = new Set<string>(await readdir(outbox))
   async function receipt(kind = 'patient_invite') {
     const files = (await readdir(outbox)).filter((f) => !seen.has(f))
@@ -687,7 +688,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   assert.equal((await consume(pending, pass, 'password/reset')).statusCode, 400)
   assert.equal((await me(sz)).statusCode, 200)
   assert.equal(
-    (await call('patients/' + z.id, b.staff, { ...z.data, email: 'another@example.test' }, 'PUT'))
+    (await call('patients/' + z.id, b.staff, { ...z.data, email: 'another@example.test', profile_revision: (await call('patients/' + z.id, b.staff)).json().profile_revision }, 'PUT'))
       .statusCode,
     200,
   )

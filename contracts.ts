@@ -95,6 +95,7 @@ export type Contact = ContactChannels & {
   converted: boolean
   created_at: string
   last_contact_at: string
+  revision: number
   legacy_review: boolean
 }
 export type LeadReview = ContactChannels & {

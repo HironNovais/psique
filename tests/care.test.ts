@@ -105,7 +105,7 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   await status(call('patients/' + y.id, a), 404)
   await status(call('patients/' + y.id + self, p, assigned, 'PUT'), 400)
   await status(
-    call('patients/' + y.id + self, p, { name: assigned.name, frequency: 'Semanal' }, 'PUT'),
+    call('patients/' + y.id + self, p, { name: assigned.name, frequency: 'Semanal', profile_revision: (await status(call('patients/' + y.id + self, p), 200)).profile_revision }, 'PUT'),
     200,
   )
   await status(call('patients/' + y.id + self, p, {}, 'DELETE'), 403)
@@ -120,8 +120,8 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   await status(call('appointments', a, book(y.id)), 400)
   await status(call('appointments' + target, s, book(y.id)), 409)
   assert.deepEqual(await status(call('appointments/patients' + target, s), 200), [])
-  await status(call('patients/' + y.id + '/invite', a, {}), 409)
-  await status(call('patients/' + y.id + '/invite' + target, a, {}), 202)
+  await status(call('patients/' + y.id + '/invite', a, { expected_email: assigned.email }), 409)
+  await status(call('patients/' + y.id + '/invite' + target, a, { expected_email: assigned.email }), 202)
   const letter = JSON.parse(await readFile(join(outbox, (await readdir(outbox))[0]), 'utf8'))
   assert.equal(letter.professional, 'Equipe de teste')
   const password = secret()
@@ -180,7 +180,7 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   for (const actor of [s, m, p]) {
     await status(call('charges', actor), 403)
     await status(call('charges/patients', actor), 403)
-    await status(call('patients/' + y.id + '/invite' + target, actor, {}), 403)
+    await status(call('patients/' + y.id + '/invite' + target, actor, { expected_email: assigned.email }), 403)
   }
   const portal = (
     await call('portal/login', '', { email: assigned.email, password, psychologist_id: org })
@@ -452,4 +452,84 @@ test('Saída de um vínculo retira somente o Google daquela organização. Desat
     await tx.query('ROLLBACK')
     tx.release()
   }
+})
+
+test('Ficha básica exige revisão; convite somente para destinatário confirmado, sem efeito em erro', async (t) => {
+  const { app, db, outbox } = await fixture(t)
+  const owner = await seedOffice(db, 'edicao@example.test', '01/4545')
+  const a = secret(), b = secret()
+  await seedSession(db, a, owner.id)
+  await seedSession(db, b, owner.id)
+  const call = (path: string, token: string, method: 'GET'|'PUT'|'POST' = 'GET', payload?: object) =>
+    app.inject({ url: '/api/' + path, method, payload, headers: { 'x-psique': '1' }, cookies: { psique: token } })
+  const original = { name: 'Paciente antigo', email: 'antigo@example.test', frequency: 'Semanal', fee: '' }
+  const created = await call('patients', a, 'POST', original)
+  assert.equal(created.statusCode, 201)
+  const id = created.json().id
+  const path = 'patients/' + id
+  const initial = (await call(path, a)).json()
+  const next = { ...original, name: 'Paciente atual', email: 'atual@example.test', profile_revision: initial.profile_revision }
+  assert.equal((await call(path, b, 'PUT', next)).statusCode, 200)
+  const current = await call(path, a)
+  assert.equal(current.json().profile_revision, initial.profile_revision + 1)
+  for (const [payload, code] of [[original, 400], [{ ...original, profile_revision: initial.profile_revision }, 409]] as const) {
+    assert.equal((await call(path, a, 'PUT', payload)).statusCode, code)
+    assert.deepEqual((await call(path, a)).json(), current.json())
+  }
+  const before = (await db.query('SELECT email,name,portal_version,link_hash,link_expires_at,profile_revision FROM patients WHERE id=$1',[id])).rows[0]
+  assert.equal((await call(path + '/invite', a, 'POST', {})).statusCode, 400)
+  assert.equal((await call(path + '/invite', a, 'POST', { expected_email: original.email })).statusCode, 409)
+  assert.deepEqual((await db.query('SELECT email,name,portal_version,link_hash,link_expires_at,profile_revision FROM patients WHERE id=$1',[id])).rows[0], before)
+  assert.equal((await db.query("SELECT FROM mail_outbox WHERE patient_id=$1 AND kind='patient_invite'",[id])).rowCount,0)
+  assert.deepEqual(await readdir(outbox), [])
+  assert.equal((await call(path + '/invite', b, 'POST', { expected_email: next.email })).statusCode, 202)
+  const jobs=await readdir(outbox)
+  assert.equal(jobs.length,1)
+  assert.equal(JSON.parse(await readFile(join(outbox,jobs[0]),'utf8')).email,next.email)
+  assert.equal((await db.query('SELECT FROM patients WHERE id=$1 AND email=$2 AND link_hash IS NOT NULL',[id,next.email])).rowCount,1)
+})
+
+test('Leitura clínica revalida sessão/vínculo após espera; titular conserva histórico inativo e outro tenant não recebe dados', async (t) => {
+  const { app, db } = await fixture(t)
+  const owner = await seedOffice(db,'consultorio-read@example.test','01/4546')
+  const other = await seedOffice(db,'consultorio-separado@example.test','01/4547')
+  const pro = await seedMember(db, owner.psychologist_id, 'professional', 'pro-read@example.test', secret())
+  const staff=secret(), a=secret(), b=secret()
+  await seedSession(db, staff, pro.id)
+  await seedSession(db, a, owner.id)
+  await seedSession(db, b, other.id)
+  const { rows:[patient] } = await db.query(
+    "INSERT INTO patients(psychologist_id,professional_id,name,email,frequency,registration) VALUES($1,$2,'Paciente restrito','p@example.test','Semanal',$3) RETURNING id",
+    [owner.psychologist_id,pro.id,{occupation:'DADO PRIVADO FICTICIO'}],
+  )
+  const path='patients/' + patient.id
+  const get=(token:string,target:string)=>app.inject({url:'/api/'+path+'?professional_id='+target,cookies:{psique:token}})
+  assert.equal((await get(staff,'self')).statusCode,200)
+  assert.equal((await get(b,pro.id)).statusCode,403)
+  const tx=await db.connect()
+  try {
+    await tx.query('BEGIN')
+    await tx.query('LOCK TABLE patients IN ACCESS EXCLUSIVE MODE')
+    const pending=get(staff,'self')
+    let waiting=0
+    for(let i=0;i<150&&waiting<1;i++){
+      waiting=(await tx.query("SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))")).rowCount ?? 0
+      if(!waiting)await new Promise(r=>setTimeout(r,10))
+    }
+    assert.equal(waiting,1,'Leitura aguardava acesso à tabela depois da autorização inicial')
+    await tx.query('UPDATE memberships SET active=false WHERE organization_id=$1 AND account_id=$2',[owner.psychologist_id,pro.id])
+    await tx.query('COMMIT')
+    const denied=await pending
+    assert.equal(denied.statusCode,403,denied.body)
+    assert.doesNotMatch(denied.body,/DADO PRIVADO FICTICIO|Paciente restrito|p@example.test/)
+  } finally {
+    await tx.query('ROLLBACK')
+    tx.release()
+  }
+  assert.equal((await get(staff,'self')).statusCode,401)
+  const history=await get(a,pro.id)
+  assert.equal(history.statusCode,200,history.body)
+  assert.equal(history.json().registration.occupation,'DADO PRIVADO FICTICIO')
+  assert.equal((await get(b,pro.id)).statusCode,403)
+  assert.equal((await db.query('SELECT FROM patients WHERE id=$1 AND professional_id=$2',[patient.id,pro.id])).rowCount,1)
 })

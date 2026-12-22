@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { ArrowDown, CalendarClock, Plus, Trash2 } from 'lucide-react'
 import type { Period, Exception, Availability } from '../contracts.ts'
-import { useForm, Feedback, scopeSuffix } from './common.tsx'
+import { useForm, Feedback, scopeSuffix, message } from './common.tsx'
 
 const weekdays = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo']
 const maxPeriods = 12
@@ -75,20 +75,62 @@ function Periods({
     </>
   )
 }
-export function Settings({
+type Snapshot = { data: Availability | null; zone: string }
+type SettingsProps = Snapshot & {
+  limited: boolean
+  saved: (value: Availability, zone: string) => void
+  reload: () => Promise<Snapshot>
+}
+export function Settings({ limited, data, zone, saved, reload }: SettingsProps) {
+  const [opened, open] = useState({ data, zone, generation: 0 })
+  const [reloading, setReloading] = useState(false)
+  const [reloadError, setReloadError] = useState('')
+  const stale = (data?.rules_version ?? 0) !== (opened.data?.rules_version ?? 0) || zone !== opened.zone
+  async function discardAndReload() {
+    if (reloading) return
+    setReloading(true)
+    setReloadError('')
+    try {
+      const current = await reload()
+      open((before) => ({ ...current, generation: before.generation + 1 }))
+    } catch (error) {
+      setReloadError(message(error))
+    } finally {
+      setReloading(false)
+    }
+  }
+  return (
+    <AvailabilityEditor
+      key={opened.generation}
+      limited={limited}
+      data={opened.data}
+      zone={opened.zone}
+      stale={stale}
+      reloading={reloading}
+      reloadError={reloadError}
+      reload={discardAndReload}
+      saved={(value, savedZone) => {
+        open((before) => ({ data: value, zone: savedZone, generation: before.generation + 1 }))
+        setReloadError('')
+        saved(value, savedZone)
+      }}
+    />
+  )
+}
+function AvailabilityEditor({
   limited,
   data,
   zone,
+  stale,
+  reloading,
+  reloadError,
+  reload,
   saved,
-}: {
-  limited: boolean
-  data: Availability | null
-  zone: string
-  saved: (value: Availability, zone: string) => void
-}) {
+}: Omit<SettingsProps, 'reload'> & { stale: boolean; reloading: boolean; reloadError: string; reload: () => Promise<void> }) {
   const [weekly, setWeekly] = useState<Record<string, Period[]>>(data?.weekly ?? {})
   const [exceptions, setExceptions] = useState<Exception[]>(data?.exceptions ?? [])
   const [initialZone] = useState(zone)
+  const [initialVersion] = useState(data?.rules_version ?? 0)
   const [chosen, choose] = useState(zone)
   const { field, submit, error, errors, pending } = useForm<Availability>(
     'availability',
@@ -98,7 +140,7 @@ export function Settings({
       weekly,
       exceptions,
       expected_zone: initialZone,
-      rules_version: data?.rules_version ?? 0,
+      rules_version: initialVersion,
       ...(!limited ? { zone: chosen } : {}),
     },
   )
@@ -126,7 +168,16 @@ export function Settings({
         <h2>Horários de atendimento</h2>
         <p>Separe os períodos para reservar pausas. Dias sem horários ficam fechados.</p>
       </div>
-      <form noValidate onSubmit={submit}>
+      {stale && (
+        <p className="notice" role="alert">
+          A disponibilidade ou o fuso mudou enquanto esta tela estava aberta. Seu rascunho foi preservado.
+          Confira suas alterações antes de descartar e carregar a versão atual.
+        </p>
+      )}
+      <form noValidate onSubmit={(event) => {
+        if (stale || reloading) { event.preventDefault(); return }
+        void submit(event)
+      }}>
         <div className="pair">
           {field('duration', 'Duração (minutos)', {
             inputMode: 'numeric',
@@ -268,8 +319,12 @@ export function Settings({
         <Feedback
           error={errors.weekly?.[0] || errors.exceptions?.[0] || errors.zone?.[0] || error}
         />
+        <Feedback error={reloadError} />
         <div className="actions">
-          <button className="primary" disabled={pending}>
+          <button type="button" className="secondary" disabled={pending || reloading} onClick={() => void reload()}>
+            {reloading ? 'Carregando versão atual…' : 'Descartar rascunho e recarregar'}
+          </button>
+          <button className="primary" disabled={pending || stale || reloading}>
             {pending ? 'Salvando…' : 'Salvar disponibilidade'}
           </button>
         </div>

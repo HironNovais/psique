@@ -684,7 +684,7 @@ export function Panel() {
   const onContacts = staff
     ? !staffPage
     : profile?.role === 'psychologist' && section.title === 'Contatos'
-  const summary = useData<Summary>(professional ? 'summary' : null, 0, !staff && !onContacts)
+  const summary = useData<Summary>(professional ? 'summary' : null, 0, (!staff && !onContacts) || section.title === 'Disponibilidade')
   const leads = useData<Contact[]>(onContacts ? 'leads' : null, 0, true)
   const staffContacts = useData<Pick<Summary, 'contacts'>>(
     staffPage ? 'leads?count=1' : null,
@@ -1133,10 +1133,18 @@ export function Panel() {
                   <p className="notice">Agenda inativa.</p>
                 ) : (
                   <Settings
-                    key={summary.data.availability?.rules_version ?? 0}
+                    key={selectedProfessional?.id ?? 'self'}
                     zone={directory.data!.zone}
                     limited={staff}
                     data={summary.data.availability}
+                    reload={async () => {
+                      const [currentSummary, currentDirectory] = await Promise.all([
+                        api<Summary>('summary'), api<Directory>('care'),
+                      ])
+                      summary.setData(currentSummary)
+                      directory.setData(currentDirectory)
+                      return { data: currentSummary.availability, zone: currentDirectory.zone }
+                    }}
                     saved={(availability, zone) => {
                       directory.setData((d) => d && { ...d, zone })
                       refresh((n) => n + 1)

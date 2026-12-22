@@ -375,3 +375,36 @@ test('Reserva espera a edição concorrente e uma falha no segundo evento desfaz
   for (const table of ['calendar_events', 'appointments'])
     assert.equal((await db.query('SELECT FROM ' + table)).rowCount, 3)
 })
+
+test('Agenda semanal usa os limites civis locais, incluindo a mudança de horário de verão, sem listar outro consultório', async(t)=>{
+  const {db,office,change}=await setup(t)
+  const a=await office(11), b=await office(12)
+  await db.query('UPDATE organizations SET calendar_zone=$2 WHERE id=$1',[a.org,ny])
+  const insert=async(org:string,patient:string,time:string)=>(await db.query(
+    "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status) VALUES($1,$2,$3,$3::timestamptz+interval '1 minute','Presencial','completed') RETURNING id",
+    [org,patient,time],
+  )).rows[0].id as string
+  const scenarios=[
+    { now:'2024-03-10T16:00:00Z', before:'2024-03-04T04:59:00Z', first:'2024-03-04T05:00:00Z', middle:['2024-03-10T07:30:00Z'], last:'2024-03-11T03:59:00Z', after:'2024-03-11T04:00:00Z' },
+    { now:'2024-11-03T17:00:00Z', before:'2024-10-28T03:59:00Z', first:'2024-10-28T04:00:00Z', middle:['2024-11-03T05:30:00Z','2024-11-03T06:30:00Z'], last:'2024-11-04T04:59:00Z', after:'2024-11-04T05:00:00Z' },
+  ]
+  for(const c of scenarios){
+    change(c.now)
+    const before=await insert(a.org,a.patient_id,c.before)
+    const first=await insert(a.org,a.patient_id,c.first)
+    const middle=await Promise.all(c.middle.map(value=>insert(a.org,a.patient_id,value)))
+    const last=await insert(a.org,a.patient_id,c.last)
+    const after=await insert(a.org,a.patient_id,c.after)
+    const other=await insert(b.org,b.patient_id,c.first)
+    const all=(await a.call('appointments')).json().items
+    const weeklyResponse=await a.call('appointments/week')
+    assert.equal(weeklyResponse.statusCode,200,weeklyResponse.body)
+    const weekly=weeklyResponse.json().items
+    assert.deepEqual(
+      weekly.map((item:{id:string})=>item.id).sort(),
+      [first,...middle,last].sort(),
+    )
+    assert.deepEqual(weekly,all.filter((item:{this_week:boolean})=>item.this_week))
+    for(const id of [before,after,other])assert.ok(!weekly.some((item:{id:string})=>item.id===id))
+  }
+})

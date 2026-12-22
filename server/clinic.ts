@@ -1,7 +1,7 @@
 import { mayCreate } from './db.ts'
 import {mayAdmit,reviewMessage} from './verification.ts'
 import { contactCount } from './leads.ts'
-import { careWrite, type AuthorizeCare, type Scope } from './care.ts'
+import { careWrite, revalidateCare, type AuthorizeCare, type Scope } from './care.ts'
 import { appointmentRoutes } from './appointments.ts'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
@@ -9,6 +9,7 @@ import { z } from 'zod'
 import { advancedHours, ownerHours, availability, workingHours } from '../contracts.ts'
 import {
   ownerRecord,
+  ownerEdit,
   initialRecord,
   professionalRecord,
   recordOptions,
@@ -63,7 +64,7 @@ export async function clinicRoutes(
  WHERE o.organization_id=c.psychologist_id AND o.charge_id=c.id AND o.environment=$4 AND r.state='connected'))) AND c.psychologist_id=$1 AND c.state IN ('open','late') AND ap.status<>'cancelled') AS outstanding,
              (${contactCount}) AS contacts,`
       : ''
-    return (
+    const summary = (
       await db.query(
         `SELECT ${metrics}
        (SELECT row_to_json(a) FROM (SELECT ${schedule(scope)} FROM availability WHERE psychologist_id=$1 AND professional_id=$2) a) AS availability`,
@@ -74,6 +75,8 @@ export async function clinicRoutes(
         ],
       )
     ).rows[0]
+    await revalidateCare(db, scope, req)
+    return summary
   })
   app.put('/api/availability', { bodyLimit: 131072 }, async (req, reply) => {
     const scope = await authorize(req, reply)
@@ -160,12 +163,12 @@ export async function clinicRoutes(
   app.get('/api/patients', async (req, reply) => {
     const scope = await authorize(req, reply)
     if (!scope) return
-    return (
-      await db.query(
+    const { rows } = await db.query(
         `SELECT ${fields(scope)} FROM patients WHERE psychologist_id=$1 AND professional_id=$2 ORDER BY name,id`,
         [scope.org, scope.professional],
       )
-    ).rows
+    await revalidateCare(db, scope, req)
+    return rows
   })
   const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: zone }).format(clock())
   app.post('/api/patients', recordOptions, async (req, reply) => {
@@ -175,7 +178,7 @@ export async function clinicRoutes(
     const input = (scope.owner ? ownerRecord : initialRecord)
       .extend({
         source_contact: z
-          .strictObject({ id: z.uuid(), last_contact_at: z.iso.datetime() })
+          .strictObject({ id: z.uuid(), revision: z.int().positive() })
           .optional(),
       })
       .parse(req.body)
@@ -197,7 +200,7 @@ export async function clinicRoutes(
      SELECT $1,$2,$3,$4,$5,$6,jsonb_strip_nulls($7::jsonb),$8
      WHERE $8::uuid IS NULL OR EXISTS (
        SELECT FROM leads WHERE psychologist_id=$1 AND id=$8 AND merged_into IS NULL
-         AND date_trunc('milliseconds',last_contact_at)=$9::timestamptz
+         AND revision=$9
      ) RETURNING ${fields(scope)}`,
         [
           scope.org,
@@ -208,7 +211,7 @@ export async function clinicRoutes(
           'fee' in input ? input.fee : null,
           details,
           input.source_contact?.id,
-          input.source_contact?.last_contact_at,
+          input.source_contact?.revision,
         ],
       )
     })
@@ -229,6 +232,7 @@ export async function clinicRoutes(
        WHERE psychologist_id=$1 AND professional_id=$2 AND id=$3`,
       [scope.org, scope.professional, id],
     )
+    await revalidateCare(db, scope, req)
     const phone = rows[0]?.phone
     if (!phone || !/^\+[1-9]\d{1,14}$/.test(phone))
       return reply.code(404).send({ message: 'Celular indisponível.' })
@@ -238,21 +242,19 @@ export async function clinicRoutes(
     const scope = await authorize(req, reply)
     if (!scope) return
     const { id } = params.parse(req.params)
-    return (
-      (
-        await db.query(
-          `SELECT ${fields(scope)}${scope.coordinator ? '' : ',registration,profile_revision'} FROM patients WHERE psychologist_id=$1 AND professional_id=$2 AND id=$3`,
-          [scope.org, scope.professional, id],
-        )
-      ).rows[0] ?? missing(reply)
+    const { rows } = await db.query(
+        `SELECT ${fields(scope)}${scope.coordinator ? '' : ',registration,profile_revision'} FROM patients WHERE psychologist_id=$1 AND professional_id=$2 AND id=$3`,
+        [scope.org, scope.professional, id],
     )
+    await revalidateCare(db, scope, req)
+    return rows[0] ?? missing(reply)
   })
   app.put('/api/patients/:id', recordOptions, async (req, reply) => {
     const scope = await authorize(req, reply)
     if (!scope) return
     if (scope.coordinator) return denied(reply)
     const { id } = params.parse(req.params)
-    const input = (scope.owner ? ownerRecord : professionalRecord).parse(req.body)
+    const input = (scope.owner ? ownerEdit : professionalRecord).parse(req.body)
     const details = await registrationPatch(input, today(), true)
     const result = await careWrite(db, scope, req, async (tx) => {
       const {
@@ -262,7 +264,7 @@ export async function clinicRoutes(
         [scope.org, id, scope.professional],
       )
       if (!current) return null
-      if (input.profile_revision && input.profile_revision !== current.profile_revision)
+      if (input.profile_revision !== current.profile_revision)
         return 'stale'
       return tx.query(
         `UPDATE patients SET name=$3,email=$4,frequency=$5,fee_cents=$6,

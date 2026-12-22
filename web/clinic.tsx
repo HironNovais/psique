@@ -224,7 +224,7 @@ export function Patients({
     setSending(person.id)
     setFailure('')
     try {
-      await api('patients/' + person.id + '/invite', {})
+      await api('patients/' + person.id + '/invite', { expected_email: person.email })
       invited(person)
     } catch (e) {
       setFailure(message(e))

@@ -10,7 +10,7 @@ const versions = [
     path: "./schema.sql",
     sha256: "33473f04a2e1ad4483e9cfdee24f0671acc66cd6d00f17faafd34e06ca6aa3e1",
   },
-  // { version: 2, path: './migrations/0002_example.sql', sha256: '...' },
+  { version: 2, path: "./migrations/0002_lead_revision.sql", sha256: "d4cf8d6a972d227c67c1b5b94f2dde619a0d52f6730e06ff34e33c77d7645ae6" },
 ] as const;
 
 const tables = (
@@ -32,7 +32,7 @@ const views =
     " ",
   );
 const functions = (
-  "assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
+  "advance_lead_revision assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
   "eligible_anchor enqueue_owner_notice guard_membership has_plan_access invalidate_identity invalidate_membership " +
   "invalidate_organization invoice_shared late_cycles monthly_anchor next_anchor pin_platform_customer_owner " +
   "preserve_platform_history preserve_platform_payer preserve_professional_review prevent_registry_alias price_offers " +

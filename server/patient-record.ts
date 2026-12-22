@@ -5,10 +5,11 @@ import { raster } from './preferences.ts'
 export const recordOptions = { bodyLimit: 720000 }
 export const staleRecord = { message: 'O cadastro mudou. Reabra a ficha antes de salvar.' }
 const version = z.int().positive()
-const changes = { ...patientDetails.shape, profile_revision: version.optional() }
+const changes = { ...patientDetails.shape }
 export const ownerRecord = patient.extend(changes)
 export const initialRecord = patient.omit({ fee: true }).extend(changes)
-export const professionalRecord = patient.pick({ name: true, frequency: true }).extend(changes)
+export const ownerEdit = ownerRecord.extend({ profile_revision: version })
+export const professionalRecord = patient.pick({ name: true, frequency: true }).extend({ ...changes, profile_revision: version })
 export const personalRecord = patient
   .pick({ name: true })
   .extend({ ...changes, profile_revision: version })
@@ -27,7 +28,7 @@ export async function registrationPatch(
   for (const key of Object.keys(patientDetails.shape) as (keyof PatientDetails)[]) {
     if (input[key] !== undefined) patch[key] = input[key] || null
   }
-  if (editing && Object.keys(patch).length && !input.profile_revision)
+  if (editing && !input.profile_revision)
     invalid('profile_revision', 'Reabra o cadastro antes de salvar.')
   if (input.birth_date && (input.birth_date > today || input.birth_date.startsWith('0000-')))
     invalid('birth_date', 'Confira a data de nascimento.')

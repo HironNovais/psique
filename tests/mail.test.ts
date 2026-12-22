@@ -123,7 +123,7 @@ test('Fila transacional, link substituído e vencido, falha de disco e retomada 
       url: '/api/patients/' + a.patient + '/invite',
       cookies: { psique: a.staff },
       headers: { 'x-psique': '1' },
-      payload: {},
+      payload: { expected_email: 'same@example.test' },
     })
   const reset = () =>
     app.inject({

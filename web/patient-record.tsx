@@ -146,7 +146,7 @@ export function RecordEditor({ record, clinic, team, portal, updated, wait }: Ed
     {
       profile_revision: record?.profile_revision,
       photo,
-      source_contact: contact && { id: contact.id, last_contact_at: contact.last_contact_at },
+      source_contact: contact && { id: contact.id, revision: contact.revision },
     },
   )
   const { field, errors, pending } = form

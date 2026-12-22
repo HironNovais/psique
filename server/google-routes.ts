@@ -1,4 +1,4 @@
-import { careWrite, type AuthorizeCare } from './care.ts'
+import { careWrite, revalidateCare, type AuthorizeCare } from './care.ts'
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import type { FastifyInstance, FastifyReply } from 'fastify'
@@ -54,6 +54,7 @@ export async function googleRoutes(
    (SELECT count(*)::int FROM calendar_events WHERE psychologist_id=$1 AND professional_id=$2 AND state='remove_failed') AS cleanup`,
       [owner, professional],
     )
+    await revalidateCare(db, scope, req)
     return {
       status: !config ? 'disabled' : (data.status ?? 'disconnected'),
       cleanup: data.cleanup,
@@ -307,6 +308,7 @@ export async function googleRoutes(
    WHERE ap.psychologist_id=$1 AND ap.professional_id=$6 AND ap.id=$2 AND (${callAccess})='open'`,
       [owner, id, clock(), ...window, professional],
     )
+    await revalidateCare(db, scope, req)
     const url = meetLink.safeParse(row?.url)
     if (!url.success) return reply.code(404).send({ message: 'Chamada indisponível.' })
     return reply.redirect(url.data, 302)

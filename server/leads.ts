@@ -30,7 +30,7 @@ export async function receiveLead(tx: PoolClient, data: z.output<typeof lead>, c
   const saved = await tx.query(
     match
       ? `UPDATE leads SET name=$2,email=coalesce($3,email),phone=coalesce($4,phone),
-     last_contact_at=greatest(last_contact_at,$5)
+     last_contact_at=greatest(last_contact_at,$5),revision=revision+1
      WHERE psychologist_id=$1 AND id=$6 RETURNING id`
       : `INSERT INTO leads(psychologist_id,name,email,phone,created_at,last_contact_at)
      VALUES($1,$2,$3,$4,$5,$5) RETURNING id`,
