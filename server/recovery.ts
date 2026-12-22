@@ -3,10 +3,18 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import { requestReset, resetPassword } from '../contracts.ts'
+import { requestReset, resetPassword, factor } from '../contracts.ts'
+import { consumeFactor, rotateSessions, auditSecurity } from './security.ts'
+import { transaction } from './owner-access.ts'
 import { hashPassword, tokenHash } from './auth.ts'
 
-export async function recoveryRoutes(app: FastifyInstance, db: Pool, mail: Mail) {
+export async function recoveryRoutes(
+  app: FastifyInstance,
+  db: Pool,
+  mail: Mail,
+  key: Buffer,
+  clock: () => Date,
+) {
   const minutes = z.coerce
     .number()
     .int()
@@ -34,16 +42,28 @@ export async function recoveryRoutes(app: FastifyInstance, db: Pool, mail: Mail)
     return reply.code(202).send({ accepted: true })
   })
   app.post('/api/password/reset', limit, async (req, reply) => {
-    const { token, password } = resetPassword.parse(req.body)
-    // A troca e o consumo do link ocorrem na mesma atualização condicional.
-    const result = await db.query(
-      `UPDATE accounts SET password_hash=$2, session_version=session_version+1,
-      reset_hash=NULL,reset_expires_at=NULL
-      WHERE active AND id IN (SELECT id FROM account_access) AND reset_hash=$1 AND reset_expires_at>clock_timestamp()`,
-      [tokenHash(token), await hashPassword(password)],
-    )
-    if (!result.rowCount)
-      return reply.code(400).send({ message: 'Link inválido ou expirado. Solicite um novo link.' })
+    const { token, password, factor: code } = resetPassword.extend({ factor }).parse(req.body)
+    const hash = await hashPassword(password)
+    const changed = await transaction(db, async (tx) => {
+      const {
+        rows: [account],
+      } = await tx.query(
+        `SELECT id,session_version,totp_sealed,totp_counter FROM accounts WHERE active AND id IN (SELECT id FROM account_access) AND reset_hash=$1 AND reset_expires_at>clock_timestamp() FOR UPDATE`,
+        [tokenHash(token)],
+      )
+      if (!account || !(await consumeFactor(tx, key, account, code, clock()))) return false
+      await tx.query('UPDATE accounts SET password_hash=$2 WHERE id=$1', [account.id, hash])
+      await rotateSessions(tx, account.id, account.session_version)
+      await auditSecurity(tx, account.id, 'password_reset')
+      return true
+    })
+    if (!changed)
+      return reply
+        .code(400)
+        .send({
+          message:
+            'Link inválido ou expirado, ou código de segurança incorreto. Confira ou solicite um novo link.',
+        })
     return { changed: true }
   })
 }

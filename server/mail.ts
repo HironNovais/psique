@@ -15,6 +15,7 @@ import { tokenHash } from './auth.ts'
 
 type Kind =
   | 'account_notice'
+  | 'account_email_change'
   | 'signup'
   | 'team_invite'
   | 'account_reset'
@@ -243,6 +244,22 @@ export function createMail(
         path: '/equipe/aceitar#' + token(j.id),
         subject: 'Convite para a equipe do Psique',
         text: 'Confira o consultório e a função antes de aceitar. Se não reconhecer o convite, ignore esta mensagem.',
+      }
+    }
+    if (j.kind === 'account_email_change') {
+      const {
+        rows: [a],
+      } = await tx.query(
+        `SELECT c.email,c.expires_at FROM account_email_changes c JOIN accounts a ON a.id=c.account_id JOIN account_access v ON v.id=a.id WHERE c.account_id=$1 AND c.job_id=$2 AND c.token_hash=$3 AND c.previous_email=a.email AND c.version=a.session_version AND c.expires_at>$4 FOR SHARE OF c,a`,
+        [j.account_id, j.id, tokenHash(token(j.id)), clock()],
+      )
+      if (!a) return
+      return {
+        ...base,
+        ...a,
+        path: '/confirmar-email#' + token(j.id),
+        subject: 'Confirme o e-mail do Psique',
+        text: 'Confirme este endereço para usá-lo em sua conta. Se não solicitou a mudança, ignore a mensagem.',
       }
     }
     if (j.kind === 'account_reset') {

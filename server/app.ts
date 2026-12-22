@@ -18,7 +18,8 @@ import { resolve } from 'node:path'
 import { readFile, readdir } from 'node:fs/promises'
 import type { Pool } from 'pg'
 import { z } from 'zod'
-import { credentials, psychologist, lead, status } from '../contracts.ts'
+import { staffLogin, psychologist, lead, status } from '../contracts.ts'
+import { profileRoutes } from './profile.ts'
 import { current, hashPassword, login, tokenHash } from './auth.ts'
 
 import { billingRoutes, webhookPath } from './billing-routes.ts'
@@ -164,20 +165,24 @@ export async function createApp(
         error.code === '23503' &&
         ['appointment_patient', 'assigned_patient'].includes(error.constraint ?? '')
       ) {
-        return reply.code(409).send({
-          message:
-            'Não é possível excluir este paciente. Há consultas vinculadas, inclusive no histórico.',
-        })
+        return reply
+          .code(409)
+          .send({
+            message:
+              'Não é possível excluir este paciente. Há consultas vinculadas, inclusive no histórico.',
+          })
       }
       const code = error.statusCode ?? 500
-      reply.code(code).send({
-        message:
-          code === 429
-            ? 'Muitas tentativas. Aguarde um minuto.'
-            : code < 500
-              ? 'Solicitação inválida.'
-              : 'Não foi possível concluir. Tente novamente.',
-      })
+      reply
+        .code(code)
+        .send({
+          message:
+            code === 429
+              ? 'Muitas tentativas. Aguarde um minuto.'
+              : code < 500
+                ? 'Solicitação inválida.'
+                : 'Não foi possível concluir. Tente novamente.',
+        })
     },
   )
 
@@ -208,21 +213,27 @@ export async function createApp(
       receiveLead(tx, data, clock),
     )
     if (!result)
-      return reply.code(409).send({
-        message: 'Profissional indisponível.',
-        fields: { psychologist_id: ['Escolha outro profissional.'] },
-      })
+      return reply
+        .code(409)
+        .send({
+          message: 'Profissional indisponível.',
+          fields: { psychologist_id: ['Escolha outro profissional.'] },
+        })
     return reply.code(201).send({ received: true })
   })
 
-  await recoveryRoutes(app, db, mail)
+  await recoveryRoutes(app, db, mail, delivery.key, clock)
+  profileRoutes(app, db, mail, delivery.key, clock, signup.SIGNUP_HMAC_KEY)
   app.post('/api/login', limits(10), async (req, reply) => {
-    const data = credentials.parse(req.body)
-    const token = await login(db, data.email, data.password)
+    const data = staffLogin.parse(req.body)
+    const token = await login(db, data.email, data.password, data.factor, delivery.key, clock())
     if (!token)
       return reply
         .code(401)
-        .send({ message: 'Verifique seu e-mail e senha ou a situação da conta.' })
+        .send({
+          message:
+            'Confira o e-mail, senha e, se ativado, o código de dois fatores ou de recuperação.',
+        })
     await db.query('DELETE FROM sessions WHERE expires_at<=now() OR token_hash=$1', [
       tokenHash(req.cookies.psique ?? ''),
     ])
@@ -446,6 +457,8 @@ export async function createApp(
       '/portal/recuperar',
       '/portal/redefinir',
       '/painel',
+      '/painel/perfil',
+      '/confirmar-email',
       '/painel/equipe',
       '/painel/configuracoes',
       '/equipe/aceitar',

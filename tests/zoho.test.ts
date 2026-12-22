@@ -89,7 +89,7 @@ test('Transporte local por padrão, configuração fechada e mensagens limitadas
       /incerto/,
     )
 })
-test('REST envia as oito categorias com referência estável, fragmentos privados e apenas o destino necessário', async () => {
+test('REST envia as nove categorias com referência estável, fragmentos privados e apenas o destino necessário', async () => {
   const logs: { url: string; init: RequestInit }[] = []
   const transport = remoteDelivery(api, {
     request: async (url, init) => {
@@ -100,6 +100,7 @@ test('REST envia as oito categorias com referência estável, fragmentos privado
   const token = randomBytes(32).toString('hex')
   const paths: Record<Letter['type'], string> = {
     account_reset: '/redefinir#' + token,
+    account_email_change: '/confirmar-email#' + token,
     patient_reset: '/portal/redefinir#' + token,
     signup: '/cadastro/confirmar#' + token,
     patient_invite: '/portal/ativar#' + token,

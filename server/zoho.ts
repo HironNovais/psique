@@ -26,6 +26,7 @@ const paths = {
   signup: '/cadastro/confirmar#',
   team_invite: '/equipe/aceitar#',
   account_reset: '/redefinir#',
+  account_email_change: '/confirmar-email#',
   patient_invite: '/portal/ativar#',
   patient_reset: '/portal/redefinir#',
 }

@@ -15,6 +15,8 @@ const password = z
   .min(12, 'Use pelo menos 12 caracteres.')
   .max(128, 'Use até 128 caracteres.')
 export const credentials = z.strictObject({ email, password })
+export const factor = z.string().trim().max(40).optional().default('')
+export const staffLogin = credentials.extend({ factor })
 export const status = z.strictObject({ active: z.boolean() })
 export const psychologist = credentials.extend({
   name,
@@ -62,6 +64,7 @@ export const lead = z
   })
 
 export type Profile = {
+  profile_incomplete?: boolean
   appearance?: Appearance
   trial?: Trial | null
   grace_until: string | null

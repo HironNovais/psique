@@ -17,6 +17,7 @@ import { localDelivery } from '../server/mail.ts'
 import { remoteDelivery } from '../server/zoho.ts'
 import { fixture, seedOffice, seedMember } from './fixture.ts'
 import { hashPassword } from '../server/auth.ts'
+import { totpCode } from '../server/security.ts'
 
 async function confirmAndReturn(page: Page, confirm: Locator, subscription: string) {
   const panel = page.url()
@@ -267,6 +268,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
     'Pacientes',
     'Agenda',
     'Contatos2',
+    'Meu Perfil',
   ])
   await team.keyboard.press('Escape')
   await visitor.reload()
@@ -2728,4 +2730,80 @@ test('Exportação de JSON pelo titular, profissional e portal na restrição', 
   await capture(page, 'exportar-perfil')
   await check('Baixar meus dados', 'self', 1)
   assert.equal((await db.query('SELECT FROM export_audit')).rowCount, 4)
+})
+
+test('Meu Perfil: edição, segurança, confirmação de e-mail e acesso da equipe', async (t) => {
+  const { app, db, outbox } = await fixture(t, true)
+  const owner = await seedOffice(db, 'perfil@example.test', '12/43210', 'Titular fictício')
+  const password = 'senha fictícia de teste'
+  await db.query('UPDATE accounts SET password_hash=$1 WHERE id=$2', [
+    await hashPassword(password), owner.id,
+  ])
+  const staff = await seedMember(db, owner.psychologist_id, 'secretary', 'perfil-equipe@example.test', password)
+  const origin = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: 'pt-BR' })
+  page.setDefaultTimeout(6500)
+  async function login(p: Page, email: string, factor?: string) {
+    await p.goto(origin + '/entrar')
+    await p.getByLabel('E-mail', { exact: true }).fill(email)
+    await p.getByLabel('Senha', { exact: true }).fill(password)
+    if(factor) await p.getByLabel('Código de dois fatores (se ativado)',{exact:true}).fill(factor)
+    await p.getByRole('button', { name: 'Entrar', exact: true }).click()
+    await p.waitForURL(origin + '/painel')
+    if(email==='perfil@example.test') await p.getByRole('heading',{name:'Complete seu perfil'}).waitFor()
+    await p.goto(origin + '/painel/perfil')
+    await p.getByRole('heading', { name: 'Dados pessoais e profissionais' }).waitFor()
+  }
+  await login(page, 'perfil@example.test')
+  await page.getByRole('heading', { name: 'Meu Perfil', exact: true }).waitFor()
+  await page.getByRole('heading', { name: 'Sessões ativas' }).waitFor()
+  await capture(page, 'meu-perfil')
+  const personal = page.locator('section.personalProfile').filter({ has: page.getByRole('heading', {name:'Dados pessoais e profissionais'}) })
+  await personal.getByLabel('Telefone com DDD').fill('47999999999')
+  await personal.getByLabel('Foto opcional').setInputFiles({name:'foto-teste.png',mimeType:'image/png',buffer:await sharp({create:{width:32,height:32,channels:3,background:'#6543e8'}}).png().toBuffer()})
+  await personal.getByRole('button',{name:'Remover foto'}).waitFor()
+  await personal.getByRole('button', {name:'Salvar meu perfil'}).click()
+  await page.getByText('Perfil atualizado.', {exact:true}).waitFor()
+  await page.reload()
+  assert.equal(await personal.getByLabel('Telefone com DDD').inputValue(), '+5547999999999')
+  assert.match((await personal.locator('.photoButton img').getAttribute('src'))!,/^data:image\/webp/)
+  const email = page.locator('section.personalProfile').filter({has:page.getByRole('heading',{name:'E-mail de acesso'})})
+  await email.getByLabel('Novo e-mail ou confirmar o atual').fill('perfil-novo@example.test')
+  await email.getByLabel('Senha atual', {exact:true}).fill(password)
+  await email.getByRole('button',{name:'Enviar link de confirmação'}).click()
+  await email.getByText(/Confirmação pendente para perfil-novo@example.test/).waitFor()
+  const files = await readdir(outbox)
+  const letters = await Promise.all(files.filter(f=>f.endsWith('.json')).map(async f=>JSON.parse(await readFile(join(outbox,f),'utf8'))))
+  const letter = letters.find(m=>m.type==='account_email_change')
+  assert.ok(letter)
+  await page.goto(origin+letter.path)
+  await page.getByRole('button',{name:'Confirmar meu e-mail'}).click()
+  await page.getByText(/Endereço confirmado/).waitFor()
+  await login(page,'perfil-novo@example.test')
+  await page.getByText('perfil-novo@example.test',{exact:true}).first().waitFor()
+  const two = page.locator('section.personalProfile').filter({has:page.getByRole('heading',{name:'Autenticação em dois fatores'})})
+  await two.getByLabel('Senha atual',{exact:true}).fill(password)
+  await two.getByRole('button',{name:'Configurar dois fatores'}).click()
+  const secret = await two.locator('.totpSecret code').innerText()
+  await two.getByLabel('Senha atual',{exact:true}).fill(password)
+  await two.getByLabel('Código do autenticador').fill(totpCode(secret,new Date()))
+  await two.getByRole('button',{name:'Confirmar ativação'}).click()
+  const codes=two.locator('.recoveryCodes code')
+  await codes.first().waitFor()
+  assert.equal(await codes.count(),10)
+  const recovery=await codes.first().innerText()
+  await two.getByRole('button',{name:'Já guardei meus códigos'}).click()
+  await two.getByText(/Ativo · 10 códigos/).waitFor()
+  await page.setViewportSize({width:1440,height:900})
+  await page.getByRole('button',{name:'Sair',exact:true}).click()
+  await login(page,'perfil-novo@example.test',recovery)
+  await two.getByText(/Ativo · 9 códigos/).waitFor()
+
+  const team = await browser.newPage({ locale: 'pt-BR' })
+  team.setDefaultTimeout(6500)
+  await login(team,staff.email)
+  assert.equal(await team.getByRole('heading',{name:'Dados do consultório'}).count(),0)
+  await capture(team,'meu-perfil-equipe')
 })

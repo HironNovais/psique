@@ -23,6 +23,7 @@ import { PortalLogin, PortalLink } from './portal-access.tsx'
 import { GoogleReturn } from './google.tsx'
 import { Portal } from './portal.tsx'
 import { AcceptTeam } from './team.tsx'
+import { ConfirmEmail } from './profile.tsx'
 import { Panel } from './panel.tsx'
 import '@fontsource/plus-jakarta-sans/latin-400.css'
 import '@fontsource/plus-jakarta-sans/latin-500.css'
@@ -334,6 +335,11 @@ function Login() {
         <form noValidate onSubmit={form.submit}>
           {form.field('email', 'E-mail', { type: 'email', autoComplete: 'username' })}
           {form.field('password', 'Senha', { type: 'password', autoComplete: 'current-password' })}
+          {form.field('factor', 'Código de dois fatores (se ativado)', {
+            required: false,
+            autoComplete: 'one-time-code',
+            placeholder: 'Código do app ou de recuperação',
+          })}
           <Feedback error={form.error} />
           <button className="primary" disabled={form.pending}>
             {form.pending ? 'Entrando…' : 'Entrar'}
@@ -389,6 +395,12 @@ function Recovery({ reset = false }: { reset?: boolean }) {
                   placeholder: 'Mínimo de 12 caracteres',
                 })
               : form.field('email', 'E-mail da conta', { type: 'email', autoComplete: 'email' })}
+            {reset &&
+              form.field('factor', 'Código de dois fatores (se ativado)', {
+                required: false,
+                autoComplete: 'one-time-code',
+                placeholder: 'Código do app ou de recuperação',
+              })}
             <Feedback error={form.error} />
             <button disabled={form.pending} className="primary">
               {form.pending ? 'Aguarde…' : reset ? 'Salvar nova senha' : 'Solicitar link'}
@@ -418,6 +430,8 @@ const pages: Record<string, React.ReactNode> = {
   '/portal/sessoes': <Portal />,
   '/portal/financeiro': <Portal />,
   '/painel': <Panel />,
+  '/painel/perfil': <Panel />,
+  '/confirmar-email': <ConfirmEmail />,
   '/painel/cobrancas': <Panel />,
   '/painel/assinatura': <Panel />,
   '/painel/notificacoes': <Panel />,

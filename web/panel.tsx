@@ -9,6 +9,7 @@ import {
   Menu,
   MessageCircle,
   ShieldCheck,
+  UserRound,
   UserPlus,
   Users,
   X,
@@ -42,6 +43,7 @@ import { Billing } from './billing.tsx'
 import { SignupReviews, TrialNotice, trialText } from './signup.tsx'
 import { Team } from './team.tsx'
 import { Integrations, MeetingDialog } from './google.tsx'
+import { MyProfile } from './profile.tsx'
 import { Preferences } from './preferences.tsx'
 import { Settings } from './settings.tsx'
 import { Overview, Patients } from './clinic.tsx'
@@ -60,6 +62,7 @@ const navigation = [
   { title: 'Minha Assinatura', path: '/painel/assinatura', icon: CreditCard },
   { title: 'Notificações', path: '/painel/notificacoes', icon: Bell },
   { title: 'Equipe', path: '/painel/equipe', icon: Users },
+  { title: 'Meu Perfil', path: '/painel/perfil', icon: UserRound },
   { title: 'Configurações', path: '/painel/configuracoes', icon: Settings2 },
   { title: 'Integrações', path: '/painel/integracoes', icon: Plug },
 ]
@@ -71,7 +74,7 @@ type Directory = {
 function accessible(profile: Profile, title: string) {
   return (
     profile.role !== 'staff' ||
-    ['Pacientes', 'Agenda Clínica', 'Contatos'].includes(title) ||
+    ['Pacientes', 'Agenda Clínica', 'Contatos', 'Meu Perfil'].includes(title) ||
     (profile.membership_role === 'professional' &&
       ['Disponibilidade', 'Integrações'].includes(title))
   )
@@ -90,6 +93,7 @@ function scopedPath(profile: Profile, path: string) {
   return path + scopeSuffix
 }
 const billingPage = location.pathname === '/painel/assinatura'
+const profilePage = location.pathname === '/painel/perfil'
 const section = navigation.find((n) => n.path === location.pathname) ?? navigation[0]
 
 const teamLabels = {
@@ -147,7 +151,11 @@ function Sidebar({
         <h3>Menu</h3>
         {admin ? (
           <>
-            <a className="button" aria-current={billingPage ? undefined : 'page'} href="/painel">
+            <a
+              className="button"
+              aria-current={billingPage || profilePage ? undefined : 'page'}
+              href="/painel"
+            >
               <Users />
               Consultórios
             </a>
@@ -158,6 +166,14 @@ function Sidebar({
             >
               <CreditCard />
               Assinaturas e faturas
+            </a>
+            <a
+              className="button"
+              href="/painel/perfil"
+              aria-current={profilePage ? 'page' : undefined}
+            >
+              <UserRound />
+              Meu Perfil
             </a>
           </>
         ) : (
@@ -735,8 +751,9 @@ export function Panel() {
     )
   const admin = profile.role === 'admin'
   const finance = !staff && billingPage
-  const title =
-    staff && !staffPage
+  const title = profilePage
+    ? 'Meu Perfil'
+    : staff && !staffPage
       ? 'Contatos'
       : finance
         ? admin
@@ -770,6 +787,7 @@ export function Panel() {
             'Minha Assinatura': 'Acompanhe seu plano e suas faturas do Psique.',
             'Assinaturas e faturas': 'Receita recorrente e pagamentos dos profissionais.',
             Equipe: 'Gerencie as funções e os acessos da sua equipe.',
+            'Meu Perfil': 'Dados pessoais, profissionais e segurança da sua conta.',
             Configurações: 'Identidade, portal e comunicações do consultório.',
             Integrações: 'Gerencie as conexões do consultório.',
             Disponibilidade: 'Horários e valores padrão para o atendimento.',
@@ -847,13 +865,16 @@ export function Panel() {
               <div>
                 <h1>{title}</h1>
                 <p>
-                  {admin && !finance ? 'Gerencie o acesso dos profissionais ao Psique.' : subtitle}
+                  {admin && !finance && !profilePage
+                    ? 'Gerencie o acesso dos profissionais ao Psique.'
+                    : subtitle}
                 </p>
               </div>
             </div>
             {(staff && !staffPage) ||
             readOnly ||
             (staff && title === 'Integrações') ||
+            title === 'Meu Perfil' ||
             title === 'Configurações' ||
             title === 'Equipe' ||
             title === 'Notificações' ||
@@ -891,7 +912,20 @@ export function Panel() {
           </div>
         </header>
         <main>
-          {staff && !staffPage ? (
+          {profile.profile_incomplete && !profilePage && location.pathname === '/painel' && (
+            <section className="card profilePrompt">
+              <div>
+                <h2>Complete seu perfil</h2>
+                <p>Confira seus dados e as opções de segurança da sua conta.</p>
+              </div>
+              <a className="button secondary" href="/painel/perfil">
+                Abrir Meu Perfil
+              </a>
+            </section>
+          )}
+          {profilePage ? (
+            <MyProfile />
+          ) : staff && !staffPage ? (
             <Contacts
               feed={leads}
               readOnly={profile.membership_role === 'professional'}

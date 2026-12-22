@@ -1547,3 +1547,24 @@ BEGIN
 END $$;
 CREATE OR REPLACE TRIGGER track_patient_profile BEFORE UPDATE OF name,email,frequency,fee_cents,registration ON patients
  FOR EACH ROW EXECUTE FUNCTION track_patient_profile();
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS phone text, ADD COLUMN IF NOT EXISTS photo text, ADD COLUMN IF NOT EXISTS profile_revision integer NOT NULL DEFAULT 1, ADD COLUMN IF NOT EXISTS identity_revision integer NOT NULL DEFAULT 1, ADD COLUMN IF NOT EXISTS totp_sealed text, ADD COLUMN IF NOT EXISTS totp_counter bigint, ADD COLUMN IF NOT EXISTS totp_pending text, ADD COLUMN IF NOT EXISTS totp_pending_expires_at timestamptz;
+ALTER TABLE professional_profiles ADD COLUMN IF NOT EXISTS specialties text NOT NULL DEFAULT '';
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS legal_name text, ADD COLUMN IF NOT EXISTS document_tag text, ADD COLUMN IF NOT EXISTS document_kind text CHECK(document_kind IN ('CPF','CNPJ')), ADD COLUMN IF NOT EXISTS contact_email text, ADD COLUMN IF NOT EXISTS contact_phone text, ADD COLUMN IF NOT EXISTS professional_address text, ADD COLUMN IF NOT EXISTS professional_cep text, ADD COLUMN IF NOT EXISTS profile_revision integer NOT NULL DEFAULT 1;
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS id uuid NOT NULL DEFAULT gen_random_uuid(), ADD COLUMN IF NOT EXISTS created_at timestamptz;
+CREATE UNIQUE INDEX IF NOT EXISTS public_session_id ON sessions(id);
+ALTER TABLE sessions ALTER COLUMN created_at SET DEFAULT clock_timestamp();
+CREATE TABLE IF NOT EXISTS account_recovery_codes (account_id uuid NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,code_hash text NOT NULL,PRIMARY KEY(account_id,code_hash));
+CREATE TABLE IF NOT EXISTS account_email_changes (account_id uuid PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,job_id uuid NOT NULL UNIQUE,email text NOT NULL CHECK(email=lower(btrim(email))),previous_email text NOT NULL,version integer NOT NULL,token_hash text NOT NULL UNIQUE,expires_at timestamptz NOT NULL);
+DO $$ DECLARE rule record;
+BEGIN
+ IF NOT EXISTS(SELECT FROM pg_constraint WHERE conrelid='mail_outbox'::regclass AND conname='mail_account_identity') THEN
+  FOR rule IN SELECT conname FROM pg_constraint WHERE conrelid='mail_outbox'::regclass AND contype='c' AND pg_get_constraintdef(oid) LIKE '%account_reset%' AND pg_get_constraintdef(oid) LIKE '%account_id IS NOT NULL%'
+  LOOP EXECUTE format('ALTER TABLE mail_outbox DROP CONSTRAINT %I',rule.conname); END LOOP;
+  ALTER TABLE mail_outbox DROP CONSTRAINT mail_valid_kind,DROP CONSTRAINT mail_organization_kind,DROP CONSTRAINT mail_patient_kind,
+   ADD CONSTRAINT mail_valid_kind CHECK(kind IN ('signup','team_invite','account_reset','patient_invite','patient_reset','patient_charge','session_reminder','account_notice','account_email_change')),
+   ADD CONSTRAINT mail_organization_kind CHECK ((kind IN ('signup','account_reset','account_email_change'))=(psychologist_id IS NULL)),
+   ADD CONSTRAINT mail_patient_kind CHECK ((kind IN ('signup','team_invite','account_reset','account_notice','account_email_change'))=(patient_id IS NULL)),
+   ADD CONSTRAINT mail_account_identity CHECK((kind IN ('account_reset','account_email_change'))=(account_id IS NOT NULL));
+ END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS account_security_events (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,account_id uuid NOT NULL REFERENCES accounts(id),action text NOT NULL CHECK(action IN ('profile','organization','email_requested','email_confirmed','password','revoke_session','totp_enabled','totp_disabled','password_reset')),occurred_at timestamptz NOT NULL DEFAULT clock_timestamp());

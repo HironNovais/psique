@@ -236,3 +236,81 @@
     font-size: 16px;
   }
 }
+.profileCards {
+  display: grid;
+  gap: 18px;
+  max-width: 860px;
+  min-width: 0;
+}
+.personalProfile {
+  min-width: 0;
+  padding: 24px;
+  overflow-wrap: anywhere;
+}
+.personalProfile h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.personalProfile form {
+  display: grid;
+  gap: 12px;
+}
+.personalProfile form > button {
+  justify-self: start;
+  max-width: 100%;
+}
+.personalProfile .profilePhoto {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.personalProfile .totpSecret,
+.recoveryCodes {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.recoveryCodes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  padding: 24px;
+}
+.sessionProfile {
+  border-bottom: 1px solid var(--border, #eee);
+  padding: 9px 0;
+}
+@media (max-width: 480px) {
+  .personalProfile {
+    padding: 16px;
+  }
+  .personalProfile form > button {
+    width: 100%;
+  }
+  .recoveryCodes {
+    grid-template-columns: 1fr;
+  }
+}
+
+.profilePrompt {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 20px;
+  margin-bottom: 18px;
+}
+.profilePrompt p {
+  margin: 4px 0 0;
+}
+@media (max-width: 480px) {
+  .profilePrompt {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .profilePrompt .button {
+    width: 100%;
+    text-align: center;
+  }
+}
