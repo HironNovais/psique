@@ -22,6 +22,7 @@ const versions = [
   {version:11,path:"./migrations/0011_appointment_overlap.sql",sha256:"4ab6e5d91fefef6b3395aafb02068c847c32016afd880a22011f0ca1a9102d8a"},
   {version:12,path:"./migrations/0012_platform_renewals.sql",sha256:"a6181bcae481c1f541f815e9f99d8fcde3851b71ff8841b1671afeb1baa69d84"},
   {version:13,path:"./migrations/0013_clinical_records.sql",sha256:"0142ac133b8e13b2f335fa03d910842feb1acfb5634df3035fb8f43c7219e4fb"},
+  {version:14,path:"./migrations/0014_clinical_integrity.sql",sha256:"fbaef26f195e67caa2f85a591c9f1d352307b7e9c93b235ce119328cac48d032"},
 ] as const;
 
 const tables = (
@@ -43,7 +44,7 @@ const views =
     " ",
   );
 const functions = (
-  "clinical_docs_valid clinical_immutable clinical_guard_evolution clinical_guard_addendum assert_scoped_record guard_platform_refund payment_code payment_label_v1 advance_lead_revision valid_crp validate_professional_classification legacy_plan_guard specialty_history_guard legacy_specialty_guard registration_labels registration_keys cpf_valid valid_civil_date registration_value_valid registration_public registration_export_v1 registration_mapped registration_guard availability_windows_valid availability_rules_valid frequency_label_v1 mode_label_v1 registration_merge assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
+  "clinical_guard_appointment clinical_guard_occurrence clinical_docs_valid clinical_immutable clinical_guard_evolution clinical_guard_addendum assert_scoped_record guard_platform_refund payment_code payment_label_v1 advance_lead_revision valid_crp validate_professional_classification legacy_plan_guard specialty_history_guard legacy_specialty_guard registration_labels registration_keys cpf_valid valid_civil_date registration_value_valid registration_public registration_export_v1 registration_mapped registration_guard availability_windows_valid availability_rules_valid frequency_label_v1 mode_label_v1 registration_merge assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
   "eligible_anchor enqueue_owner_notice guard_membership has_plan_access invalidate_identity invalidate_membership " +
   "invalidate_organization invoice_shared late_cycles monthly_anchor next_anchor pin_platform_customer_owner " +
   "preserve_platform_history preserve_platform_payer preserve_professional_review prevent_registry_alias price_offers " +
@@ -51,6 +52,8 @@ const functions = (
   "slot_issue stop_changed_invoice track_patient_contact track_patient_profile trial_expired trial_status unique_local"
 ).split(" ");
 const guards = [
+  ["appointments","clinical_appointment_guard","clinical_guard_appointment"],
+  ["clinical_evolutions","clinical_occurrence_guard","clinical_guard_occurrence"],
   ["clinical_anamneses","clinical_anamneses_no_truncate","clinical_immutable"],
   ["clinical_goal_versions","clinical_goal_versions_no_truncate","clinical_immutable"],
   ["clinical_evolutions","clinical_evolutions_no_truncate","clinical_immutable"],

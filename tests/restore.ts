@@ -167,7 +167,8 @@ test('Backup pareado, chaves, reinicialização, trial e uso único após pg_res
       SELECT psychologist_id,id,now()-interval '2 days',now()-interval '2 days'+interval '50 minutes','in_person','completed' FROM patients WHERE id=$1 RETURNING id`,[p.id])).rows[0].id
     const clinicalPath='clinical-records/'+p.id+'/'+appointment
     const clinicalValues={...emptyClinicalValues(),type:'INITIAL',mode:'IN_PERSON',length:50,demand:'Demanda fictícia de restauração',goal:'Objetivo fictício',response:'Narrativa clínica sintética restaurável',continue:'MAINTAIN',wake:0,doc:[]}
-    const finalized=await app.post(clinicalPath+'/finalize',{request_id:randomUUID(),revision:0,values:clinicalValues},200,cookie)
+    const clinicalRead=await (await app.get('clinical-records/'+p.id+'?appointment_id='+appointment,cookie)).json() as ClinicalRecordData
+    const finalized=await app.post(clinicalPath+'/finalize',{request_id:randomUUID(),revision:0,version:clinicalRead.visits.find(v=>v.id===appointment)!.version,values:clinicalValues},200,cookie)
     const clinicalBefore=await finalized.json()
     assert.equal(clinicalBefore.status,'FINALIZED');assert.equal(clinicalBefore.values.response,clinicalValues.response)
     await app.post(clinicalPath+'/addenda',{request_id:randomUUID(),reason:'Teste de guarda',text:'Adendo fictício restaurável'},200,cookie)

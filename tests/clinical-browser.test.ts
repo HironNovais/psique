@@ -10,7 +10,7 @@ import { clinicalFields, emptyClinicalValues, type ClinicalValues, type Clinical
 
 const evidence='private/prontuario-comparacao'
 const reference=pathToFileURL(resolve('docs/design/prontuario-psique-compacto.html')).href
-const dimensions=[320,390,768,1024,1366,1440]
+const dimensions=[[320,900],[390,900],[768,900],[1024,900],[1366,768],[1366,900],[1440,768],[1440,900]] as const
 const tabs=['Sessão','Anamnese','Plano','Indicadores']
 async function capture(page:Page,name:string){
   const size=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth}))
@@ -30,7 +30,7 @@ function valuesFromReference(r:Record<string,unknown>):ClinicalValues{
   return v as ClinicalValues
 }
 
-test('Prontuário individual integrado reproduz quatro abas e comparação do protótipo nas seis larguras',async t=>{
+test('Prontuário individual integrado reproduz quatro abas e comparação do protótipo nas oito resoluções',async t=>{
   await mkdir(evidence,{recursive:true})
   const now=new Date('2026-12-23T14:00:00Z')
   const {app,db}=await fixture(t,true,()=>now)
@@ -48,24 +48,32 @@ test('Prontuário individual integrado reproduz quatro abas e comparação do pr
     const date=`2026-${month}-${day}`,start=new Date(date+'T13:30:00Z'),end=new Date(start.getTime()+Number(r.length)*60000)
     const appointment=(await db.query("INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status) VALUES($1,$2,$3,$4,$5,$6) RETURNING id",[office.psychologist_id,patient,start,end,r.mode==='Online'?'online':'in_person',i===0?'scheduled':'completed'])).rows[0].id
     ids.unshift(appointment);const values=valuesFromReference(r)
-    const response=await app.inject({method:i===0?'PUT':'POST',url:`/api/clinical-records/${patient}/${appointment}${i===0?'':'/finalize'}`,cookies:{psique:token},headers:{'x-psique':'1'},payload:{revision:0,request_id:randomUUID(),values}})
+    const read=await app.inject({url:`/api/clinical-records/${patient}?appointment_id=${appointment}`,cookies:{psique:token}});assert.equal(read.statusCode,200);const version=read.json().visits.find((v:ClinicalVisit)=>v.id===appointment).version
+    const response=await app.inject({method:i===0?'PUT':'POST',url:`/api/clinical-records/${patient}/${appointment}${i===0?'':'/finalize'}`,cookies:{psique:token},headers:{'x-psique':'1'},payload:{revision:0,version,request_id:randomUUID(),values}})
     assert.equal(response.statusCode,200,`Registro de teste ${date}: ${response.body.slice(0,250)}`)
   }
   const entry=`${url}/painel/prontuario?paciente=${patient}&consulta=${ids[0]}&origem=agenda`
-  for(const width of dimensions){
-    await ref.setViewportSize({width,height:900});await ref.reload()
-    const page=await browser.newPage({viewport:{width,height:900},locale:'pt-BR'});await page.context().addCookies([{url,name:'psique',value:token}]);await page.goto(entry)
+  for(const [width,height] of dimensions){
+    const dimension=height===900?String(width):width+'x'+height
+    await ref.setViewportSize({width,height});await ref.reload()
+    const page=await browser.newPage({viewport:{width,height},locale:'pt-BR'});await page.context().addCookies([{url,name:'psique',value:token}]);await page.goto(entry)
     await page.getByRole('heading',{name:'Ana Martins',exact:true}).waitFor()
-    for(const tab of tabs){await ref.getByRole('button',{name:tab,exact:true}).click();await page.getByRole('button',{name:tab,exact:true}).click();if(tab==='Indicadores'){assert.equal(await page.locator('.cr-scroll table').evaluate(t=>getComputedStyle(t).display),'table');assert.equal(await page.locator('.cr-scroll thead').evaluate(t=>getComputedStyle(t).display),'table-header-group');assert.equal(await page.locator('.cr-scroll tbody tr').first().evaluate(t=>getComputedStyle(t).display),'table-row');assert.equal(await page.locator('.cr-scroll tbody tr td').first().evaluate(t=>getComputedStyle(t).display),'table-cell')}await capture(ref,`ref-${width}-${tab}`);await capture(page,`app-${width}-${tab}`)}
+    for(const tab of tabs){await ref.getByRole('button',{name:tab,exact:true}).click();await page.getByRole('button',{name:tab,exact:true}).click();if(tab==='Indicadores'){assert.equal(await page.locator('.cr-scroll table').evaluate(t=>getComputedStyle(t).display),'table');assert.equal(await page.locator('.cr-scroll thead').evaluate(t=>getComputedStyle(t).display),'table-header-group');assert.equal(await page.locator('.cr-scroll tbody tr').first().evaluate(t=>getComputedStyle(t).display),'table-row');assert.equal(await page.locator('.cr-scroll tbody tr td').first().evaluate(t=>getComputedStyle(t).display),'table-cell')}await capture(ref,`ref-${dimension}-${tab}`);await capture(page,`app-${dimension}-${tab}`)}
+    await ref.getByRole('button',{name:'Sessão',exact:true}).click();await page.getByRole('button',{name:'Sessão',exact:true}).click()
+    const metrics=(p:Page,sel:string)=>p.locator(sel).evaluate(el=>{const cs=getComputedStyle(el);return {height:Math.round(el.getBoundingClientRect().height),padding:cs.paddingLeft}})
+    assert.deepEqual(await metrics(page,'[data-name=kg] .cr-input'),await metrics(ref,'#kg >> xpath=..'),dimension+' compacto')
     if(width<=900){
       assert.equal(await page.getByLabel('Escolher atendimento').isVisible(),true,'histórico móvel acessível')
       if(width===390){
         await ref.getByLabel('Escolher atendimento').selectOption('1');await page.getByLabel('Escolher atendimento').selectOption(ids[1]);
         await ref.getByRole('button',{name:'Sessão',exact:true}).click();await page.getByRole('button',{name:'Sessão',exact:true}).click();await capture(ref,'ref-390-historico');await capture(page,'app-390-historico');
-        await ref.getByRole('button',{name:'Comparar com hoje — Peso',exact:true}).click();await page.getByRole('button',{name:/Comparar com hoje.+Peso/}).click();await page.getByRole('tooltip').waitFor();await capture(ref,'ref-390-comparador-campo');await capture(page,'app-390-comparador-campo');await ref.keyboard.press('Escape');await page.keyboard.press('Escape');await ref.getByRole('button',{name:'Comparar',exact:true}).click();await page.getByRole('button',{name:'Comparar',exact:true}).click();await capture(ref,'ref-390-lado-a-lado');await capture(page,'app-390-lado-a-lado');await page.locator('#cr-review').getByRole('button',{name:'Voltar à ficha',exact:true}).click();await page.getByRole('button',{name:'Hoje',exact:true}).click();
+        await ref.getByRole('button',{name:'Comparar com hoje — Peso',exact:true}).click();await page.getByRole('button',{name:/Comparar com hoje.+Peso/}).click();await page.getByRole('tooltip').waitFor();await capture(ref,'ref-390-comparador-campo');await capture(page,'app-390-comparador-campo');await ref.keyboard.press('Escape');await page.keyboard.press('Escape');await ref.getByRole('button',{name:'Comparar',exact:true}).click();await page.getByRole('button',{name:'Comparar',exact:true}).click();await capture(ref,'ref-390-lado-a-lado');await capture(page,'app-390-lado-a-lado');await page.locator('#cr-review').getByRole('button',{name:'Voltar à ficha',exact:true}).click();await page.getByRole('button',{name:'Hoje',exact:true}).click();await ref.locator('#review').getByRole('button',{name:'Voltar à ficha',exact:true}).click();await ref.getByRole('button',{name:'Hoje',exact:true}).click();
       }
     }
-    await page.getByRole('button',{name:'Confortável',exact:true}).click();await page.getByRole('button',{name:'Sessão',exact:true}).click();await capture(page,`app-${width}-confortavel`)
+    await ref.getByRole('button',{name:'Confortável',exact:true}).click();await ref.getByRole('button',{name:'Sessão',exact:true}).click()
+    await page.getByRole('button',{name:'Confortável',exact:true}).click();await page.getByRole('button',{name:'Sessão',exact:true}).click()
+    assert.deepEqual(await metrics(page,'[data-name=kg] .cr-input'),await metrics(ref,'#kg >> xpath=..'),dimension+' confortável')
+    await capture(ref,`ref-${dimension}-confortavel`);await capture(page,`app-${dimension}-confortavel`)
     await page.close()
   }
   // Both supported entry points point to the exact same patient/consultation.
@@ -101,7 +109,23 @@ test('Prontuário individual integrado reproduz quatro abas e comparação do pr
   page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Finalizar evolução',exact:true}).click();
   // Finalization confirmation can be native or inline; no assumption about provider.
   for(let i=0;i<30;i++){const v=(await get())[0];if(v.status==='FINALIZED')break;await new Promise(r=>setTimeout(r,300));if(i===29)assert.fail('Finalização não persistiu')}
-  await page.getByRole('button',{name:'Sessão',exact:true}).click();const add=page.getByRole('button',{name:/Adicionar adendo|Novo adendo/});await add.click();await page.getByLabel('Justificativa do adendo').fill('Correção fictícia');await page.getByLabel('Conteúdo do adendo').fill('Complemento sintético');await page.getByRole('button',{name:'Registrar adendo',exact:true}).click();await page.getByText('Complemento sintético',{exact:true}).waitFor();assert.equal((await get())[0].addenda.length,1)
+  await page.getByRole('button',{name:'Sessão',exact:true}).click();const add=page.getByRole('button',{name:/Adicionar adendo|Novo adendo/});await add.click();await page.getByLabel('Justificativa do adendo').fill('Correção fictícia');await page.getByLabel('Conteúdo do adendo').fill('Complemento sintético');const adendaURL='**/api/clinical-records/'+patient+'/'+ids[0]+'/addenda'
+  let lostId='',retryId=''
+  await page.route(adendaURL,async route=>{
+    const key=route.request().postDataJSON().request_id
+    if(!lostId){lostId=key;const accepted=await route.fetch();assert.equal(accepted.status(),200);assert.equal((await accepted.json()).addenda.length,1);await route.abort('failed')}
+    else{retryId=key;await route.continue()}
+  })
+  await page.getByRole('button',{name:'Registrar adendo',exact:true}).click()
+  await page.getByText('Não foi possível confirmar o adendo. Tente novamente sem duplicá-lo.',{exact:true}).waitFor()
+  assert.equal((await get())[0].addenda.length,1)
+  const [ack]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/addenda')&&r.request().method()==='POST'&&r.status()===200),page.getByRole('button',{name:'Tentar novamente',exact:true}).click()])
+  assert.equal((await ack.json()).addenda.length,1);assert.equal(lostId,retryId)
+  await page.getByText('Complemento sintético',{exact:true}).waitFor()
+  assert.equal((await get())[0].addenda.length,1)
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM clinical_addenda WHERE appointment_id=$1',[ids[0]])).rows[0].n,1)
+  await page.reload();await page.getByText('Complemento sintético',{exact:true}).waitFor();assert.equal(await page.getByText('Complemento sintético',{exact:true}).count(),1)
+  await page.unroute(adendaURL)
   await page.close();await ref.close()
 })
 
@@ -120,4 +144,72 @@ test('Prontuário em duas abas: edição concorrente não sobrescreve, permite r
  // Revocation invalidates the current session; focus forces the clinical API to recheck.
  await db.query('UPDATE accounts SET active=false WHERE id=$1',[office.id]);await b.evaluate(()=>window.dispatchEvent(new Event('focus')));await b.waitForURL(/\/entrar/);assert.equal(await b.getByRole('heading',{name:'Paciente confidencial fictício'}).count(),0)
  await context.close()
+})
+
+test('Prontuário preserva edição e origem atual após outra consulta e término do horário',async t=>{
+ let now=new Date('2032-03-03T18:00:00Z')
+ const {app,db}=await fixture(t,true,()=>now)
+ const office=await seedOffice(db,'origens-browser@example.test','12/4514','Profissional fictício');const cookie=randomUUID();await seedSession(db,cookie,office.id)
+ const p=(await db.query("INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES($1,'Paciente fictício','origem@example.test','weekly','fixture') RETURNING id",[office.psychologist_id])).rows[0].id
+ const ap=async(start:string,state:string)=>(await db.query("INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status) VALUES($1,$2,$3::timestamptz,$3::timestamptz+interval '50 minutes','in_person',$4) RETURNING id",[office.psychologist_id,p,start,state])).rows[0].id
+ const first=await ap('2032-03-01T12:00Z','completed'),previous=await ap('2032-03-03T12:00Z','completed'),current=await ap('2032-03-03T17:30Z','scheduled')
+ const route='/api/clinical-records/'+p
+ const get=async(id:string)=>{const r=await app.inject({url:route+'?appointment_id='+id,cookies:{psique:cookie}});assert.equal(r.statusCode,200);return r.json().visits[0] as ClinicalVisit}
+ const write=async(id:string,values:ClinicalValues,finalize:boolean)=>{const v=await get(id);const r=await app.inject({method:finalize?'POST':'PUT',url:route+'/'+id+(finalize?'/finalize':''),cookies:{psique:cookie},headers:{'x-psique':'1'},payload:{values,revision:v.revision,version:v.version,request_id:randomUUID()}});assert.equal(r.statusCode,200,r.body)}
+ const base={...emptyClinicalValues(),type:'INITIAL',mode:'IN_PERSON',length:50,demand:'Relato fictício',goal:'Objetivo fictício',response:'Evolução fictícia',continue:'MAINTAIN',allergy:'NONE_REPORTED'} as ClinicalValues
+ await write(first,base,true)
+ const url=await app.listen({host:'127.0.0.1',port:0})
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});t.after(()=>browser.close())
+ const page=await browser.newPage({viewport:{width:1366,height:768}});await page.context().addCookies([{url,name:'psique',value:cookie}]);await page.goto(url+'/painel/prontuario?paciente='+p+'&consulta='+current)
+ await page.getByRole('heading',{name:'Paciente fictício'}).waitFor()
+ await page.getByRole('button',{name:'Anamnese',exact:true}).click();assert.equal(await page.locator('[data-field=allergy]').inputValue(),'NONE_REPORTED')
+ await write(previous,{...base,allergy:'REPORTED',allergyText:'Látex'},true)
+ const refreshed=page.waitForResponse(r=>r.url().includes(route+'?appointment_id='+current)&&r.status()===200)
+ await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await refreshed
+ await page.locator('[data-field=allergyText]').waitFor();assert.equal(await page.locator('[data-field=allergyText]').inputValue(),'Látex')
+ await page.getByRole('button',{name:'Sessão',exact:true}).click()
+ const saving=page.waitForResponse(r=>r.url().endsWith(route+'/'+current)&&r.request().method()==='PUT'&&r.status()===200)
+ await page.locator('[data-field=sleep]').fill('0');await saving
+ assert.equal((await get(current)).values.allergyText,'Látex');assert.equal((await get(current)).values.sleep,0)
+ let abort=true
+ await page.route('**'+route+'/'+current,async r=>{if(r.request().method()==='PUT'&&abort){abort=false;await r.abort('failed')}else await r.continue()})
+ await page.locator('[data-field=sleep]').fill('6')
+ await page.getByRole('button',{name:'Tentar novamente',exact:true}).waitFor()
+ now=new Date('2032-03-03T18:21:00Z')
+ await page.getByRole('button',{name:'Tentar novamente',exact:true}).click()
+ await page.getByRole('button',{name:'Confirmar realização',exact:true}).waitFor()
+ assert.equal((await get(current)).values.sleep,0,'não confirmar automaticamente')
+ page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Confirmar realização',exact:true}).click()
+ await page.locator('[data-field=sleep]').waitFor()
+ assert.equal(await page.locator('[data-field=sleep]').inputValue(),'6')
+ for(let n=0;n<20;n++){if((await get(current)).values.sleep===6)break;await new Promise(r=>setTimeout(r,200));if(n===19)assert.fail('Rascunho não retomado')}
+ assert.equal((await get(current)).values.allergyText,'Látex')
+ await page.reload();await page.locator('[data-field=sleep]').waitFor();assert.equal(await page.locator('[data-field=sleep]').inputValue(),'6')
+})
+
+test('Edição não persistida não viaja automaticamente com uma consulta reagendada',async t=>{
+ let now=new Date('2032-03-03T18:00:00Z');const {app,db}=await fixture(t,true,()=>now)
+ const office=await seedOffice(db,'mudanca-browser@example.test','12/4515','Profissional fictício');const cookie=randomUUID();await seedSession(db,cookie,office.id)
+ const patient=(await db.query("INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES($1,'Paciente fictício','moved@example.test','weekly','fixture') RETURNING id",[office.psychologist_id])).rows[0].id
+ const id=(await db.query("INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status) VALUES($1,$2,'2032-03-03T17:30Z','2032-03-03T18:20Z','in_person','scheduled') RETURNING id",[office.psychologist_id,patient])).rows[0].id
+ const call=(method:'GET'|'PUT',url:string,payload?:object)=>app.inject({method,url:'/api/'+url,payload,cookies:{psique:cookie},headers:{'x-psique':'1'}})
+ assert.equal((await call('PUT','availability',{days:[1,2,3,4,5],starts_at:'08:00',ends_at:'18:00',duration:'50',fee:'25'})).statusCode,200)
+ const url=await app.listen({host:'127.0.0.1',port:0})
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});t.after(()=>browser.close())
+ const page=await browser.newPage({viewport:{width:1366,height:768}});await page.context().addCookies([{url,name:'psique',value:cookie}]);await page.goto(url+'/painel/prontuario?paciente='+patient+'&consulta='+id)
+ const input=page.locator('[data-field=report]');await input.waitFor()
+ const endpoint='**/api/clinical-records/'+patient+'/'+id
+ let fail=true
+ await page.route(endpoint,async route=>{if(route.request().method()==='PUT'&&fail){fail=false;await route.abort('failed')}else await route.continue()})
+ await input.fill('Relato antigo não confirmado')
+ await page.getByRole('button',{name:'Tentar novamente',exact:true}).waitFor()
+ assert.equal((await call('PUT','appointments/'+id,{date:'2032-03-04',time:'08:00',mode:'in_person',revision:1})).statusCode,200)
+ now=new Date('2032-03-04T11:10:00Z')
+ await page.getByRole('button',{name:'Tentar novamente',exact:true}).click()
+ await page.getByRole('button',{name:'Revisar versão do servidor'}).click()
+ const reapply=page.getByRole('button',{name:'Reaplicar meu rascunho'})
+ await reapply.waitFor();assert.equal(await reapply.isEnabled(),false)
+ assert.equal((await db.query('SELECT count(*)::int n FROM clinical_evolutions WHERE id=$1',[id])).rows[0].n,0)
+ page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Usar versão do servidor'}).click()
+ await input.waitFor();assert.equal(await input.inputValue(),'')
 })

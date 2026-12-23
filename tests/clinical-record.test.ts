@@ -19,7 +19,7 @@ const complete = (partial: Partial<ClinicalValues> = {}): ClinicalValues => ({
   demand: 'Motivo de teste fictício', goal: 'Objetivo fictício', response: marker,
   continue: 'MAINTAIN', ...partial,
 })
-const saved = (values: ClinicalValues, revision = 0, request_id = randomUUID()) => ({ revision, request_id, values })
+const saved = (values: ClinicalValues, revision = 0, request_id = randomUUID(), version="0".repeat(64)) => ({ revision, request_id, version, values })
 
 type Method = 'GET'|'POST'|'PUT'|'PATCH'|'DELETE'
 async function setup(t: TestContext, enforceVerification = false) {
@@ -74,8 +74,8 @@ async function setup(t: TestContext, enforceVerification = false) {
     return r
   }
   const get = (id:string|null = current, token=sessions.a, p=own)=>ok<ClinicalRecordData>(call(base(p)+(id?'?appointment_id='+id:''),token),[200])
-  const save = (id:string, values:ClinicalValues, revision=0, requestId=randomUUID(), token=sessions.a, p=own) => ok<ClinicalVisit>(call(route(id,p),token,saved(values,revision,requestId),'PUT'))
-  const finalize = (id:string, values:ClinicalValues, revision=0, requestId=randomUUID(), token=sessions.a,p=own) => ok<ClinicalVisit>(call(route(id,p)+'/finalize',token,saved(values,revision,requestId)))
+  const save = async (id:string, values:ClinicalValues, revision=0, requestId=randomUUID(), token=sessions.a, p=own) => ok<ClinicalVisit>(call(route(id,p),token,saved(values,revision,requestId,find(await get(id,token,p),id).version),'PUT'))
+  const finalize = async (id:string, values:ClinicalValues, revision=0, requestId=randomUUID(), token=sessions.a,p=own) => ok<ClinicalVisit>(call(route(id,p)+'/finalize',token,saved(values,revision,requestId,find(await get(id,token,p),id).version)))
   const find = (d:ClinicalRecordData,id:string) => {const v=d.visits.find(v=>v.id===id);assert.ok(v,'Consulta ausente no histórico: '+id);return v}
   return {app,db,admin,outbox,a,b,org,colleague,otherActivity,rootId,sessions,own,anotherOwn,assigned,foreign,notPsychology,first,next,current,cancelled,future,unperformed,other,third,nonClinical,base,route,call,ok,reject,get,save,finalize,find}
 }
@@ -150,8 +150,8 @@ test('Prontuário persiste rascunho, relatos independentes, documentos e valores
     {...v.values,nextdate:'2032-02-30'}, {...v.values,nextdate:'2032-03-02'},
     {...v.values,allergy:'REPORTED',allergyText:'a'.repeat(1001)},
     {...v.values,response:'a'.repeat(4001)}, {...v.values,arbitrary:'forbidden'},
-  ]) await f.reject(f.call(f.route(),f.sessions.a,{revision:before.revision,request_id:randomUUID(),values:invalid},'PUT'))
-  await f.reject(f.call(f.route(),f.sessions.a,{...saved(before.values,before.revision),author:f.colleague.id},'PUT'))
+  ]) await f.reject(f.call(f.route(),f.sessions.a,{revision:before.revision,version:before.version,request_id:randomUUID(),values:invalid},'PUT'))
+  await f.reject(f.call(f.route(),f.sessions.a,{...saved(before.values,before.revision,randomUUID(),before.version),author:f.colleague.id},'PUT'))
   assert.deepEqual(f.find(await f.get(),f.current).values,before.values)
   assert.equal(f.find(await f.get(),f.current).revision,before.revision)
   // Uma gravação que falha e a sua repetição não destroem o rascunho anterior.
@@ -159,7 +159,7 @@ test('Prontuário persiste rascunho, relatos independentes, documentos e valores
     {...before.values,response:' '},{...before.values,goal:null}, {...before.values,type:'CLOSING'},
     {...before.values,continue:'END'}, {...before.values,continue:'END',outcome:'DISCHARGE',reviewdate:'2032-03-04'},
     {...before.values,allergy:'REPORTED',allergyText:'  '},{...before.values,med:'REPORTED',medText:null},
-  ]) await f.reject(f.call(f.route()+'/finalize',f.sessions.a,saved(bad as ClinicalValues,before.revision)))
+  ]) await f.reject(f.call(f.route()+'/finalize',f.sessions.a,saved(bad as ClinicalValues,before.revision,randomUUID(),before.version)))
   assert.deepEqual(f.find(await f.get(),f.current).values,before.values)
   assert.equal(f.find(await f.get(),f.current).revision,before.revision)
   const finish=await f.finalize(f.current,{...before.values,goalstate:'ACHIEVED',continue:'MAINTAIN'},before.revision)
@@ -179,7 +179,7 @@ test('Histórico por consulta, versões de anamnese/objetivos, adendo e preserva
   assert.equal((await f.db.query('SELECT count(*)::int AS n FROM clinical_evolutions')).rows[0].n,count)
   assert.equal(data.selected_id,f.next);assert.equal(data.patient.id,f.own);assert.equal(data.professional.id,f.a.id)
   const next=f.find(data,f.next)
-  assert.equal(next.date,f.find(data,f.current).date);assert.notEqual(next.time,f.find(data,f.current).time);assert.notEqual(next.number,f.find(data,f.current).number)
+  assert.equal(next.date,f.find(await f.get(f.current),f.current).date);assert.notEqual(next.time,f.find(await f.get(f.current),f.current).time);assert.notEqual(next.number,f.find(await f.get(f.current),f.current).number)
   for(const key of ['job','demand','goal','goal2','allergy','allergyText','med'] as const) assert.equal(next.values[key],first[key],key)
   for(const key of ['kg','cm','sleep','wake','stress','well','doc','report','response','nextdate','continue'] as const) assert.equal(next.values[key],null,key)
   assert.equal(next.context_date,historical.date);assert.equal(next.goal_date,historical.date)
@@ -190,12 +190,12 @@ test('Histórico por consulta, versões de anamnese/objetivos, adendo e preserva
   const now=f.find(after,f.current)
   assert.equal(now.values.goal,changed.goal);assert.equal(now.values.medText,changed.medText)
   assert.equal(now.values.kg,null);assert.equal(now.values.sleep,null);assert.equal(now.values.doc,null)
-  assert.deepEqual(f.find(after,f.first).values,historical.values)
-  assert.deepEqual(f.find(after,f.next).values,completed.values)
+  assert.deepEqual(f.find(await f.get(f.first),f.first).values,historical.values)
+  assert.deepEqual(f.find(await f.get(f.next),f.next).values,completed.values)
   const versions=(await f.db.query('SELECT id,context_id,goal_id FROM clinical_evolutions WHERE id=ANY($1::uuid[])',[ [f.first,f.next] ])).rows
   assert.equal(versions.length,2);assert.notEqual(versions[0].context_id,versions[1].context_id);assert.notEqual(versions[0].goal_id,versions[1].goal_id)
-  await f.reject(f.call(f.route(f.first),f.sessions.a,saved({...first,kg:99},historical.revision),'PUT'),[400,403,409,422])
-  await f.reject(f.call(f.route(f.first)+'/finalize',f.sessions.a,saved({...first,kg:99},historical.revision)),[400,403,409,422])
+  await f.reject(f.call(f.route(f.first),f.sessions.a,saved({...first,kg:99},historical.revision,randomUUID(),historical.version),'PUT'),[400,403,409,422])
+  await f.reject(f.call(f.route(f.first)+'/finalize',f.sessions.a,saved({...first,kg:99},historical.revision,randomUUID(),historical.version)),[400,403,409,422])
   const body={request_id:randomUUID(),reason:'Errata fictícia',text:'Complemento sintético sem alterar o original'}
   const added=await f.ok<ClinicalVisit>(f.call(f.route(f.first)+'/addenda',f.sessions.a,body))
   assert.deepEqual(added.values,historical.values);assert.equal(added.status,'FINALIZED');assert.equal(added.addenda.length,1)
@@ -247,7 +247,7 @@ test('Histórico por consulta, versões de anamnese/objetivos, adendo e preserva
 
 test('Duas abas concorrentes: conflito de versão, mesma chave idempotente e finalização única', async t=>{
   const f=await setup(t)
-  const initial=complete({kg:72.4}),same=saved(initial)
+  const initial=complete({kg:72.4}),same=saved(initial,0,randomUUID(),f.find(await f.get(),f.current).version)
   const duplicate=await Promise.all([
     f.call(f.route(),f.sessions.a,same,'PUT'),f.call(f.route(),f.sessions.a,same,'PUT'),
   ])
@@ -256,7 +256,7 @@ test('Duas abas concorrentes: conflito de versão, mesma chave idempotente e fin
   assert.equal(duplicate[1].json().revision,v.revision)
   assert.deepEqual(f.find(await f.get(),f.current).values,initial)
   await f.reject(f.call(f.route(),f.sessions.a,{...same,values:{...initial,kg:88}},'PUT'),[400,409,422])
-  const a=saved({...initial,kg:72.0},v.revision),b=saved({...initial,kg:73.0},v.revision)
+  const a=saved({...initial,kg:72.0},v.revision,randomUUID(),v.version),b=saved({...initial,kg:73.0},v.revision,randomUUID(),v.version)
   const race=await Promise.all([f.call(f.route(),f.sessions.a,a,'PUT'),f.call(f.route(),f.sessions.a,b,'PUT')])
   assert.equal(race.filter(r=>[200,201].includes(r.statusCode)).length,1,JSON.stringify(race.map(r=>r.statusCode)))
   assert.equal(race.filter(r=>r.statusCode===409).length,1)
@@ -265,15 +265,15 @@ test('Duas abas concorrentes: conflito de versão, mesma chave idempotente e fin
   const sameAgain=race[0].statusCode===409?b:a
   const replay=await f.ok<ClinicalVisit>(f.call(f.route(),f.sessions.a,sameAgain,'PUT'))
   assert.equal(replay.revision,accepted.revision)
-  const finalRequest=saved(accepted.values,accepted.revision)
+  const finalRequest=saved(accepted.values,accepted.revision,randomUUID(),accepted.version)
   const finalRace=await Promise.all([f.call(f.route()+'/finalize',f.sessions.a,finalRequest),f.call(f.route()+'/finalize',f.sessions.a,finalRequest)])
   for(const r of finalRace) assert.ok([200,201].includes(r.statusCode),r.body)
   assert.equal(finalRace[0].json().revision,finalRace[1].json().revision)
   assert.equal(finalRace[0].json().finalized_at,finalRace[1].json().finalized_at)
   const terminal=f.find(await f.get(),f.current)
   assert.equal(terminal.status,'FINALIZED');assert.deepEqual(terminal.values,accepted.values)
-  await f.reject(f.call(f.route()+'/finalize',f.sessions.a,saved(terminal.values,terminal.revision)),[400,403,409,422])
-  await f.reject(f.call(f.route(),f.sessions.a,saved({...terminal.values,kg:99},terminal.revision),'PUT'),[400,403,409,422])
+  await f.reject(f.call(f.route()+'/finalize',f.sessions.a,saved(terminal.values,terminal.revision,randomUUID(),terminal.version)),[400,403,409,422])
+  await f.reject(f.call(f.route(),f.sessions.a,saved({...terminal.values,kg:99},terminal.revision,randomUUID(),terminal.version),'PUT'),[400,403,409,422])
   assert.equal(f.find(await f.get(),f.current).revision,terminal.revision)
   assert.equal((await f.db.query('SELECT count(*)::int AS n FROM clinical_evolutions WHERE id=$1',[f.current])).rows[0].n,1)
   assert.equal((await f.db.query("SELECT count(*)::int AS n FROM clinical_requests WHERE appointment_id=$1 AND operation='FINALIZE'",[f.current])).rows[0].n,1)
@@ -287,11 +287,11 @@ test('Prontuário nega por padrão: outros papéis, outro profissional, tenant, 
   const colleague=await f.save(f.other,values,0,randomUUID(),f.sessions.pro,f.assigned)
   await f.finalize(f.other,values,colleague.revision,randomUUID(),f.sessions.pro,f.assigned)
   const denied=[401,403,404]
-  const routes=[f.base(),f.base()+'?appointment_id='+f.current]
+  const routes=[f.base(),f.base()+'?appointment_id='+f.current,f.base()+'/status',f.base()+'/visits/'+f.current]
   for(const actor of [f.sessions.b,f.sessions.pro,f.sessions.manager,f.sessions.secretary,f.sessions.root,f.sessions.other,'',secret()]){
     for(const path of routes) await f.reject(f.call(path,actor),denied)
-    await f.reject(f.call(f.route(),actor,saved(values,own.revision),'PUT'),denied)
-    await f.reject(f.call(f.route()+'/finalize',actor,saved(values,own.revision)),denied)
+    await f.reject(f.call(f.route(),actor,saved(values,own.revision,randomUUID(),own.version),'PUT'),denied)
+    await f.reject(f.call(f.route()+'/finalize',actor,saved(values,own.revision,randomUUID(),own.version)),denied)
     await f.reject(f.call(f.route()+'/addenda',actor,{request_id:randomUUID(),reason:'fictício',text:marker}),denied)
   }
   await f.reject(f.call(f.base(f.assigned),f.sessions.a),denied)
@@ -304,8 +304,9 @@ test('Prontuário nega por padrão: outros papéis, outro profissional, tenant, 
     await f.reject(f.call(f.route(id)+'/finalize',f.sessions.a,saved(values)),denied)
   }
   for(const id of [f.cancelled,f.future,f.unperformed]){
-    await f.reject(f.call(f.route(id),f.sessions.a,saved(values),'PUT'),[400,403,404,409,422])
-    await f.reject(f.call(f.route(id)+'/finalize',f.sessions.a,saved(values)),[400,403,404,409,422])
+    const version=f.find(await f.get(id),id).version
+    await f.reject(f.call(f.route(id),f.sessions.a,saved(values,0,randomUUID(),version),'PUT'),[400,403,404,409,422])
+    await f.reject(f.call(f.route(id)+'/finalize',f.sessions.a,saved(values,0,randomUUID(),version)),[400,403,404,409,422])
   }
   // Não há credencial profissional no portal operacional.
   await f.reject(f.call(f.base(),f.sessions.portal,undefined,'GET',true),denied)
@@ -367,13 +368,14 @@ test('Habilitação clínica conferida em modo real: revisão pendente, aprovaç
 
 test('Revogação enquanto a gravação aguarda lock: releitura do vínculo e nenhuma evolução parcial', async t=>{
   const f=await setup(t)
+  const version=f.find(await f.get(f.other,f.sessions.pro,f.assigned),f.other).version
   const tx=await f.db.connect()
   let response:Promise<Awaited<ReturnType<typeof f.call>>>|undefined
   try{
     await tx.query('BEGIN')
     const pid=(await tx.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
     await tx.query('SELECT id FROM organizations WHERE id=$1 FOR UPDATE',[f.org])
-    response=Promise.resolve(f.call(f.route(f.other,f.assigned),f.sessions.pro,saved(complete()),'PUT'))
+    response=Promise.resolve(f.call(f.route(f.other,f.assigned),f.sessions.pro,saved(complete(),0,randomUUID(),version),'PUT'))
     const start=Date.now()
     let waiting=false
     while(Date.now()-start<5000){
@@ -429,8 +431,51 @@ test('Migração 12 para prontuário preserva pacientes, agenda, autoria preexis
   await initialize(db);await assertSchemaReady(db)
   assert.deepEqual(await snapshot(),before)
   const after=(await db.query('SELECT * FROM psique_schema_migrations ORDER BY version')).rows
-  assert.deepEqual(after.slice(0,12),ledger);assert.equal(after.length,13);assert.equal(after[12].version,13)
+  assert.deepEqual(after.slice(0,12),ledger);assert.equal(after.length,14);assert.equal(after[12].version,13);assert.equal(after[13].version,14)
   for(const table of ['clinical_evolutions','clinical_anamneses','clinical_goal_versions','clinical_addenda','clinical_audit','clinical_requests'])assert.equal((await db.query('SELECT count(*)::int AS n FROM '+table)).rows[0].n,0)
   await initialize(db);assert.deepEqual((await db.query('SELECT * FROM psique_schema_migrations ORDER BY version')).rows,after)
   assert.deepEqual(await snapshot(),before)
+})
+
+test('Migração 13→14 conserva registros, rótulo legado, autoria e bytes protegidos, sem reescrever evolução',async t=>{
+  const schema='clinical_legacy_'+randomBytes(8).toString('hex')
+  const db=database('-c search_path='+schema)
+  await db.query('CREATE SCHEMA '+schema)
+  t.after(async()=>{try{await db.query('DROP SCHEMA '+schema+' CASCADE')}finally{await db.end()}})
+  const migrations=(await readdir(new URL('../server/migrations/',import.meta.url))).filter(f=>/^00(?:0[2-9]|1[0-3])_.*\.sql$/.test(f)).sort()
+  const sqls=await Promise.all([readFile(new URL('../server/schema.sql',import.meta.url),'utf8'),...migrations.map(f=>readFile(new URL('../server/migrations/'+f,import.meta.url),'utf8'))])
+  const tx=await db.connect()
+  try{
+    await tx.query('BEGIN')
+    await tx.query(`CREATE TABLE psique_schema_migrations(version integer PRIMARY KEY CHECK(version>0),sha256 text NOT NULL CHECK(sha256 ~ '^[0-9a-f]{64}$'),applied_at timestamptz NOT NULL DEFAULT clock_timestamp())`)
+    await tx.query(`CREATE FUNCTION psique_protect_schema_migrations() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Histórico de migração imutável' USING ERRCODE='23514'; END $$`)
+    await tx.query(`CREATE TRIGGER psique_protect_schema_migrations BEFORE UPDATE OR DELETE OR TRUNCATE ON psique_schema_migrations FOR EACH STATEMENT EXECUTE FUNCTION psique_protect_schema_migrations()`)
+    for(let i=0;i<sqls.length;i++){
+      const sql=sqls[i].replace(/\r\n/g,'\n')
+      await tx.query(sql);await tx.query('INSERT INTO psique_schema_migrations(version,sha256) VALUES($1,$2)',[i+1,createHash('sha256').update(sql,'utf8').digest('hex')])
+    }
+    await tx.query('COMMIT')
+  }finally{await tx.query('ROLLBACK').catch(()=>{});tx.release()}
+  const owner=await seedOffice(db,'legacy-clinical@example.test','12/13909')
+  const patient=(await db.query("INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Teste legado','legacy-p@example.test','weekly') RETURNING id",[owner.psychologist_id])).rows[0].id
+  const appointment=(await db.query("INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status) VALUES($1,$2,'2032-03-01T12:00Z','2032-03-01T12:50Z','in_person','completed') RETURNING id",[owner.psychologist_id,patient])).rows[0].id
+  const c=randomUUID(),g=randomUUID(),contextArgs=[owner.psychologist_id,patient,owner.id,appointment]
+  const {clinicalCrypto}=await import('../server/clinical-crypto.ts')
+  const crypto=clinicalCrypto(randomBytes(32))
+  const text=crypto.seal('Narrativa clínica fictícia',['clinical_evolutions',...contextArgs.slice(0,3),appointment,'response'].join(':'))!
+  await db.query("INSERT INTO clinical_anamneses(id,organization_id,patient_id,professional_id,appointment_id,session_at,zone,author_name,author_crp,recorded_at,job) VALUES($1,$2,$3,$4,$5,'2032-03-01T12:00Z','America/Sao_Paulo','Autor original','12/13909','2032-03-01T13:00Z','ANALYST_PROJECTS')",[c,...contextArgs])
+  await db.query("INSERT INTO clinical_goal_versions(id,organization_id,patient_id,professional_id,appointment_id,session_at,zone,author_name,author_crp,recorded_at) VALUES($1,$2,$3,$4,$5,'2032-03-01T12:00Z','America/Sao_Paulo','Autor original','12/13909','2032-03-01T13:00Z')",[g,...contextArgs])
+  await db.query("INSERT INTO clinical_evolutions(id,organization_id,patient_id,professional_id,session_at,zone,author_name,author_crp,state,revision,created_at,updated_at,context_id,goal_id,response) VALUES($1,$2,$3,$4,'2032-03-01T12:00Z','America/Sao_Paulo','Autor original','12/13909','DRAFT',1,'2032-03-01T13:00Z','2032-03-01T13:00Z',$5,$6,$7)",[appointment,...contextArgs.slice(0,3),c,g,text])
+  const before=(await db.query("SELECT to_jsonb(e) row FROM clinical_evolutions e")).rows[0].row
+  const oldContext=(await db.query("SELECT to_jsonb(c) row FROM clinical_anamneses c")).rows[0].row
+  const ledger=(await db.query('SELECT * FROM psique_schema_migrations ORDER BY version')).rows
+  assert.equal(ledger.length,13)
+  await initialize(db);await assertSchemaReady(db);await initialize(db)
+  const after=(await db.query("SELECT to_jsonb(e)-'origin_known'-'origin_context_id'-'origin_goal_id' row FROM clinical_evolutions e")).rows[0].row
+  assert.deepEqual(after,before)
+  assert.deepEqual((await db.query("SELECT to_jsonb(c)-'job_label' row FROM clinical_anamneses c")).rows[0].row,oldContext)
+  assert.equal((await db.query('SELECT job_label FROM clinical_anamneses WHERE id=$1',[c])).rows[0].job_label,'Analista de projetos')
+  assert.deepEqual((await db.query('SELECT response FROM clinical_evolutions WHERE id=$1',[appointment])).rows[0].response,text)
+  assert.deepEqual((await db.query('SELECT * FROM psique_schema_migrations ORDER BY version')).rows.slice(0,13),ledger)
+  await assert.rejects(db.query('UPDATE clinical_evolutions SET revision=revision+1,zone=$2 WHERE id=$1',[appointment,'UTC']),{code:'23514'})
 })

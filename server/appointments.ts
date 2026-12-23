@@ -57,6 +57,14 @@ async function existing(db: PoolClient, scope: Scope, id: string, revision: numb
   return item
 }
 
+async function assertMovable(db: PoolClient, scope: Scope, id: string) {
+  const protectedRecord = await db.query(
+    'SELECT 1 FROM clinical_evolutions WHERE organization_id=$1 AND professional_id=$2 AND id=$3',
+    [scope.org, scope.professional, id],
+  )
+  if (protectedRecord.rowCount) throw new BookingError('Esta consulta não pode ser alterada. Preserve o atendimento original.')
+}
+
 async function reserve(
   db: PoolClient,
   scope: Scope,
@@ -70,6 +78,7 @@ async function reserve(
   const id = editing ? params.parse(req.params).id : null
   const original =
     id && 'revision' in input ? await existing(db, scope, id, input.revision, clock()) : undefined
+  if (id) await assertMovable(db, scope, id)
   if ('patient_id' in input) {
     const patient = await db.query(
       'SELECT portal_password IS NOT NULL AS active FROM patients WHERE psychologist_id=$1 AND id=$2 AND professional_id=$3 FOR SHARE',
@@ -201,6 +210,7 @@ async function changeStatus(db: PoolClient, scope: Scope, clock: () => Date, req
       )
     ).rows[0]
   }
+  if (input.status === 'cancelled') await assertMovable(db, scope, id)
   if (input.status === 'completed' && item.ends_at > clock())
     throw new BookingError('A sessão só pode ser marcada como realizada após o término.')
   return (

@@ -78,11 +78,42 @@ const fieldSchema=(f:ClinicalField):z.ZodType=>{
   return z.number().finite().min(f.min!).max(f.max!).refine(v=>f.integer?Number.isInteger(v):Math.abs(v*100-Math.round(v*100))<1e-7,'Precisão inválida').nullable()
 }
 export const clinicalValuesSchema=z.strictObject(Object.fromEntries(clinicalFields.map(f=>[f.key,fieldSchema(f)]))).superRefine((v,ctx)=>{for(const [p,child] of [['allergy','allergyText'],['med','medText'],['continue','outcome']] as const){if(v[p]!==(p==='continue'?'END':'REPORTED')&&v[child]!==null)ctx.addIssue({code:'custom',path:[child],message:'Campo não se aplica'})}}) as unknown as z.ZodType<ClinicalValues>
-export const clinicalSaveSchema=z.strictObject({revision:z.number().int().min(0).max(2147483646),request_id:z.uuid(),values:clinicalValuesSchema})
+export const clinicalSaveSchema=z.strictObject({revision:z.number().int().min(0).max(2147483646),request_id:z.uuid(),version:z.string().regex(/^[a-f0-9]{64}$/),reviewed:z.boolean().optional(),values:clinicalValuesSchema})
 export type ClinicalSave=z.infer<typeof clinicalSaveSchema>
 export const clinicalAddendumSchema=z.strictObject({request_id:z.uuid(),reason:z.string().trim().min(1).max(1000).refine(s=>!s.includes('\u0000')),text:z.string().trim().min(1).max(4000).refine(s=>!s.includes('\u0000'))})
 export function clinicalConsistencyErrors(v:ClinicalValues,date:string):Record<string,string>{const errors:Record<string,string>={};for(const k of dateKeys)if(v[k]&&v[k]!<date)errors[k]='Não pode anteceder a sessão.';return errors}
 export function clinicalFinalErrors(v:ClinicalValues,date:string):Record<string,string>{const errors=clinicalConsistencyErrors(v,date);for(const k of ['type','mode','length','demand','goal','response','continue'] as const){if(v[k]===null||typeof v[k]==='string'&&!String(v[k]).trim())errors[k]='Obrigatório para finalizar.'}for(const [on,detail] of [['allergy','allergyText'],['med','medText']] as const)if(v[on]==='REPORTED'&&!v[detail]?.trim())errors[detail]='Obrigatório para finalizar.';if(v.type==='CLOSING'&&v.continue!=='END')errors.continue='Consulta de encerramento exige encerrar acompanhamento.';if(v.continue==='END'){if(!v.outcome)errors.outcome='Obrigatório para finalizar.';for(const k of dateKeys)if(v[k]&&v[k]!>date)errors[k]='Resolva a data futura antes de encerrar.'}return errors}
 export type ClinicalAddendum={id:string;author:string;created_at:string;reason:string;text:string}
-export type ClinicalVisit={id:string;date:string;time:string;number:number;status:'DRAFT'|'FINALIZED'|'UNRECORDED'|'INELIGIBLE';revision:number;author:string;professional_label?:string;values:ClinicalValues;context_date:string|null;goal_date:string|null;finalized_at:string|null;addenda:ClinicalAddendum[]}
-export type ClinicalRecordData={patient:{id:string;name:string;birth_date:string|null;number:string};professional:{id:string;name:string};zone:string;today:string;selected_id:string|null;visits:ClinicalVisit[];occupations:{id:string;label:string}[]}
+export type ClinicalVisit={id:string;date:string;time:string;instant:string;number:number|null;status:'DRAFT'|'FINALIZED'|'UNRECORDED'|'INELIGIBLE';revision:number;version:string;occurrence_version:string;appointment_revision:number;can_write:boolean;confirmation_pending:boolean;conflict_fields:ClinicalKey[];origin_values:ClinicalValues|null;job_label:string|null;author:string;professional_label?:string;values:ClinicalValues;context_initial_date:string|null;context_date:string|null;goal_date:string|null;finalized_at:string|null;addenda:ClinicalAddendum[]}
+export type ClinicalSummary={id:string;date:string;time:string;instant:string;number:number|null;status:ClinicalVisit['status'];type:ClinicalValues['type'];measures:Pick<ClinicalValues,'kg'|'cm'|'sleep'|'wake'|'stress'|'well'>}
+export type ClinicalRecordData={history:ClinicalSummary[];history_total:number;history_next:string|null;indicators:ClinicalSummary[];current_id:string|null;stamp:string;patient:{id:string;name:string;birth_date:string|null;number:string};professional:{id:string;name:string};zone:string;today:string;selected_id:string|null;visits:ClinicalVisit[];occupations:{id:string;label:string;active:boolean}[]}
+
+
+const statusSchema=z.enum(['DRAFT','FINALIZED','UNRECORDED','INELIGIBLE'])
+const clinicalKeySchema=z.enum(clinicalFields.map(f=>f.key) as [ClinicalKey,...ClinicalKey[]])
+const dateValue=z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+const timeValue=z.string().regex(/^\d{2}:\d{2}$/)
+const stampValue=z.string().regex(/^[a-f0-9]{64}$/)
+const addendumOutput=z.strictObject({id:z.uuid(),author:z.string(),created_at:z.iso.datetime(),reason:z.string(),text:z.string()})
+export const clinicalVisitOutput=z.strictObject({
+  id:z.uuid(),date:dateValue,time:timeValue,instant:z.iso.datetime(),number:z.int().positive().nullable(),status:statusSchema,
+  revision:z.int().nonnegative(),version:stampValue,occurrence_version:stampValue,appointment_revision:z.int().positive(),
+  can_write:z.boolean(),confirmation_pending:z.boolean(),conflict_fields:z.array(clinicalKeySchema),
+  origin_values:clinicalValuesSchema.nullable(),job_label:z.string().nullable(),
+  author:z.string(),professional_label:z.string(),values:clinicalValuesSchema,
+  context_initial_date:dateValue.nullable(),context_date:dateValue.nullable(),goal_date:dateValue.nullable(),finalized_at:z.iso.datetime().nullable(),addenda:z.array(addendumOutput),
+})
+const clinicalSummaryOutput=z.strictObject({
+  id:z.uuid(),date:dateValue,time:timeValue,instant:z.iso.datetime(),number:z.int().positive().nullable(),
+  status:statusSchema,type:fieldSchema(clinicalFields.find(f=>f.key==='type')!),
+  measures:z.strictObject(Object.fromEntries(['kg','cm','sleep','wake','stress','well'].map(k=>[k,fieldSchema(clinicalFields.find(f=>f.key===k)!)]))),
+})
+export const clinicalRecordOutput=z.strictObject({
+  patient:z.strictObject({id:z.uuid(),name:z.string(),birth_date:dateValue.nullable(),number:z.string()}),
+  professional:z.strictObject({id:z.uuid(),name:z.string()}),zone:z.string(),today:dateValue,
+  selected_id:z.uuid().nullable(),current_id:z.uuid().nullable(),stamp:stampValue,
+  visits:z.array(clinicalVisitOutput).max(1),history:z.array(clinicalSummaryOutput).max(50),
+  history_total:z.int().nonnegative(),history_next:z.string().nullable(),indicators:z.array(clinicalSummaryOutput),
+  occupations:z.array(z.strictObject({id:z.string(),label:z.string(),active:z.boolean()})),
+})
+export const clinicalStatusOutput=z.strictObject({stamp:stampValue})
