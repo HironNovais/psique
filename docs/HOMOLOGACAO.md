@@ -66,6 +66,61 @@ restauro run --rm -T --no-deps app node server/start.ts --check
 
 Apenas no ensaio fictício, executar `restauro up -d --wait app`, verificar `curl -fsS http://127.0.0.1:3000/api/ready`, parar com `restauro stop app` e iniciar novamente. Conferir o cadastro anterior, convite ainda válido e uso único, fila e novo cadastro. Em recuperação operacional futura, manter o destino isolado até conciliar efeitos posteriores ao backup (faturas, avisos, eventos e revogações), sessões e tokens que poderiam voltar a valer. Restaurar os segredos corretos e autorizar uma única instância escritora. Não repetir POST, disparo ou baixa por ausência no backup. Manter a origem parada e o conjunto original íntegro até verificar a recuperação.
 
+## Três cenários de homologação do MVP
+
+**23/12/2026 · Roteiro de negócio para os 21 itens existentes.** Executar os três percursos na mesma versão candidata e repetir os pontos de contato do paciente no celular. Registrar resultados nas linhas indicadas do [MVP](MVP.md), seguindo [Aceite](ACEITE.md) e a [matriz de permissões](PRIVACIDADE.md). A inclusão deste roteiro não atesta execução ou aprovação.
+
+**Preparação com dados fictícios**
+
+| Estabelecimento | Equipe | Pacientes |
+| --- | --- | --- |
+| Consultório Ipê | Ana, psicóloga autônoma | Eva |
+| Clínica Horizonte | Bruno, psicólogo titular, Clara, psicóloga contratada, e Davi, da secretaria | Eva com Clara e outro paciente com Bruno |
+
+Repetir o e-mail de teste de Eva nas duas organizações, com convites, senhas e valores de cobrança distintos. Usar um plano ou avaliação válidos, caixa local, integrações simuladas e perfis de navegador separados por clínica e ator. Para a repetição com Gestão, usar outra identidade. Comparar o lançamento manual e a simulação de pagamento em configurações e consultas distintas. Os ensaios com provedores seguem os limites de autorização acima.
+
+### 1. Psicóloga autônoma
+
+**Linhas 1–3, 5–10, 12–17 e 19–21.** Verificar se Ana consegue conduzir um atendimento completo sem depender de outro funcionário do consultório.
+
+1. Ana cria o consultório, confirma o e-mail e configura horários e preço. Conferir a restrição enquanto a revisão profissional está pendente. Concluir a verificação fictícia pelo Super Admin em sessão separada e confirmar que Ana pode admitir pacientes. Conferir a contratação da assinatura da plataforma em ensaio próprio pela linha 16.
+2. Eva deixa apenas telefone no formulário público. O contato deve chegar ao consultório, sem criar ficha ou agendamento. Ao tentar cadastrar sem e-mail, registrar a limitação descrita abaixo. Para prosseguir, usar o e-mail fictício de Eva.
+3. Ana cadastra Eva, confere o destinatário e envia o convite. Antes da ativação, confirmar que Eva não aparece como elegível para nova reserva presencial ou online. Após o aceite, escolher a modalidade e agendar em horário disponível. Conferir uma única consulta na agenda e no portal.
+4. Abrir a consulta no horário, conferir o acesso à chamada quando online, salvar o rascunho, concluir a sessão no momento permitido e finalizar a evolução. Reabrir o prontuário e o histórico. Confirmar persistência, autoria e ausência de narrativa clínica no portal.
+5. Ana lança a cobrança da consulta. Conferir o mesmo valor e a situação no extrato de Eva antes e depois da baixa manual ou simulada. Separar a cobrança do paciente (fluxo B) da assinatura do consultório (fluxo A). Guardar a prova do recebimento externo para o ensaio autorizado.
+
+**Resultado esperado.** Ana administra e atende no próprio consultório. A verificação da plataforma continua independente. A consulta, o registro clínico e a obrigação financeira permanecem únicos e atribuídos corretamente após recarregar.
+
+### 2. Psicólogo titular com equipe
+
+**Linhas 1–3, 5–9, 11, 13–15, 17–19 e 21.** Verificar se a equipe opera sem compartilhar credenciais ou prontuários.
+
+1. Bruno convida Clara como Profissional e Davi como Secretaria. Cada um aceita com conta própria. Conferir a habilitação de Clara e configurar disponibilidades separadas. Bruno mantém um paciente próprio já ativado e Clara cadastra Eva em sua carteira.
+2. Bruno seleciona Clara, confere o e-mail de Eva e envia o convite. Antes do aceite, iniciar as verificações de identificação e reenvio do cenário 3. Antes da ativação, confirmar que Clara e Davi não conseguem emitir convite de paciente. Com o convite aceito, Davi agenda Eva com Clara e outro paciente com Bruno no mesmo horário. O horário pode coexistir entre profissionais. Uma segunda reserva conflitante para Clara deve ser recusada sem nova consulta, evento ou cobrança.
+3. Davi coordena a agenda em aberto e decide o pedido de remarcação do cenário 3 antes de haver evolução. Conferir que não consegue criar ficha, concluir atendimento, entrar na chamada, cobrar ou ler prontuário. Repetir com Gestão. Conferir após recarregar que só as operações autorizadas foram gravadas.
+4. Clara atende Eva e registra a evolução. Bruno administra a cobrança do consultório. Eva confere o próprio extrato no cenário 3. Confirmar que o titular não lê a evolução de Clara por ser dono e que Clara não acessa os pacientes de Bruno nem opera a cobrança. Ao fim do cenário 3, revogar o vínculo de teste de Clara e confirmar que o acesso dela cessa. Preservar histórico e portal sem transferir pacientes automaticamente.
+
+**Resultado esperado.** Selecionar outro profissional muda o contexto operacional dentro da permissão de cada usuário. As reservas e cobranças conservam a atribuição correta. O sigilo clínico segue o profissional responsável.
+
+### 3. Paciente atendida pela profissional contratada
+
+**Linhas 1, 5–7, 9–15 e 17–21.** Acompanhar a experiência de Eva nos passos do cenário 2, antes da revogação. Usar navegador separado do painel interno.
+
+1. Comparar o destino no formulário público, a identificação no convite, a ativação, o seletor de consultório e a página inicial. Hoje o [seletor](../web/portal-access.tsx) pode apresentar o CRP do titular, pois [a consulta pública](../server/app.ts) usa a visão de consultórios vinculada ao titular. Conferir também a dependência da habilitação dele para a captação pública. O contato tem como destino o consultório.
+2. Sem orientar a resposta, pedir a Eva que identifique a clínica, quem realizará a sessão e quem receberá o pagamento. Esperam-se Clínica Horizonte e Clara. Registrar quem Eva entende ser o credor e se a tela não permite identificá-lo. Só o ensaio autorizado do fluxo B comprova o destino na conta da Horizonte. Se o CRP induzir Eva a acreditar que será atendida por Bruno, registrar a tela e a divergência para decisão de Hiron. Tratar identificação incorreta do responsável na ficha, no convite, na consulta ou no portal como falha.
+3. Conferir reenvio, expiração e uso único do convite. Eva entra na Horizonte, consulta o compromisso e pede remarcação. A agenda só muda após decisão autorizada. Conferir o novo horário nas duas áreas, a janela do Meet, a fatura elegível e o extrato após a baixa. Não esperar escolha de outro profissional nem criação da primeira consulta pelo portal.
+4. Com o mesmo e-mail nas duas clínicas, conferir senha, sessões, consultas, cobrança e recuperação separadas. Redefinir a senha na Horizonte. A sessão antiga da Horizonte deve perder validade e o acesso no Ipê deve permanecer intacto. Atraso da assinatura do consultório, isoladamente, preserva o portal e as cobranças existentes.
+
+**Resultado esperado.** Eva distingue estabelecimento, profissional e cobrança e vê apenas seus próprios dados naquele consultório. Erro de destinatário, exposição clínica ou financeira, troca de profissional ou duplicação interrompe a jornada afetada.
+
+### Limite atual de acesso e evidência
+
+Na [base examinada](https://github.com/HironNovais/psique/commit/70785798a67f976432363fe910fcd5c1a469283d), [contato e ficha](../contracts.ts) têm exigências diferentes. O contato aceita telefone sozinho. A ficha exige e-mail, único por consultório, e um profissional responsável. Só o titular emite o [convite de paciente](../server/portal-access.ts). A [nova reserva](../server/appointments.ts) exige portal ativado, inclusive presencialmente. O convite vale 24 h e a recuperação por e-mail, 30 min na configuração de referência. Confirmar os prazos do ambiente.
+
+Registrar separadamente **comportamento observado** e **adequação ao público do piloto**. Sem e-mail ou sem ativação, a agenda não permite criar a consulta. Não usar e-mail fictício em atendimento real, caixa da recepção, credenciais emprestadas ou senha escolhida pela equipe. Esse limite precisa ser conhecido por Hiron na decisão sobre o piloto. A [proposta de atendimento sem portal e de acesso entre clínicas](expansao/PORTAL_PACIENTE.md) pertence exclusivamente à expansão.
+
+Para cada percurso registrar SHA, dispositivo, perfil, organização fictícia, etapa, esperado, observado, impacto, evidência sanitizada e resultado (passou, falhou ou não executado com motivo). Separar demonstração local, provedor externo e aceite de Hiron. Não reproduzir códigos, links privados, contatos, documentos ou conteúdo clínico. As [regressões de equipe](../tests/care.test.ts) ajudam a conferir as permissões. Manter as 21 caixas originais até aceite expresso.
+
 ## Casos de aceite por linha do PDF
 
 Em cada linha, registrar o que foi observado e o que falta verificar. Usar a [matriz de permissões](PRIVACIDADE.md). Para cada página e diálogo pertinente, comparar lado a lado com os HTMLs privados do painel e do portal em 1440 × 900, 390 × 844 e 320 × 640. Conferir Plus Jakarta Sans, composição lilás padrão, menu lateral e móvel, cartões, tabelas, altura das ações, foco, Escape, zoom, teclado virtual, campos inválidos e estados vazio, indisponível e carregando. Repetir em aparelhos físicos com Safari/iOS e Chrome/Android, além de desktop. Guardar evidências privadas com identidade sintética. Não distribuir as artes, tokens, faturas ou URLs assinadas.

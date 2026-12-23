@@ -1,5 +1,7 @@
 # MVP Psique — Checklist de Telas e Funcionalidades
 
+**23/12/2026 · Homologação por perfil.** Aplicar os [três cenários de negócio](HOMOLOGACAO.md#três-cenários-de-homologação-do-mvp) nas linhas existentes. Cobrir o autônomo, o titular com equipe e a paciente atendida por uma profissional contratada. Registrar a limitação atual de e-mail e ativação do portal antes da nova reserva, inclusive presencial. O [plano de expansão do portal](expansao/PORTAL_PACIENTE.md) permanece fora do MVP. Nenhum novo item ou aceite foi incluído.
+
 **23/12/2026 · Auditoria de prontidão para homologação assistida.** Base [5aa37bd](https://github.com/HironNovais/psique/commit/5aa37bd4b4636efd46bb47b4b0b2666e0f3f87f9) com as correções e os testes deste commit. Foram testados fluxos locais nas seis frentes. **0 de 21 itens com aceite formal.** Começar em ambiente isolado com dados fictícios pelo [roteiro](HOMOLOGACAO.md). Há correções sensíveis nas linhas 6, 14 e 17. Preservadas a migração 0014 do Coruja, a referência compacta e as 21 caixas originais. Continua vedado usar dados reais ou iniciar o ERP com base neste resultado.
 
 | Linhas | Evidência local desta rodada | O que falta para o aceite |
