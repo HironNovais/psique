@@ -4,6 +4,7 @@
 !index.html
 !tsconfig.json
 !contracts.ts
+!clinical-contract.ts
 !server/
 !server/*.ts
 !server/schema.sql
@@ -11,6 +12,7 @@
 !server/migrations/*.sql
 !web/
 !web/*.tsx
+!web/*.ts
 !web/*.css
 !tests/
 !tests/*.ts

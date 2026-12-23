@@ -702,6 +702,7 @@ export function Panel() {
       (!!profile && profile.role === 'psychologist' && location.pathname === '/painel')) &&
     selectedProfessional?.can_admit !== true
   const creationRestricted = restricted || verificationRestricted
+  const clinicalRecord=profile?.activity==='psychology' && (profile.membership_role==='owner'||profile.membership_role==='professional') && selectedProfessional?.self===true && selectedProfessional.active && selectedProfessional.can_admit
   const professional = clinical
     ? !!selectedProfessional && (!staff || !!selected)
     : profile?.role === 'psychologist'
@@ -1119,6 +1120,7 @@ export function Panel() {
               ) : showPatients ? (
                 (
                   <Patients
+                    clinicalRecord={clinicalRecord}
                     limited={staff}
                     coordinator={coordinator}
                     readOnly={readOnly}
@@ -1176,6 +1178,7 @@ export function Panel() {
                 )
               ) : onAgenda ? (
                 <Agenda
+                  clinicalRecord={clinicalRecord}
                   restricted={creationRestricted}
                   coordinator={coordinator}
                   personal={!clinical || selectedProfessional?.self}

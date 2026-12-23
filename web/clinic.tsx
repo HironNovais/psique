@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { ExportButton } from './export.tsx'
 import {
   CalendarCheck,
+  ClipboardList,
   MessageCircle,
   Users,
   Clock,
@@ -195,6 +196,7 @@ function DeletePatient({
 }
 
 export function Patients({
+  clinicalRecord,
   limited,
   coordinator,
   readOnly,
@@ -213,6 +215,7 @@ export function Patients({
   remove,
   invited,
 }: {
+  clinicalRecord?:boolean
   limited?: boolean
   coordinator?: boolean
   readOnly?: boolean
@@ -386,6 +389,7 @@ export function Patients({
                       <div className="actions">
                         {whatsapp(person)}
                         <ExportButton person={person} limited={limited} />
+                        {clinicalRecord && <a className="button secondary" href={'/painel/prontuario?paciente='+encodeURIComponent(person.id)} title="Prontuário psicológico" aria-label={'Abrir prontuário de '+person.name}><ClipboardList/></a>}
                         {!readOnly && (
                           <button
                             className="secondary"

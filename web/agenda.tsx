@@ -1,6 +1,6 @@
 import { modeLabels } from '../server/patient-options.ts'
 import { useEffect, useRef, useState } from 'react'
-import { CalendarClock, Plus } from 'lucide-react'
+import { CalendarClock, Plus, ClipboardList } from 'lucide-react'
 import { BookingTimes } from './booking-times.tsx'
 import type { PatientFilter } from './patient-search.tsx'
 import type { Appointment, CalendarData, AgendaFilter, AgendaPage, PatientChoice, Page, Summary } from '../contracts.ts'
@@ -28,11 +28,12 @@ function category(item: Appointment, today: string): Filter {
 }
 
 import { scopeSuffix } from './common.tsx'
-type Permissions = { coordinator?: boolean; personal?: boolean; readOnly?: boolean }
+type Permissions = { coordinator?: boolean; personal?: boolean; readOnly?: boolean; clinicalRecord?:boolean }
 export function SessionCard({
   item,
   open,
   compact = false,
+  clinicalRecord,
   coordinator,
   personal = true,
   readOnly,
@@ -74,8 +75,10 @@ export function SessionCard({
           )}
         </div>
       </div>
-      {scheduled && !readOnly && (
+      {((scheduled && !readOnly) || clinicalRecord) && (
         <div className="sessionActions">
+          {clinicalRecord && <a className="button secondary" href={'/painel/prontuario?paciente='+encodeURIComponent(item.patient_id)+'&consulta='+encodeURIComponent(item.id)+'&origem=agenda'}><ClipboardList/>Prontuário</a>}
+          {scheduled && !readOnly && <>
           {personal && item.mode === 'online' && !item.ended && (
             <button className="secondary" onClick={() => open({ type: 'call', item })}>
               Google Meet
@@ -109,6 +112,7 @@ export function SessionCard({
               Marcar como realizada
             </button>
           )}
+          </>}
         </div>
       )}
     </article>
@@ -116,6 +120,7 @@ export function SessionCard({
 }
 
 export function Agenda({
+  clinicalRecord,
   restricted,
   coordinator,
   personal,
@@ -188,6 +193,7 @@ export function Agenda({
               coordinator={coordinator}
               personal={personal}
               readOnly={readOnly}
+              clinicalRecord={clinicalRecord}
             />
           ))
         )}

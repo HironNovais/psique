@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY index.html tsconfig.json contracts.ts ./
+COPY index.html tsconfig.json contracts.ts clinical-contract.ts ./
 COPY server ./server
 COPY web ./web
 COPY tests ./tests
@@ -13,7 +13,7 @@ WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/server ./server
-COPY --from=build /app/package.json /app/contracts.ts ./
+COPY --from=build /app/package.json /app/contracts.ts /app/clinical-contract.ts ./
 ENV HOST=0.0.0.0
 RUN mkdir -p private/outbox && chown node:node private/outbox && chmod 700 private/outbox
 USER node

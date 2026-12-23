@@ -2,7 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { bootstrap } from '../server/db.ts'
+import { emptyClinicalValues, type ClinicalRecordData } from '../clinical-contract.ts'
+import { sealBackup, openBackup } from '../server/backup-envelope.ts'
 import { cp, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -110,7 +113,8 @@ test('Backup pareado, chaves, reinicialização, trial e uso único após pg_res
           assert.equal(r.status, status, path)
           return r
         }
-        return { post, ready, close: stop }
+        const get = async (path:string,cookie:string) => {const r=await fetch(api+path,{headers:{cookie}});assert.equal(r.status,200,path);return r}
+        return { post, get, ready, close: stop }
       },
     }
   }
@@ -154,6 +158,22 @@ test('Backup pareado, chaves, reinicialização, trial e uso único após pg_res
       [patient],
     )
     await app.post('patients/' + p.id + '/invite', { expected_email: patient }, 202, cookie)
+    // Aprovação sintética de fixture, sem acesso ao CFP ou credenciais reais.
+    await bootstrap(source.pool,'restore-reviewer@example.test',password)
+    await source.pool.query(`INSERT INTO professional_verifications(organization_id,professional_id,identity_revision,membership_revision,requested_at,registry,identity,source_state,state,reviewed_at,reviewed_by,reason)
+      SELECT m.organization_id,m.account_id,a.identity_revision,m.revision,now(),'active','confirmed','available','decided',now(),(SELECT id FROM accounts WHERE role='admin'),'matched'
+      FROM memberships m JOIN accounts a ON a.id=m.account_id WHERE a.email=$1`,[owner])
+    const appointment=(await source.pool.query(`INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status)
+      SELECT psychologist_id,id,now()-interval '2 days',now()-interval '2 days'+interval '50 minutes','in_person','completed' FROM patients WHERE id=$1 RETURNING id`,[p.id])).rows[0].id
+    const clinicalPath='clinical-records/'+p.id+'/'+appointment
+    const clinicalValues={...emptyClinicalValues(),type:'INITIAL',mode:'IN_PERSON',length:50,demand:'Demanda fictícia de restauração',goal:'Objetivo fictício',response:'Narrativa clínica sintética restaurável',continue:'MAINTAIN',wake:0,doc:[]}
+    const finalized=await app.post(clinicalPath+'/finalize',{request_id:randomUUID(),revision:0,values:clinicalValues},200,cookie)
+    const clinicalBefore=await finalized.json()
+    assert.equal(clinicalBefore.status,'FINALIZED');assert.equal(clinicalBefore.values.response,clinicalValues.response)
+    await app.post(clinicalPath+'/addenda',{request_id:randomUUID(),reason:'Teste de guarda',text:'Adendo fictício restaurável'},200,cookie)
+    const encrypted=(await source.pool.query('SELECT response FROM clinical_evolutions WHERE id=$1',[appointment])).rows[0].response as Buffer
+    assert.ok(Buffer.isBuffer(encrypted)&&!encrypted.includes(Buffer.from(clinicalValues.response)))
+
     // Dados sintéticos: o segundo fator e seus códigos dependem da mesma chave de instalação.
     const started = await (await app.post('profile/totp/start', { password }, 200, cookie)).json()
     const factors = await (
@@ -169,7 +189,17 @@ test('Backup pareado, chaves, reinicialização, trial e uso único após pg_res
     const prior = await snapshot(source.pool)
     const file = join(root, 'backup.dump')
     source.tool('pg_dump', ['-Fc', '--no-owner', '-f', file])
-    await cp(source.outbox, join(root, 'outbox'), { recursive: true })
+    const backupKey=randomBytes(32), protectedDb=join(root,'backup.dump.enc'), secretArchive=join(root,'outbox.tar'), protectedOutbox=join(root,'outbox.tar.enc')
+    // Encrypt both parts with a distinct offline key; never place this key in the archive.
+    const tar=spawnSync('tar',['-cf',secretArchive,'-C',source.cwd,'private/outbox']);assert.equal(tar.status,0)
+    await sealBackup(file,protectedDb,backupKey);await sealBackup(secretArchive,protectedOutbox,backupKey);await rm(file);await rm(secretArchive)
+    await assert.rejects(openBackup(protectedDb,file,randomBytes(32)));await assert.rejects(stat(file),{code:'ENOENT'})
+    const corrupt=join(root,'corrupt.enc'),tampered=await readFile(protectedOutbox);tampered[tampered.length-1]^=1;await writeFile(corrupt,tampered,{mode:0o600})
+    await assert.rejects(openBackup(corrupt,secretArchive,backupKey));await assert.rejects(stat(secretArchive),{code:'ENOENT'})
+    await openBackup(protectedDb,file,backupKey);await openBackup(protectedOutbox,secretArchive,backupKey)
+    assert.equal((await stat(file)).mode&0o777,0o600);assert.equal((await stat(secretArchive)).mode&0o777,0o600)
+    const extracted=join(root,'outbox-extracted');await mkdir(extracted);assert.equal(spawnSync('tar',['-xf',secretArchive,'-C',extracted]).status,0)
+    await cp(join(extracted,'private/outbox'),join(root,'outbox'),{recursive:true});await rm(extracted,{recursive:true,force:true});await rm(secretArchive);backupKey.fill(0)
     target.tool('pg_restore', [
       '-d',
       [...dbs.keys()][1],
@@ -178,6 +208,7 @@ test('Backup pareado, chaves, reinicialização, trial e uso único após pg_res
       '--exit-on-error',
       file,
     ])
+    await rm(file)
     target.check(false)
     await assert.rejects(stat(target.key), { code: 'ENOENT' })
     await cp(join(root, 'outbox'), target.outbox, { recursive: true })
@@ -197,6 +228,13 @@ test('Backup pareado, chaves, reinicialização, trial e uso único após pg_res
         200,
       )
       assert.ok(restoredLogin.headers.get('set-cookie'))
+      const restoredCookie=restoredLogin.headers.get('set-cookie')!.split(';')[0]
+      const restoredRecord=await (await restored.get('clinical-records/'+p.id,restoredCookie)).json() as ClinicalRecordData
+      const clinical=restoredRecord.visits.find(v=>v.id===appointment)!
+      assert.equal(clinical.status,'FINALIZED');assert.equal(clinical.values.response,clinicalValues.response);assert.equal(clinical.values.wake,0);assert.deepEqual(clinical.values.doc,[])
+      assert.equal(clinical.addenda[0].text,'Adendo fictício restaurável');assert.equal(clinical.finalized_at,clinicalBefore.finalized_at)
+      assert.deepEqual((await target.pool.query('SELECT response FROM clinical_evolutions WHERE id=$1',[appointment])).rows[0].response,encrypted)
+
       await restored.post('login', { email: owner, password, factor: factors.codes[n] }, 401)
       const count = (
         await target.pool.query('SELECT count(*)::int AS n FROM account_recovery_codes')

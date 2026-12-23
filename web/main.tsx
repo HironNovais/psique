@@ -454,6 +454,18 @@ function Recovery({ reset = false }: { reset?: boolean }) {
 // Carregar somente o painel da jornada solicitada; nenhum módulo depende de CDN.
 const Panel = lazy(() => import('./panel.tsx').then(m=>({default:m.Panel})))
 const Portal = lazy(() => import('./portal.tsx').then(m=>({default:m.Portal})))
+const ClinicalRecord = lazy(() => import('./clinical-record.tsx'))
+function ClinicalRecordPage() {
+  const {data:profile,error}=useData<import('../contracts.ts').Profile>('me')
+  const params=new URLSearchParams(location.search)
+  const patientId=params.get('paciente') ?? ''
+  const appointmentId=params.get('consulta') ?? undefined
+  const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const back=params.get('origem')==='agenda'?'/painel/agenda':'/painel/pacientes'
+  if (!profile) return <main className="center"><Load error={error}/></main>
+  if (!uuid.test(patientId)||(appointmentId&&!uuid.test(appointmentId))||profile.activity!=='psychology'||!['owner','professional'].includes(profile.membership_role??'')) return <main className="center"><div className="card login"><p role="alert">Prontuário indisponível.</p><a href="/painel">Voltar ao painel</a></div></main>
+  return <ClinicalRecord patientId={patientId} appointmentId={appointmentId} onBack={()=>location.assign(back+(profile.membership_role==='professional'?'?professional_id=self':''))}/>
+}
 const pages: Record<string, React.ReactNode> = {
   '/': <Landing />,
   '/cadastro': <Signup />,
@@ -483,6 +495,7 @@ const pages: Record<string, React.ReactNode> = {
   '/painel/contatos': <Panel />,
   '/painel/agenda': <Panel />,
   '/painel/pacientes': <Panel />,
+  '/painel/prontuario': <ClinicalRecordPage />,
   '/painel/disponibilidade': <Panel />,
 }
 createRoot(document.getElementById('root')!).render(

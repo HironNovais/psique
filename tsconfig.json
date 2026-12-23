@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["server", "tests", "web", "contracts.ts"]
+  "include": ["server", "tests", "web", "contracts.ts", "clinical-contract.ts"]
 }

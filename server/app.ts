@@ -1,3 +1,4 @@
+import { clinicalRoutes } from './clinical-records.ts'
 import { directoryPage, officeMatch } from './admin-paging.ts'
 import { errorContract } from './error-contract.ts'
 import { RuntimeHealth, runtimeHealthReport } from './runtime-health.ts'
@@ -354,6 +355,7 @@ export async function createApp(
   await portalRoutes(app, db, mail, clock, zone, care)
   exportRoutes(app, db, clock, zone, mail)
   await clinicRoutes(app, db, care, clock, zone, simulation, mail.receiverMode, syntheticAdmission)
+  clinicalRoutes(app,db,clock,zone,delivery.key,syntheticAdmission)
   app.get('/api/me', async (req, reply) => {
     const user = await authorize(req, reply, 'profile')
     if (!user) return
@@ -665,6 +667,7 @@ export async function createApp(
       '/painel/integracoes',
       '/painel/google/retorno',
       '/painel/pacientes',
+      '/painel/prontuario',
       '/painel/agenda',
       '/painel/contatos',
       '/painel/disponibilidade',
