@@ -16,11 +16,13 @@ Leia [o checklist](docs/MVP.md) e [a retomada](docs/context/RETOMADA.md) antes d
 
 ## Qualidade obrigatória das entregas
 
+**A partir do próximo incremento, sem interromper a execução já iniciada em 23/12/2026.** ChatGPT, Coruja e Codex devem seguir o [método obrigatório de engenharia](docs/ENGENHARIA_SAAS.md#método-obrigatório-para-novas-implementações) antes de especificar, delegar, programar ou revisar. Antes do código, conferir a base, mapear impactos nos dois sentidos, documentar invariantes, estados cruzados e ciclo de vida, definir casos de aceite, revisar criticamente e executar os testes de base. Depois, comprovar persistência, ausência de efeitos indevidos, regressão e revisão. Dimensionar a evidência pelo risco. Este método não libera expansão do ERP.
+
 Aplique [Engenharia SaaS](docs/ENGENHARIA_SAAS.md) de forma proporcional à mudança. Antes de editar, identifique a regra, os papéis, o escopo do consultório e os caminhos de falha. Assuma decisões técnicas reversíveis e justifique as de maior impacto. Toda escolha nova exige domínio fechado ou catálogo com FK, validação no servidor e controle compatível no formulário. Não invente texto livre para uma classificação. Demonstre correções com regressão, teste negativo, efeito persistido e verificação de isolamento. Registre comandos, evidências reais, riscos e recuperação. Teste não executado continua não verificado. A política não amplia o escopo nem reabre trabalho encerrado.
 
 ## Responsabilidade e execução
 
-O proprietário define prioridade, orçamento, escopo, decisões comerciais e homologação. ChatGPT auxilia nas decisões e na revisão independente. O [DOT (Coruja)](docs/context/DOT.md) é responsável pelo desenvolvimento das seis frentes. A missão integral está novamente autorizada desde 21/12/2026: avance nos itens e ampliações aprovadas sem autorização individual, reservando apenas homologação, credenciais reais e parâmetros finais configuráveis ao proprietário. Quando acionado pelo DOT, o Codex executa o incremento solicitado e apresenta o resultado para revisão.
+O proprietário define prioridade, orçamento, escopo, decisões comerciais e homologação. ChatGPT responde pelo levantamento de requisitos, análise de impacto e critérios de aceite ao especificar uma mudança. Ao revisar, verifica também cenários que o autor não cobriu e declara os limites da sua independência. O [DOT (Coruja)](docs/context/DOT.md) é responsável pelo desenvolvimento das seis frentes. A missão integral está novamente autorizada desde 21/12/2026: avance nos itens e ampliações aprovadas sem autorização individual, reservando apenas homologação, credenciais reais e parâmetros finais configuráveis ao proprietário. Quando acionado pelo DOT, o Codex executa o incremento solicitado e apresenta o resultado para revisão.
 
 ## Branch única durante o MVP
 

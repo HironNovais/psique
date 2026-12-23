@@ -15,6 +15,12 @@ Os complementos aprovados em 22/12 seguem a [seção 10 das decisões](context/O
 
 O [padrão de engenharia](ENGENHARIA_SAAS.md) define os testes por risco e o formato da evidência. Em equipe e perfil, demonstrar inclusive a troca de função de profissional para secretaria/gestão e o retorno posterior. Conferir dados privados preservados, edição permitida por vínculo ativo e recusa de gravação profissional por funcionário exclusivamente administrativo. Registro histórico não concede permissão.
 
+## Evidência das novas implementações
+
+Desde o próximo incremento, aplicar o [método obrigatório de engenharia](ENGENHARIA_SAAS.md#método-obrigatório-para-novas-implementações). Para cada regra, distinguir resultado previsto antes do código, comportamento na base e resultado observado após a mudança. Registrar o teste, SHA, ator, estado persistido, efeitos proibidos que permaneceram ausentes, evidência de isolamento e revisão aplicável. Em refatoração, demonstrar preservação do comportamento. Em correção, demonstrar a falha original e o sucesso do mesmo cenário. Incluir as transições entre módulos e a recuperação quando pertinentes.
+
+O revisor confronta as evidências com a regra de negócio e procura um contraexemplo fora dos testes do autor. Registrar o que foi verificado de forma independente e o que permaneceu sem confirmação. Uma regra sem prova não recebe o estado de testada. Manter a evidência no item existente do [MVP](MVP.md), sem outra fila ou alteração de homologação.
+
 ## O que demonstrar por frente
 
 | Frente | Exemplo de verificação vinculada ao PDF |

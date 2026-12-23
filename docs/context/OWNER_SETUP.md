@@ -131,3 +131,9 @@ A autorização limita-se ao registro individual de Psicologia com persistência
 ### Correções da auditoria de 36ffeab
 
 **23/12/2026 · Decisão de Hiron.** Corrigir integralmente os [achados da auditoria](../AUDITORIA_PRONTUARIO.md) dentro do prontuário psicológico individual. Preservar o layout e o HTML aprovados. Reproduzir os [cinco testes](../../tests/clinical-integrity.test.ts), ampliar a cobertura dos demais cenários e integrar a suíte ao comando geral ao corrigir as falhas. As linhas 6, 7 e 19 permanecem sem homologação. Nenhuma expansão do ERP foi autorizada.
+
+## 13. Metodologia de engenharia
+
+**23/12/2026 · Decisão permanente de Hiron.** ChatGPT, Coruja e demais executores e revisores devem aplicar o [método obrigatório de engenharia](../ENGENHARIA_SAAS.md#método-obrigatório-para-novas-implementações) em toda implementação iniciada a partir do próximo incremento, inclusive correções de defeitos. A obrigação começa na análise da ideia e na preparação do prompt. A entrega precisa ligar cada regra de negócio a cenários definidos de antemão, testes executados e efeitos observados.
+
+Manter a rodada em curso sem interrupção, reinício ou replanejamento retroativo. A decisão não aciona o Coruja, não reabre trabalho encerrado, não autoriza nenhuma etapa do ERP e não muda a referência visual nem a autoridade de Hiron sobre a homologação. O [MVP](../MVP.md) continua como único registro de andamento.

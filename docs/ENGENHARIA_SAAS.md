@@ -1,6 +1,85 @@
 # Engenharia do Psique e Caminos para agentes e revisores
 
-Vigência em 22/12/2026. Aplica-se a cada mudança autorizada de produto. Uma revisão somente documental verifica fontes, consistência, exemplos e links. Esta política não libera desenvolvimento do ERP, trabalho em segundo plano, serviços externos ou uma troca de infraestrutura. Respeitar [AGENTS](../AGENTS.md), [decisões](context/OWNER_SETUP.md) e o [aceite](ACEITE.md). A auditoria pré-produção continua obrigatória. O checklist do MVP permanece o único registro de progresso da fase atual.
+Vigência inicial em 22/12/2026, com a metodologia de 23/12/2026 aprovada na [seção 13](context/OWNER_SETUP.md#13-metodologia-de-engenharia). Aplica-se a cada mudança autorizada de produto. Uma revisão somente documental verifica fontes, consistência, exemplos e links. Esta política não libera desenvolvimento do ERP, trabalho em segundo plano, serviços externos ou uma troca de infraestrutura. Respeitar [AGENTS](../AGENTS.md), [decisões](context/OWNER_SETUP.md) e o [aceite](ACEITE.md). A auditoria pré-produção continua obrigatória. O checklist do MVP permanece o único registro de progresso da fase atual.
+
+## Método obrigatório para novas implementações
+
+**Decisão de 23/12/2026, com aplicação a partir do próximo incremento.** Vale para ChatGPT, Coruja (DOT), Codex e demais participantes em toda nova funcionalidade, correção, migração, integração e refatoração, inclusive mudanças pequenas. Preservar a execução que já estava em curso na adoção desta regra. Não interrompê-la, reiniciá-la ou exigir que reconstrua evidências anteriores. As regras já vigentes nessa execução continuam valendo. Esta decisão não inicia trabalho nem altera escopo, prioridade, layout ou homologação.
+
+O objetivo é descobrir uma contradição quando ainda se pode corrigir a especificação. Para toda mudança, produzir antes do código uma regra verificável, seu impacto, um cenário permitido e um adverso. Fazer a revisão crítica antes de implementar e conferir o resultado depois. O tamanho do registro acompanha o risco.
+
+### Responsabilidades
+
+| Participante | Antes de implementar | Depois de implementar |
+| --- | --- | --- |
+| Hiron | Define objetivo, prioridades, escopo e decisões de negócio que exigem o proprietário. | Decide a homologação. |
+| ChatGPT | Antes de propor solução ou entregar um prompt, conferir a base vigente, separar decisões de hipóteses, levantar exceções, mapear impactos, escrever os resultados esperados e procurar contraexemplos. Levar esses critérios para a instrução ao executor. | Na revisão independente, comparar a entrega com a regra aprovada, conferir o diff e tentar reproduzir uma falha que os testes do autor não cobrem. Distinguir o que leu do que executou. |
+| Coruja e quem escreve código | Conferir a análise contra o código real, completar lacunas mesmo que o pedido seja breve, criar os testes antes da mudança e preservar os limites aprovados. Se também especificar, assumir as obrigações de especificação. | Executar e integrar as regressões, provar o efeito persistido e os efeitos externos, revisar o diff, informar riscos e anexar evidências ao item existente. |
+
+A revisão independente requer alguém diferente do autor do objeto revisado. Uma autocrítica é útil e deve ser identificada como tal. Indicar o que ficou sem verificação. Não atribuir revisão a outro agente por ter recebido um prompt. A política por si só não inicia agentes, sessões ou comunicações.
+
+### Antes do código
+
+1. **Reconstruir o comportamento atual.** Fixar o SHA, o caso de uso, o ator, a organização, o recurso, a autorização e o resultado visível. Seguir a operação da interface até o banco e os efeitos posteriores. Ler também as operações antigas que podem invalidar a nova regra. Distinguir evidência do código, decisão do proprietário e proposta técnica.
+2. **Mapear o impacto nos dois sentidos.** Que módulos a mudança afeta? Que operações desses módulos podem violar a regra nova? Incluir caminhos alternativos, dados legados, jobs, webhooks, relatórios, integrações e fluxos administrativos pertinentes. Registrar o responsável pela escrita, efeitos permitidos e proibidos e ao menos uma regressão por fronteira afetada.
+3. **Definir o que sempre deve ser verdadeiro.** Dar a cada regra um nome descritivo. Explicitar escopo, condição, resultado permitido, estados impossíveis, erro esperado, informação que o erro pode revelar, dado que deve permanecer intacto e efeitos que não podem ocorrer. Localizar a proteção no servidor, na transação e nas restrições de banco aplicáveis. Uma ação desabilitada na tela é apenas uma proteção de interface.
+4. **Modelar estados e ciclo de vida.** Aplicar as tabelas abaixo a cada entidade alterada e às relacionadas. Verificar as combinações válidas e inválidas, inclusive entre módulos, nas duas ordens de execução. Distinguir o estado persistido de uma condição calculada, como a passagem do horário previsto.
+5. **Escrever o aceite e revisar a especificação.** Antes da primeira mudança funcional, descrever exemplos concretos e confrontá-los com as regras e o código existente. Quem revisa formula um contraexemplo próprio, procurando invalidar a proposta. Se aparecer contradição, ajustar o contrato e os testes primeiro. Repetir a análise se o escopo ou as dependências mudarem.
+6. **Executar o teste inicial.** Para defeito, reproduzir a falha pelo motivo esperado na base. Para comportamento novo, demonstrar a lacuna com o teste de aceitação ou o menor teste executável. Para refatoração, capturar o comportamento atual com testes de caracterização que devem permanecer verdes. Se um efeito for exclusivamente visual ou depender de algo indisponível, registrar a evidência de base, a limitação e a verificação equivalente possível. Uma falha de ambiente não demonstra o defeito.
+
+Para alteração local e de baixo risco, condensar os passos em poucas linhas no contrato ou teste existente, explicando por que uma dimensão não se aplica. Se atingir outro módulo, dados persistentes, permissões, sigilo, dinheiro, integrações ou uma transição de estado, preencher as matrizes aplicáveis junto da documentação do domínio. Incluir a decisão arquitetural quando prevista neste guia. Reutilizar o material já válido, sem criar uma fila paralela ou um documento para cada tarefa.
+
+### Matrizes de análise
+
+Usar as seguintes colunas como modelo. Os exemplos vêm da [auditoria do prontuário](AUDITORIA_PRONTUARIO.md) e descrevem resultados esperados. Não comprovam implementação nem criam estados ou funcionalidades de produto.
+
+**Impacto entre módulos**
+
+| Operação e ator | Origem e destino | Dependência inversa e risco | Regra e ponto de proteção | Evidência necessária |
+| --- | --- | --- | --- | --- |
+| Reagendar pelo profissional ou secretaria autorizada | Agenda → prontuário | A primeira escrita clínica pode ocorrer enquanto o horário é alterado. | Preservar a ocorrência iniciada. Na transação conferir versão administrativa e existência de evolução, nas duas operações. | Duas conexões em ambas as ordens. Conferir IDs, datas, autoria, revisão, ausência de envio e resposta sem narrativa. |
+| Salvar sono na ficha aberta | Evolução → anamnese e objetivos | Outra consulta finalizada depois da abertura muda a origem herdada. | Validar versões efetivas, inclusive a origem vazia, ao salvar e ao finalizar. | Mudar alergia em outra consulta. Recarregar e provar que o valor antigo não voltou e que o texto local não se perdeu. |
+
+**Transições e combinações de estados**
+
+Enumerar estados iniciais, intermediários e finais. Para cada operação indicar origem, evento, ator, pré-condições, destino, ação vedada, retorno, repetição, concorrência e efeitos posteriores. Cruzar estados de entidades dependentes, inclusive os que existem hoje apenas por incoerência legada. Para estes, definir recuperação sem reescrever o histórico. Não criar colunas ou enums para condições meramente derivadas.
+
+| Agenda antes | Evolução antes | Evento e ator | Resultado esperado | Se houver concorrência ou repetição |
+| --- | --- | --- | --- | --- |
+| Futura elegível | Sem registro | Profissional autorizado altera horário válido | Aplicar as regras da agenda e preservar a ausência de evolução. | Uma ficha aberta com a versão anterior não pode gravar como se o horário fosse o mesmo. |
+| Em atendimento | Rascunho salvo | Secretaria autorizada tenta mover a consulta | Recusar com 409 e mensagem administrativa, preservar horário e rascunho, sem cobrança nem notificação. | Se a gravação vencer a disputa, a remarcação deve reler a evolução antes de prosseguir. |
+| Ainda agendada | Finalizada | Profissional tenta cancelar | Impedir a combinação de cancelamento comum com evolução finalizada. | Repetir a solicitação não pode alterar estado nem disparar efeitos. |
+| Término do horário sem confirmação | Rascunho salvo | O relógio avança | Manter leitura protegida e exigir confirmação legítima para retomar. | Revalidar vínculo e estado após a espera. Nunca presumir presença. |
+
+**Ciclo de vida dos dados**
+
+| Fase | Perguntas que a especificação precisa responder |
+| --- | --- |
+| Criação e consulta | Quem cria, quem vê, em qual organização e por qual vínculo? Qual é a identidade estável, quais campos são sensíveis e que observação distingue ausência de zero ou negativa? |
+| Alteração e concorrência | Quem escreve cada campo, até quando, com qual versão e origem? Como resolver duas abas, alterações em registros relacionados, repetição e falha parcial? |
+| Inativação, reativação e transferência | O que ocorre com referências antigas, rótulos, sessões abertas, permissões e responsabilidade? Quais vínculos não podem ressurgir automaticamente? |
+| Exclusão, retenção e auditoria | O que pode ser apagado, bloqueado ou corrigido por adendo? Que regra determina o prazo? Quem guarda o histórico e como provar autoria sem expor dados? Registrar decisões pendentes sem inventar prazos. |
+| Evolução e recuperação | Como migrar, reprocessar, restaurar ou reparar com segurança? Provar consistência das referências anteriores e comportamento com histórico extenso, inclusive volume transferido, consultas, índices e bloqueios. |
+
+### Estratégia de testes e revisão
+
+- **Aceite antes da implementação (ATDD) e comportamento (BDD).** Escrever Dado, Quando e Então com ator, estado prévio, evento, resultado e efeitos ausentes. Cobrir caminho válido, recusa, fronteira temporal ou de valor e recuperação pertinente. O esperado vem do requisito aprovado e antecede a solução.
+- **Testes antes da correção (TDD).** Executar o caso que falha, corrigir a causa, repetir o mesmo caso, refatorar e executar a regressão integrada. Para uma recusa, verificar o motivo, a ausência de alteração no banco e na fila e um controle positivo que impeça uma falsa solução por bloqueio total.
+- **Testes baseados em propriedades.** Para domínios combinatórios, gerar valores válidos, limites e combinações inválidas e conferir invariantes. Guardar a semente quando aleatório e transformar o menor contraexemplo em regressão determinística.
+- **Testes baseados em modelos.** Quando houver estados dependentes, derivar sequências válidas e proibidas da matriz. Comparar o modelo esperado com a resposta e o estado persistido após cada evento. Incluir reordenação, repetição e disputa real quando houver concorrência.
+- **Testes de mutação.** Em regras críticas, demonstrar em cópia descartável que os testes detectam uma alteração deliberada da condição protegida. Confirmar que falham pelo motivo esperado, descartar a alteração e repetir na versão íntegra. Se uma mutação relevante passar sem detecção, reforçar o teste. Nunca publicar a mutação nem executá-la em ambiente compartilhado.
+
+Escolher técnicas pelo risco e justificar brevemente a cobertura. É possível usar casos parametrizados e ferramentas já presentes. Não exigir um framework novo. Para cenários sensíveis, obter revisão independente dos critérios antes do código e da entrega antes da publicação, conforme a regra de revisão abaixo. Se faltar revisão, registrar essa pendência com precisão e avançar no trabalho independente autorizado. Não confundir revisão técnica com autorização comercial ou homologação.
+
+### Evidência mínima reutilizável
+
+Registrar ao lado do contrato ou do teste, com evidência de execução no item existente de [MVP](MVP.md). Usar os mesmos campos na especificação do ChatGPT e na entrega do Coruja, em tabela ou texto breve conforme o risco. Preencher o esperado primeiro e completar o observado após executar.
+
+| Regra e fonte | Ator e operação | Dado, Quando, Então | Proteção e teste | Resultado e prova |
+| --- | --- | --- | --- | --- |
+| Integridade da ocorrência, [auditoria](AUDITORIA_PRONTUARIO.md) | Secretaria com permissão de agenda | Dado um rascunho salvo, quando se tenta reagendar, então rejeitar a mudança sem revelar o conteúdo. | Conferência transacional. Ampliar a [regressão de agenda](../tests/clinical-integrity.test.ts) com o perfil da secretaria. | Registrar SHA de base e final, comando, resultado observado, releitura do banco, efeitos ausentes, revisor e risco residual. |
+
+Na revisão final, partir dos casos de aceite e testar também uma combinação omitida pela implementação. Comparar a versão entregue à base e às referências aprovadas. Relacionar cada regra ao teste executado e ao resultado persistido. Se uma regra falhar, corrigir, repetir o cenário e rever as demais operações afetadas. Um total de testes verdes, sozinho, não demonstra cobertura. Aplicar o [critério de aceite](ACEITE.md) e as verificações técnicas abaixo.
 
 ## Como decidir sem devolver o desenho ao proprietário
 

@@ -6,6 +6,7 @@
 2. Abra o [checklist](../MVP.md). Consulte o [PDF](../MVP.pdf) como base histórica e as [decisões aprovadas](OWNER_SETUP.md), que prevalecem em caso de divergência. A página 1 traz o modelo, o mapa dos quatro perfis e a primeira frente. A página 2 completa as frentes e traz três pontos de atenção.
 3. Identifique o perfil, a tela e a operação solicitada. Confira o que existe no código e nas evidências de [aceite](../ACEITE.md). Para telas, leia o [guia visual](../EXPERIENCIA.md).
 4. Consulte as [decisões aprovadas e pendências reservadas à homologação](OWNER_SETUP.md).
+5. Antes de especificar ou iniciar o próximo incremento, aplicar o [método obrigatório de engenharia](../ENGENHARIA_SAAS.md#método-obrigatório-para-novas-implementações) da [seção 13](OWNER_SETUP.md#13-metodologia-de-engenharia). Recuperar as regras e os testes já definidos, conferir o que mudou no SHA atual e revisar os impactos antes de programar. Preservar o trabalho em curso na adoção da política.
 
 O [DOT](DOT.md) é o responsável pela implementação completa. Confira o registro de execução antes de retomar qualquer item.
 
