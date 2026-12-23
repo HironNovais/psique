@@ -15,7 +15,21 @@ const tabs=['Sessão','Anamnese','Plano','Indicadores']
 async function capture(page:Page,name:string){
   const size=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth}))
   assert.ok(size.scroll<=size.width+1,`${name} transborda: ${size.scroll}/${size.width}`)
-  await page.screenshot({path:`${evidence}/${name}.png`,fullPage:true,animations:'disabled'})
+  // A captura de página inteira pode redimensionar a tela e fechar a comparação.
+  const comparison = name.endsWith('-comparador-campo')
+  const bubble = page.getByRole('tooltip')
+  if (comparison) {
+    await bubble.waitFor({ timeout: 5000 })
+    assert.match(await bubble.innerText(), /72.*kg/, name)
+    assert.ok(await bubble.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      const front = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+        !!front && el.contains(front)
+    }), name + ' fora da tela ou coberto')
+  }
+  await page.screenshot({path:`${evidence}/${name}.png`,fullPage:!comparison,animations:'disabled'})
+  if (comparison) assert.ok(await bubble.isVisible(), name + ' desapareceu durante a captura')
 }
 function valuesFromReference(r:Record<string,unknown>):ClinicalValues{
   const v=emptyClinicalValues() as Record<string,unknown>
@@ -140,7 +154,35 @@ test('Prontuário em duas abas: edição concorrente não sobrescreve, permite r
  await b.route('**/api/clinical-records/'+patient+'/'+visit,async route=>{if(route.request().method()==='PUT'){arrived();await barrier}await route.continue()});await b.locator('[data-field=sleep]').fill('6');await seen
  await a.locator('[data-field=sleep]').fill('7');const get=async()=>{const r=await app.inject({url:'/api/clinical-records/'+patient,cookies:{psique:token}});assert.equal(r.statusCode,200);return r.json().visits[0] as ClinicalVisit}
  for(let i=0;i<30;i++){if((await get()).values.sleep===7)break;await new Promise(r=>setTimeout(r,150));if(i===29)assert.fail('Primeira aba não salvou')}
- release();await b.getByRole('button',{name:'Revisar versão do servidor'}).waitFor();assert.equal((await get()).values.sleep,7);await b.getByRole('button',{name:'Revisar versão do servidor'}).click();await b.getByRole('heading',{name:'Revisar conflito de versão'}).waitFor();b.once('dialog',d=>d.accept());await b.getByRole('button',{name:'Usar versão do servidor'}).click();assert.equal(await b.locator('[data-field=sleep]').inputValue(),'7');
+ release();await b.getByRole('button',{name:'Revisar versão do servidor'}).waitFor();assert.equal((await get()).values.sleep,7);await b.getByRole('button',{name:'Revisar versão do servidor'}).click();await b.getByRole('heading',{name:'Revisar conflito de versão'}).waitFor()
+ // Ainda não houve decisão. Outra gravação do peso não pode autorizar o sono em conflito.
+ const endpoint='/api/clinical-records/'+patient
+ const savedWeight=a.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith(endpoint+'/'+visit))
+ await a.locator('[data-field=kg]').fill('72')
+ assert.equal((await savedWeight).status(),200)
+ const revision=(await get()).revision
+ let writes=0
+ b.on('request',r=>{if(r.method()==='PUT'&&r.url().endsWith(endpoint+'/'+visit))writes++})
+ const refreshed=b.waitForResponse(r=>r.url().endsWith(endpoint+'?appointment_id='+visit))
+ await b.evaluate(()=>window.dispatchEvent(new Event('focus')))
+ assert.equal((await refreshed).status(),200)
+ // Aguardar a janela do debounce, conferindo também a revisão persistida.
+ await b.waitForTimeout(1200)
+ const after=await get()
+ assert.deepEqual([writes,after.revision,after.values.sleep,after.values.kg],[0,revision,7,72])
+ const review=b.getByRole('button',{name:'Revisar versão do servidor'})
+ await review.click()
+ await b.getByRole('heading',{name:'Revisar conflito de versão'}).waitFor()
+ const sleepChoice=b.getByRole('checkbox',{name:'Sono por noite'})
+ await sleepChoice.uncheck()
+ assert.equal(await sleepChoice.count(),1,'o campo deve continuar disponível após desmarcar')
+ await sleepChoice.check()
+ assert.equal(await sleepChoice.isChecked(),true)
+ b.once('dialog',d=>d.accept())
+ await b.getByRole('button',{name:'Usar versão do servidor'}).click()
+ assert.equal(await b.locator('[data-field=sleep]').inputValue(),'7')
+ assert.equal(await b.locator('[data-field=kg]').inputValue(),'72')
+
  // Revocation invalidates the current session; focus forces the clinical API to recheck.
  await db.query('UPDATE accounts SET active=false WHERE id=$1',[office.id]);await b.evaluate(()=>window.dispatchEvent(new Event('focus')));await b.waitForURL(/\/entrar/);assert.equal(await b.getByRole('heading',{name:'Paciente confidencial fictício'}).count(),0)
  await context.close()
@@ -212,4 +254,97 @@ test('Edição não persistida não viaja automaticamente com uma consulta reage
  assert.equal((await db.query('SELECT count(*)::int n FROM clinical_evolutions WHERE id=$1',[id])).rows[0].n,0)
  page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'Usar versão do servidor'}).click()
  await input.waitFor();assert.equal(await input.inputValue(),'')
+})
+
+test('Repetição após resposta perdida conserva a alteração posterior e a alergia trazida de outra sessão', async (t) => {
+  const { app, db } = await fixture(t, true, () => new Date('2032-03-03T18:00Z'))
+  const office = await seedOffice(db, 'draft-retry@example.test', '12/4155', 'Profissional fictício')
+  const token = randomUUID()
+  await seedSession(db, token, office.id)
+  const patient = (
+    await db.query(
+      "INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Paciente de teste','retry@example.test','weekly') RETURNING id",
+      [office.psychologist_id],
+    )
+  ).rows[0].id
+  const visit = async (hour: string) =>
+    (
+      await db.query(
+        "INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,status) VALUES($1,$2,$3,$3::timestamptz+interval '50 minutes','in_person','completed') RETURNING id",
+        [office.psychologist_id, patient, '2032-03-03T' + hour + ':00Z'],
+      )
+    ).rows[0].id
+  const morning = await visit('12'),
+    current = await visit('14')
+  const path = '/api/clinical-records/' + patient
+  const read = async (id: string) => {
+    const r = await app.inject({ url: path + '?appointment_id=' + id, cookies: { psique: token } })
+    assert.equal(r.statusCode, 200)
+    return r.json().visits.find((v: ClinicalVisit) => v.id === id) as ClinicalVisit
+  }
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1366, height: 768 }, locale: 'pt-BR' })
+  await page.context().addCookies([{ url, name: 'psique', value: token }])
+  await page.goto(url + '/painel/prontuario?paciente=' + patient + '&consulta=' + current)
+  const routeUrl = '**' + path + '/' + current
+  let lost = ''
+  await page.route(
+    routeUrl,
+    async (route) => {
+      lost = route.request().postDataJSON().request_id
+      const stored = await route.fetch()
+      assert.equal(stored.status(), 200)
+      await route.abort('failed')
+    },
+    { times: 1 },
+  )
+  await page.locator('[data-field=sleep]').fill('6')
+  const retry = page.getByRole('button', { name: 'Tentar novamente' })
+  await retry.waitFor()
+  assert.equal((await read(current)).values.sleep, 6)
+  const prior = await read(morning)
+  const finalized = await app.inject({
+    method: 'POST',
+    url: path + '/' + morning + '/finalize',
+    headers: { 'x-psique': '1' },
+    cookies: { psique: token },
+    payload: {
+      request_id: randomUUID(),
+      revision: 0,
+      version: prior.version,
+      values: {
+        ...prior.values,
+        type: 'INITIAL',
+        demand: 'Teste',
+        response: 'Exemplo',
+        goal: 'Objetivo',
+        continue: 'MAINTAIN',
+        allergy: 'REPORTED',
+        allergyText: 'Exemplo sintético',
+      },
+    },
+  })
+  assert.equal(finalized.statusCode, 200)
+  await page.locator('[data-field=sleep]').fill('7')
+  const replay = page.waitForResponse(
+    (r) => r.url() === url + path + '/' + current && r.request().postDataJSON().request_id === lost,
+  )
+  const updated = page.waitForResponse(
+    (r) => r.url() === url + path + '/' + current && r.request().postDataJSON().request_id !== lost,
+  )
+  await retry.click()
+  const confirmed = await replay
+  assert.equal(confirmed.status(), 200)
+  assert.equal((await confirmed.json()).revision, 1)
+  assert.equal((await updated).status(), 200)
+  const stored = await read(current)
+  assert.deepEqual(
+    [stored.revision, stored.values.sleep, stored.values.allergy, stored.values.allergyText],
+    [2, 7, 'REPORTED', 'Exemplo sintético'],
+  )
+  await page.reload()
+  await page.getByRole('button', { name: 'Anamnese', exact: true }).click()
+  assert.equal(await page.locator('[data-field=allergyText]').inputValue(), 'Exemplo sintético')
 })

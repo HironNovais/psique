@@ -139,7 +139,12 @@ function ClinicalSession({patientId,appointmentId,onBack}:{patientId:string;appo
   const [focusKey,setFocusKey]=useState<string|null>(null)
   const taskRef=useRef<SaveTask|null>(null)
   const [retryTask,setRetryTask]=useState(false)
-  const [conflictRemote,setConflictRemote]=useState<ClinicalVisit|null>(null)
+  const [conflictRemote,setRemoteState]=useState<ClinicalVisit|null>(null)
+  const pendingReview=useRef<ClinicalVisit|null>(null)
+  function setConflictRemote(value:ClinicalVisit|null){
+    pendingReview.current=value
+    setRemoteState(value)
+  }
   const [conflictKeys,setConflictKeys]=useState<Key[]>([])
   const [reapplyKeys,setReapplyKeys]=useState<Key[]>([])
   const [occurrenceConflict,setOccurrenceConflict]=useState(false)
@@ -182,7 +187,10 @@ function ClinicalSession({patientId,appointmentId,onBack}:{patientId:string;appo
     const edits=fieldGroups.filter(g=>g.some(k=>JSON.stringify(merged.editor.values[k])!==JSON.stringify(origin[k])||k in local.raw)).flat()
     updateEditor({...merged.editor,base:origin,occurrence_version:local.occurrence_version})
     setOccurrenceConflict(changedOccurrence)
-    setConflictRemote({...remote,values:origin});setConflictKeys(actual);setReapplyKeys(edits)
+    // As opções de revisão continuam visíveis ao desmarcar um campo.
+    setConflictRemote({...remote,values:origin})
+    setConflictKeys([...new Set([...actual,...edits])])
+    setReapplyKeys(edits)
     setStatus('conflict');setSaveError(changedOccurrence?'O horário ou a modalidade da consulta mudou. Abra a ocorrência atual sem transportar o texto anterior.':'As versões mudaram. Revise os campos indicados antes de continuar.')
     setRetryTask(false);taskRef.current=null
   }
@@ -211,8 +219,15 @@ function ClinicalSession({patientId,appointmentId,onBack}:{patientId:string;appo
           if(!remote){clearSecretData();return}
           // If the response to a save was lost, retry that exact request ID before treating the server's revision as a new conflict.
           if(taskRef.current){replaceData({...d,visits:d.visits.map(v=>v.id===e.id?(dataRef.current?.visits.find(old=>old.id===e.id)??v):v)});return}
-          if(statusRef.current==='conflict'&&remote.version===e.version&&remote.occurrence_version===e.occurrence_version){
-            // Do not reset explicit conflict selections on an unchanged poll.
+          if(statusRef.current==='conflict'){
+            // Uma nova revisão pode mudar só um campo não disputado. Preservar
+            // o conflito até a decisão explícita, mesmo ao receber foco.
+            const reviewed=pendingReview.current
+            if(!reviewed||remote.version!==reviewed.version||remote.can_write!==reviewed.can_write||
+              remote.confirmation_pending!==reviewed.confirmation_pending){
+              markConflict(e,remote,[])
+              setReviewConflict(false)
+            }
           }else if(remote.occurrence_version!==e.occurrence_version){
             if(unsaved(e))markConflict(e,remote,[])
             else if(editable(remote)||remote.confirmation_pending)prepare(remote)
@@ -230,7 +245,7 @@ function ClinicalSession({patientId,appointmentId,onBack}:{patientId:string;appo
               if(merged.conflicts.length||remote.conflict_fields.length)markConflict(e,remote,merged.conflicts)
               else {updateEditor(merged.editor);setStatus(unsaved(merged.editor)?'changed':'saved');setSaveError('')}
             }
-          }else if(unsaved(e)&&statusRef.current!=='conflict'){
+          }else if(unsaved(e)){
             setStatus('changed');setSaveError('')
           }
 
@@ -275,7 +290,7 @@ function ClinicalSession({patientId,appointmentId,onBack}:{patientId:string;appo
     if(raw!==undefined)r[k]=raw;else delete r[k]
     updateEditor({...e,values:next,raw:r})
     setValidation(prev=>{const n={...prev};delete n[k];for(const [child,dependency] of Object.entries(deps))if(k===dependency[0])delete n[child];return n})
-    if(!operation.current&&status!=='conflict'&&!taskRef.current){setStatus('changed');setSaveError('')}
+    if(!operation.current&&statusRef.current!=='conflict'&&!taskRef.current){setStatus('changed');setSaveError('')}
   }
   function showErrors(errors:Record<string,string>,focus=true) {
     setValidation(errors)
@@ -283,7 +298,7 @@ function ClinicalSession({patientId,appointmentId,onBack}:{patientId:string;appo
   }
   async function save(finalize=false,repeat=false) {
     const e=editorRef.current
-    if(!e||operation.current||status==='conflict'||!dataRef.current)return
+    if(!e||operation.current||statusRef.current==='conflict'||!dataRef.current)return
     const visit=dataRef.current.visits.find(v=>v.id===e.id)
     if(!repeat&&!editable(visit))return
     let task=repeat?taskRef.current:null
@@ -350,14 +365,18 @@ function ClinicalSession({patientId,appointmentId,onBack}:{patientId:string;appo
   }
   function resolveConflict(keep:boolean) {
     const local=editorRef.current,remote=conflictRemote
-    if(!local||!remote)return
+    if(!local||!remote||pendingReview.current!==remote||statusRef.current!=='conflict')return
     if(keep&&(!editable(remote)||occurrenceConflict))return
     if(!keep&&!window.confirm('Descartar as alterações desta aba e usar a versão do servidor?'))return
     if(keep&&!window.confirm('Reaplicar somente os campos selecionados à versão revisada do servidor?'))return
+    // Descartar uma releitura iniciada antes da decisão. A escrita continuará
+    // sujeita à versão conferida pelo servidor na transação.
+    generation.current++
     const values={...remote.values}
     if(keep)for(const k of reapplyKeys)Object.assign(values,{[k]:local.values[k]})
     taskRef.current=null;setRetryTask(false);setConflictRemote(null);setReviewConflict(false);setSaveError('');setValidation({})
     if(!editable(remote)&&!remote.confirmation_pending){updateEditor(null);setStatus('saved')}
+    else if(!keep&&!remote.conflict_fields.length)prepare(remote)
     else{
       updateEditor({...makeEditor(remote),values,reviewed:true,raw:keep?Object.fromEntries(Object.entries(local.raw).filter(([k])=>reapplyKeys.includes(k as Key))):{}})
       setStatus('changed')

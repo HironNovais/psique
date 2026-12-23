@@ -4,7 +4,7 @@ import { statement, chargeJoins, portalChargeFields, portalChargeState, portalCh
 import { pageCursor, readCursor } from './paging.ts'
 import type { FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
-import { callWindow, callAccess, callJoin, callUrl } from './calendar.ts'
+import { callWindow, callJoin, portalCalls } from './calendar.ts'
 import { meetLink } from './google.ts'
 import { z } from 'zod'
 import { sessionRequest, portalSessionFilters, type PortalSession, type Charge } from '../contracts.ts'
@@ -74,10 +74,10 @@ export async function portalRoutes(
       rows: [row],
     } = await db.query(
       `WITH viewer AS (${viewer})
-      SELECT ${callUrl} AS url FROM viewer v
+      SELECT ${portalCalls.url} AS url FROM viewer v
       JOIN appointments ap ON ap.psychologist_id=v.psychologist_id AND ap.patient_id=v.id
       ${callJoin}
-      WHERE ap.id=$2 AND (${callAccess})='open'`,
+      WHERE ap.id=$2 AND (${portalCalls.access})='open'`,
       [portalToken(req), id, clock(), before, after],
     )
     const link = meetLink.safeParse(row?.url)
@@ -87,7 +87,7 @@ export async function portalRoutes(
         .send({ message: 'Chamada indisponível. Volte ao portal e confira a sessão.' })
     return reply.redirect(link.data, 302)
   })
-  const sessionFields = `ap.id,mode,status,revision,request_status,${callAccess} AS call_access,
+  const sessionFields = `ap.id,mode,status,revision,request_status,${portalCalls.access} AS call_access,
           to_char(starts_at AT TIME ZONE coalesce(v.calendar_zone,$2),'YYYY-MM-DD') AS date,
           to_char(starts_at AT TIME ZONE coalesce(v.calendar_zone,$2),'HH24:MI') AS time,
           to_char(ends_at AT TIME ZONE coalesce(v.calendar_zone,$2),'HH24:MI') AS end_time,
@@ -182,7 +182,7 @@ export async function portalRoutes(
     coalesce(v.calendar_zone,$2) AS zone,v.name,v.email,v.frequency,v.professional,v.professional_active,v.crp,${statement(mail.simulation, mail.receiverMode)},
       to_char($3::timestamptz AT TIME ZONE coalesce(v.calendar_zone,$2),'YYYY-MM-DD') AS today,
       ARRAY(SELECT row_to_json(item) FROM (
-        SELECT ap.id,mode,status,revision,request_status,${callAccess} AS call_access,
+        SELECT ap.id,mode,status,revision,request_status,${portalCalls.access} AS call_access,
           to_char(starts_at AT TIME ZONE coalesce(v.calendar_zone,$2),'YYYY-MM-DD') AS date,
           to_char(starts_at AT TIME ZONE coalesce(v.calendar_zone,$2),'HH24:MI') AS time,
           to_char(ends_at AT TIME ZONE coalesce(v.calendar_zone,$2),'HH24:MI') AS end_time,

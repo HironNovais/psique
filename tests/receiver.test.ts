@@ -1460,3 +1460,46 @@ test(
     assert.equal((await f.call('charges/manual', manual)).statusCode, 201)
   },
 )
+
+test('B • baixa do registro de boleto no vencimento impede acesso e reenvio sem quitar a dívida', async (t) => {
+  const f = await billing(t)
+  assert.equal((await f.emit(await f.create('a', 'boleto'))).statusCode, 201)
+  const [item] = await f.items()
+  assert.equal((await f.via(item.id)).statusCode, 302)
+  const queued = (
+    await f.db.query(
+      "INSERT INTO mail_outbox(kind,psychologist_id,patient_id,charge_id,resend,contact_revision) SELECT 'patient_charge',psychologist_id,patient_id,id,true,1 FROM patient_charges WHERE id=$1 RETURNING id",
+      [item.id],
+    )
+  ).rows[0].id
+  const evt = 'evt_' + randomUUID()
+  for (let i = 0; i < 2; i++) assert.equal((await f.hook('BANK_SLIP_CANCELLED', evt)).statusCode, 200)
+  assert.equal((await f.items())[0].state, 'open')
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  await f.app.getDecorator<import('../server/mail.ts').Mail>('mail').run(queued)
+  assert.equal(
+    (await f.db.query('SELECT state FROM mail_outbox WHERE id=$1', [queued])).rows[0].state,
+    'discarded',
+  )
+  await f.worker()
+  assert.equal(
+    (await f.db.query('SELECT kind FROM receiver_events WHERE charge_id=$1', [item.id])).rowCount,
+    1,
+  )
+  const via = await f.via(item.id)
+  assert.equal(via.statusCode, 404)
+  assert.equal(via.headers.location, undefined)
+  assert.equal((await f.action(item.id, 'resend')).statusCode, 404)
+  const [now] = await f.items()
+  assert.equal(now.state, 'review')
+  assert.equal(now.sent, item.sent)
+  assert.equal(
+    (await f.db.query('SELECT id FROM mail_outbox WHERE charge_id=$1', [item.id])).rowCount,
+    2,
+  )
+  f.resource().status = 'RECEIVED'
+  await f.hook('RECEIVED')
+  await f.worker()
+  assert.equal((await f.items())[0].state, 'paid')
+  assert.equal((await f.via(item.id)).statusCode, 404)
+})

@@ -161,8 +161,15 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   ).rows[0].refresh_cipher
   assert.throws(() => reveal(config.key, 'refresh:' + org, cipher))
   assert.equal(reveal(config.key, 'refresh:' + org + ':' + member.id, cipher), 'fictitious-grant')
-  control.create = async () => ({ state: 'ready', url: automated })
+  const rooms = [automated, 'https://meet.google.com/uvw-abcd-xyz']
+  let issued = 0
+  control.create = async () => ({ state: 'ready', url: rooms[issued++] })
   for (let i = 0; i < 2; i++) assert.ok(await runCalendarJob(db, config, now))
+  assert.deepEqual(
+    (await db.query("SELECT meet_url FROM calendar_events WHERE state='ready' ORDER BY meet_url"))
+      .rows.map((row) => row.meet_url),
+    [...rooms].sort(),
+  )
   const own = (await status(call('appointments' + self, p), 200)).items
   assert.equal(own.length, 1)
   assert.equal(own[0].duration, 30)
@@ -186,6 +193,18 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
     await call('portal/login', '', { email: assigned.email, password, psychologist_id: org })
   ).cookies[0].value
   const me = await status(call('portal/me', portal), 200)
+  // Simular vínculo legado manual igual ao Calendar de outro profissional.
+  assert.equal((await status(call('portal/summary', portal), 200)).next.call_access, 'early')
+  await db.query(
+    'UPDATE appointments SET manual_meet_url=(SELECT meet_url FROM calendar_events WHERE appointment_id=$1) WHERE id=$2',
+    [first.id, second.id],
+  )
+  for (const [path, actor] of [['appointments', a], ['appointments' + self, p]]) {
+    assert.equal((await status(call(path, actor), 200)).items[0].call_access, 'unavailable')
+  }
+  assert.equal((await status(call('portal/summary', portal), 200)).next.call_access, 'unavailable')
+  await db.query('UPDATE appointments SET manual_meet_url=NULL WHERE id=$1', [second.id])
+  assert.equal((await status(call('portal/summary', portal), 200)).next.call_access, 'early')
   const profile = 'portal/profile'
   const detail = 'patients/' + y.id
   const firstProfile = await status(call(profile, portal), 200)
@@ -290,7 +309,7 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   )
   assert.equal(me.professional_active, true)
   assert.equal(me.professional, 'Equipe de teste')
-  assert.ok(!JSON.stringify(me).includes(automated))
+  for (const room of rooms) assert.ok(!JSON.stringify(me).includes(room))
   await status(
     call('portal/' + route + '/request', portal, {
       date: '2032-03-01',

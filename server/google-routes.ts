@@ -9,6 +9,7 @@ import {
   connected,
   enqueue,
   retire,
+  reserveRoom,
   callJoin,
   callUrl,
   callAccess,
@@ -265,6 +266,7 @@ export async function googleRoutes(
         return false
       const now = clock()
       if (input.action === 'manual') {
+        if (!(await reserveRoom(client, owner, id, input.url))) return false
         const same = await client.query(
           `SELECT 1 FROM appointments ap
           WHERE ap.psychologist_id=$1 AND ap.professional_id=$6 AND ap.id=$2 AND ap.revision=$3
@@ -292,7 +294,10 @@ export async function googleRoutes(
     })
     if (!saved)
       return reply.code(409).send({
-        message: 'Verifique a consulta e a conexão com o Google. Atualize a agenda.',
+        message:
+          input.action === 'manual'
+            ? 'Não foi possível salvar. Atualize a agenda e use uma sala exclusiva desta consulta.'
+            : 'Verifique a consulta e a conexão com o Google. Atualize a agenda.',
       })
     return { saved: true }
   })

@@ -359,6 +359,9 @@ export async function inspectInvoice(
     }
     return result('late')
   }
+  // A baixa do registro pode chegar antes da atualização da fatura.
+  // Não reabrir o boleto por PENDING nem inferir quitação da dívida.
+  if (row.method === 'boleto' && row.bank_slip_cancelled) return result('review')
   return url ? result('open', url) : result('review')
 }
 

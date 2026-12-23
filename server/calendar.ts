@@ -13,12 +13,50 @@ export function callWindow() {
 export const currentEvent = `e.state NOT IN ('remove','remove_failed')`
 export const connected = `g.refresh_cipher IS NOT NULL AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp())`
 export const callJoin = `LEFT JOIN calendar_events e ON e.psychologist_id=ap.psychologist_id AND e.professional_id=ap.professional_id AND e.appointment_id=ap.id AND ${currentEvent}`
-export const callUrl = `CASE WHEN EXISTS(SELECT FROM memberships member JOIN accounts actor ON actor.id=member.account_id
- WHERE member.organization_id=ap.psychologist_id AND member.account_id=ap.professional_id AND member.active AND actor.active
- AND member.role IN ('owner','professional')) THEN COALESCE(ap.manual_meet_url,e.meet_url) END`
-export const callAccess = `CASE WHEN ap.status<>'scheduled' OR ap.mode<>'online' OR ${callUrl} IS NULL THEN 'unavailable'
- WHEN $3::timestamptz < ap.starts_at-$4*interval '1 minute' THEN 'early'
- WHEN $3::timestamptz >= ap.ends_at+$5*interval '1 minute' THEN 'closed' ELSE 'open' END`
+// A mesma definição de sala efetiva vale para a reserva e a leitura. No painel
+// $1 é a organização autenticada. No portal $1 é o token e o escopo vem de viewer.
+type RoomScope = '$1' | '(SELECT psychologist_id FROM viewer)'
+const occupiedRoom = 'COALESCE(other.manual_meet_url,ce.meet_url)'
+function activeRooms(org: RoomScope) {
+  return `FROM appointments other
+    LEFT JOIN calendar_events ce ON ce.psychologist_id=other.psychologist_id
+      AND ce.professional_id=other.professional_id AND ce.appointment_id=other.id
+      AND ce.state NOT IN ('remove','remove_failed')
+    WHERE other.psychologist_id=${org}
+      AND other.mode='online' AND other.status='scheduled'
+      AND ${occupiedRoom} IS NOT NULL`
+}
+
+export async function reserveRoom(db: PoolClient, org: string, id: string, room: string) {
+  // Serializar somente o mesmo destino entre o worker e a escrita manual.
+  // O SELECT posterior vê o commit que liberou a reserva em READ COMMITTED.
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [org + ':' + room])
+  const result = await db.query(
+    `SELECT 1 ${activeRooms('$1')} AND other.id<>$2 AND ${occupiedRoom}=$3 LIMIT 1`,
+    [org, id, room],
+  )
+  return result.rowCount === 0
+}
+
+function callsFor(org: RoomScope) {
+  // Agrupar uma vez por consulta SQL, antes dos filtros da página. Uma sala
+  // repetida no legado impede a entrada em ambas as consultas do consultório.
+  const room = 'COALESCE(ap.manual_meet_url,e.meet_url)'
+  const url = `CASE WHEN ${room} IS NULL THEN NULL
+    WHEN EXISTS(SELECT FROM memberships member JOIN accounts actor ON actor.id=member.account_id
+      WHERE member.organization_id=ap.psychologist_id AND member.account_id=ap.professional_id AND member.active AND actor.active
+      AND member.role IN ('owner','professional'))
+    AND ${room} NOT IN (
+      SELECT ${occupiedRoom} ${activeRooms(org)}
+      GROUP BY ${occupiedRoom} HAVING count(DISTINCT other.id)>1
+    ) THEN ${room} END`
+  const access = `CASE WHEN ap.status<>'scheduled' OR ap.mode<>'online' OR ${url} IS NULL THEN 'unavailable'
+    WHEN $3::timestamptz < ap.starts_at-$4*interval '1 minute' THEN 'early'
+    WHEN $3::timestamptz >= ap.ends_at+$5*interval '1 minute' THEN 'closed' ELSE 'open' END`
+  return { url, access }
+}
+export const { url: callUrl, access: callAccess } = callsFor('$1')
+export const portalCalls = callsFor('(SELECT psychologist_id FROM viewer)')
 
 export async function enqueue(
   db: PoolClient,
@@ -107,7 +145,7 @@ async function claimJob(client: PoolClient, now: Date) {
   const {
     rows: [current],
   } = await client.query(
-    `SELECT e.event_id,e.psychologist_id,e.professional_id,m.role,e.state,g.refresh_cipher,ap.starts_at,ap.ends_at
+    `SELECT e.event_id,e.appointment_id,e.psychologist_id,e.professional_id,m.role,e.state,g.refresh_cipher,ap.starts_at,ap.ends_at
      ${eligibleJob}
      AND e.psychologist_id=$2 AND e.event_id=$3 AND e.state=$4
      AND ap.revision=$5 AND e.next_try=$6::timestamptz FOR SHARE OF m,acct SKIP LOCKED`,
@@ -152,9 +190,11 @@ export async function runCalendarJob(db: Pool, google: GoogleConfig, now: Date) 
               ? await google.provider.check(access, event)
               : await google.provider.create(access, event)
           const url = result.state === 'ready' ? meetLink.parse(result.url) : null
+          const duplicate =
+            url && !(await reserveRoom(client, job.psychologist_id, job.appointment_id, url))
           await client.query(
             `UPDATE calendar_events SET state=$4,meet_url=$5,attempts=0,next_try=clock_timestamp()+interval '15 seconds' WHERE ${guard}`,
-            [...keys, result.state, url],
+            [...keys, duplicate ? 'failed' : result.state, duplicate ? null : url],
           )
         }
       } catch (error) {

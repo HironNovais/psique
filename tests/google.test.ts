@@ -112,11 +112,7 @@ test('Adaptador Calendar com transporte local, sem chamadas externas', async () 
   assert.ok(requests.every((r) => r.init.redirect === 'error'))
 })
 
-test('Meet por consultório, janela, suspensão, falha, renovação e concorrência', async (t) => {
-  const { config, control, created, removed } = fakeCalendar()
-  let now = new Date('2032-03-01T11:00Z')
-  const { db, app } = await fixture(t, false, () => now, config)
-  const run = () => runCalendarJob(db, config, now)
+function appointmentCalls({ app, db }: Pick<Awaited<ReturnType<typeof fixture>>, 'app' | 'db'>) {
   const call = (
     url: string,
     token: string,
@@ -160,6 +156,15 @@ test('Meet por consultório, janela, suspensão, falha, renovação e concorrên
     }
     return { id: a.psychologist_id, accountId: a.id, staff, other, patients }
   }
+  return { call, clinic }
+}
+
+test('Meet por consultório, janela, suspensão, falha, renovação e concorrência', async (t) => {
+  const { config, control, created, removed } = fakeCalendar()
+  let now = new Date('2032-03-01T11:00Z')
+  const { db, app } = await fixture(t, false, () => now, config)
+  const run = () => runCalendarJob(db, config, now)
+  const { call, clinic } = appointmentCalls({ app, db })
   const a = await clinic(1),
     b = await clinic(2)
   const [p, q] = a.patients
@@ -530,4 +535,172 @@ test('Calendar descarta tarefa lida antes do commit de outro worker', async (t) 
   assert.equal(await second, false)
   assert.equal(created.length, 1)
   assert.equal((await db.query('SELECT state FROM calendar_events')).rows[0].state, 'pending')
+})
+
+function onlineBooking(call: ReturnType<typeof appointmentCalls>['call'], staff: string) {
+  return async (patient_id: string, time: string) => {
+    const r = await call('appointments', staff, {
+      date: '2032-03-01',
+      mode: 'online',
+      time,
+      patient_id,
+    })
+    assert.equal(r.statusCode, 201, r.body)
+    return 'appointments/' + r.json().id + '/call'
+  }
+}
+
+test('Meet • uma sala não atende duas consultas do mesmo consultório', async (t) => {
+  const { config, control } = fakeCalendar()
+  let now = new Date('2032-03-01T11:00Z')
+  const { db, app } = await fixture(t, false, () => now, config)
+  const { call, clinic } = appointmentCalls({ app, db })
+  const a = await clinic(1)
+  const [p, q] = a.patients
+  const book = onlineBooking(call, a.staff)
+  const first = await book(p.id, '09:00'),
+    second = await book(q.id, '10:00')
+  const set = (path: string) =>
+    call(path, a.staff, { action: 'manual', revision: 1, url: manual }, 'PUT')
+  const writes = await Promise.all([set(first), set(second)])
+  assert.deepEqual(writes.map((w) => w.statusCode).sort(), [200, 409])
+  assert.match(writes.find((w) => w.statusCode === 409)!.json().message, /sala exclusiva/)
+  const start = await call('google/start', a.staff, {})
+  const callback = Object.fromEntries(new URL(start.json().url, 'https://example.test').searchParams)
+  assert.equal((await call('google/callback', a.staff, callback)).statusCode, 200)
+  control.create = async () => ({ state: 'ready', url: manual })
+  assert.equal(await runCalendarJob(db, config, now), true)
+  const missing = [first, second][writes.findIndex((w) => w.statusCode === 409)].split('/')[1]
+  assert.deepEqual((await db.query('SELECT appointment_id,state,meet_url FROM calendar_events')).rows, [
+    { appointment_id: missing, state: 'failed', meet_url: null },
+  ])
+  now = new Date('2032-03-01T12:55Z')
+  const enters = await Promise.all([call('portal/' + first, p.token), call('portal/' + second, q.token)])
+  assert.deepEqual(enters.map((w) => w.statusCode).sort(), [302, 404])
+  const winner = writes.findIndex((w) => w.statusCode === 200)
+  assert.equal(enters[winner].headers.location, manual)
+  assert.equal(enters[1 - winner].headers.location, undefined)
+  // Duplicidade anterior ao controle. Nem painel nem portal podem redirecionar.
+  await db.query('UPDATE appointments SET manual_meet_url=$1 WHERE psychologist_id=$2', [manual, a.id])
+  for (const [route, token] of [
+    [first, p.token],
+    [second, q.token],
+  ]) {
+    for (const denied of [await call(route, a.staff), await call('portal/' + route, token)]) {
+      assert.equal(denied.statusCode, 404)
+      assert.equal(denied.headers.location, undefined)
+    }
+  }
+})
+
+test('Meet • gravação manual durante a criação no Calendar preserva o primeiro vínculo', async (t) => {
+  const { config, control } = fakeCalendar()
+  let now = new Date('2032-03-01T11:00Z')
+  const { db, app } = await fixture(t, false, () => now, config)
+  const { call, clinic } = appointmentCalls({ app, db })
+  const a = await clinic(1)
+  const start = await call('google/start', a.staff, {})
+  const callback = Object.fromEntries(new URL(start.json().url, 'https://example.test').searchParams)
+  assert.equal((await call('google/callback', a.staff, callback)).statusCode, 200)
+  const [p, q] = a.patients
+  const book = onlineBooking(call, a.staff)
+  const first = await book(p.id, '09:00')
+  const entered = gate(),
+    release = gate()
+  control.create = async () => {
+    entered.resolve()
+    await release.promise
+    return { state: 'ready', url: manual }
+  }
+  const worker = runCalendarJob(db, config, now)
+  let second: string
+  try {
+    await Promise.race([
+      entered.promise,
+      worker.then(() => assert.fail('O Calendar não iniciou a criação')),
+    ])
+    second = await book(q.id, '10:00')
+    const saved = await call(second, a.staff, { action: 'manual', revision: 1, url: manual }, 'PUT')
+    assert.equal(saved.statusCode, 200, saved.body)
+  } finally {
+    release.resolve()
+    assert.equal(await worker, true)
+  }
+  assert.deepEqual(
+    (await db.query('SELECT state,meet_url FROM calendar_events WHERE appointment_id=$1', [
+      first.split('/')[1],
+    ])).rows,
+    [{ state: 'failed', meet_url: null }],
+  )
+  now = new Date('2032-03-01T12:45Z')
+  assert.equal((await call('portal/' + first, p.token)).statusCode, 404)
+  const recovered = await call(first, a.staff, { action: 'manual', revision: 1, url: automated }, 'PUT')
+  assert.equal(recovered.statusCode, 200)
+  now = new Date('2032-03-01T12:55Z')
+  assert.equal((await call('portal/' + first, p.token)).headers.location, automated)
+  assert.equal((await call('portal/' + second, q.token)).headers.location, manual)
+})
+
+test('Meet • duplicidade entre páginas bloqueia só as consultas afetadas no consultório', async (t) => {
+  const { db, app } = await fixture(t, false, () => new Date('2032-03-01T11:00Z'))
+  const { call, clinic } = appointmentCalls({ app, db })
+  const a = await clinic(1),
+    b = await clinic(2)
+  for (const office of [a, b]) {
+    await db.query(
+      `INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode,manual_meet_url)
+       SELECT $1,CASE WHEN n=1199 THEN $3::uuid ELSE $2::uuid END,ts,ts+interval '50 min','online',
+         'https://meet.google.com/abc-defg-'||chr(97+(n/676)%26)||chr(97+(n/26)%26)||chr(97+n%26)
+       FROM (SELECT n,'2032-03-02 12:00Z'::timestamptz+interval '1 day'*n AS ts
+             FROM generate_series(0,1199) n) x`,
+      [office.id, office.patients[0].id, office.patients[1].id],
+    )
+  }
+  await db.query('ANALYZE appointments')
+  const page = async (staff: string, cursor?: string) => {
+    const r = await call('appointments/page', staff, { filter: 'upcoming', limit: 50, cursor })
+    assert.equal(r.statusCode, 200)
+    assert.ok(!r.body.includes('meet.google.com'))
+    return r.json()
+  }
+  for (const office of [a, b]) {
+    let cursor: string | undefined
+    const ids = new Set<string>()
+    for (let i = 0; i < 24; i++) {
+      const data = await page(office.staff, cursor)
+      assert.equal(data.items.length, 50)
+      for (const item of data.items) {
+        assert.equal(item.call_access, 'early')
+        assert.equal(item.conference, 'manual')
+        assert.ok(office.patients.some((p) => p.id === item.patient_id))
+        ids.add(item.id)
+      }
+      cursor = data.next_cursor
+    }
+    assert.ok(!cursor)
+    assert.equal(ids.size, 1200)
+  }
+
+  // No primeiro consultório, o último paciente recebeu pelo Calendar a sala
+  // manual do primeiro. A página inicial e os dois portais precisam perceber.
+  await db.query(
+    `WITH changed AS (
+       UPDATE appointments SET manual_meet_url=NULL WHERE psychologist_id=$1 AND patient_id=$2
+       RETURNING id,psychologist_id,professional_id
+     ) INSERT INTO calendar_events(psychologist_id,professional_id,appointment_id,state,meet_url)
+       SELECT psychologist_id,professional_id,id,'ready','https://meet.google.com/abc-defg-aaa' FROM changed`,
+    [a.id, a.patients[1].id],
+  )
+  const first = await page(a.staff)
+  assert.equal(first.items[0].call_access, 'unavailable')
+  assert.equal(first.items[1].call_access, 'early')
+  assert.equal((await page(b.staff)).items[0].call_access, 'early')
+  for (const office of [a, b]) {
+    for (const patient of office.patients) {
+      const summary = await call('portal/summary', patient.token)
+      assert.equal(summary.statusCode, 200)
+      assert.equal(summary.json().next.call_access, office === a ? 'unavailable' : 'early')
+      assert.ok(!summary.body.includes('meet.google.com'))
+    }
+  }
 })
