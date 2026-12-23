@@ -1,5 +1,7 @@
 # Caminos ERP — visão, arquitetura de referência e roteiro pós-MVP
 
+**Delimitação de 23/12/2026.** Apenas o [prontuário psicológico individual](../PRONTUARIO_PSICOLOGICO.md) foi antecipado para o MVP por decisão específica. O módulo clínico amplo, as demais profissões e o compartilhamento de prontuários descritos aqui continuam bloqueados.
+
 **21/12/2026 · Revisão da proposta Gemini v2.0 · PLANEJAMENTO FUTURO — EXECUÇÃO BLOQUEADA.**
 
 > Esta especificação é de evolução do produto, não uma ordem de implementação, uma fila de execução ou uma declaração de entrega. O único escopo executável do Coruja/Codex continua sendo o [MVP Psique](../MVP.md) e as [decisões já autorizadas](../context/OWNER_SETUP.md). Não iniciar a expansão, criar branch, migração, tarefa executável, refatoração ERP, contratação ou integração externa agora.

@@ -1,5 +1,7 @@
 # Limites de acesso do MVP
 
+**Exceção clínica restritiva · 23/12/2026.** A matriz operacional abaixo não concede leitura ou gravação do prontuário. Aplicar o [controle clínico específico](PRONTUARIO_PSICOLOGICO.md#sigilo-e-limites) inclusive ao titular e ao profissional da mesma organização. Não incluir campos clínicos em representações gerais do paciente ou da consulta. Preservar o processo de atendimento aos direitos do titular dos dados.
+
 A [frente 6](MVP.md) adota a organização como limite de acesso. O campo histórico `psychologist_id` representa `organizations.id` nas tabelas e nos contratos compatíveis. O servidor resolve o contexto interno pela sessão, identidade e vínculo ativos. Há apenas um vínculo por identidade interna nesta versão. O paciente possui credenciais e sessão próprias, sempre vinculadas ao consultório e ao paciente.
 
 | Perfil | Operações permitidas |

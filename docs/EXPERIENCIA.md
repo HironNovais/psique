@@ -1,5 +1,7 @@
 # Psique · direção visual lilás
 
+**Prontuário psicológico · 23/12/2026.** Para essa superfície prevalece [prontuario-psique-compacto.html](design/prontuario-psique-compacto.html), conforme o [contrato visual e funcional](PRONTUARIO_PSICOLOGICO.md). Reproduzir a versão corrigida em densidade compacta, sem modificar as demais telas. O arquivo em `design/referencias/` preserva a versão histórica.
+
 **Referência escolhida em 20/12/2026.** Usar as duas artes lilás mais recentes fornecidas pelo proprietário. Elas substituem a direção visual anterior no painel profissional e no portal do paciente. A escolha da arte está definida. A fidelidade da futura implementação ainda depende de avaliação humana.
 
 As artes orientam aparência, composição e hierarquia. O [MVP](MVP.md) determina telas, perfis e operações. Use apenas os elementos da arte que correspondem ao escopo do [PDF](MVP.pdf) e das [ampliações autorizadas](context/OWNER_SETUP.md).

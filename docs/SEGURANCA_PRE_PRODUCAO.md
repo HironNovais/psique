@@ -1,5 +1,7 @@
 # Auditoria de segurança e privacidade — condição de publicação do MVP
 
+**Inclusão no MVP em 23/12/2026.** Cobrir o [prontuário psicológico individual](PRONTUARIO_PSICOLOGICO.md#sigilo-e-limites) na auditoria. Demonstrar controle entre profissionais do mesmo consultório, proteção de registros e cópias, trilha sem conteúdo clínico, gestão de chaves e recuperação. Verificar o fluxo autorizado de acesso, guarda e continuidade com o responsável técnico antes do uso real.
+
 **22/12/2026 · Decisão de Hiron: reservar à homologação pré-produção.** Esta é uma condição para colocar o MVP em produção e tratar dados reais, não uma nova missão do Coruja, uma segunda fila de implementação ou autorização para deploy, contratar AWS ou migrar segredos. O desenvolvimento local/refinamento já autorizado continua sem interrupção. Após a conclusão técnica, Hiron solicita auditoria independente da versão candidata e decide as correções, infraestrutura e liberação. Até lá, usar dados fictícios e respeitar restrições existentes. Manter os 21 itens e suas caixas originais em [MVP.md](MVP.md); vincular evidências à frente 6 e demais linhas pertinentes, sem declarar homologação por edição da documentação.
 
 ## Diagnóstico inicial (não é auditoria concluída)

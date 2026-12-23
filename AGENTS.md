@@ -1,5 +1,7 @@
 # Instruções de trabalho no Psique
 
+**MVP vigente em 23/12/2026.** A [seção 12](docs/context/OWNER_SETUP.md#12-prontuário-psicológico-individual) inclui o [prontuário psicológico individual](docs/PRONTUARIO_PSICOLOGICO.md) nas linhas 6, 7 e 19. Para essa tela, abra e siga estritamente [prontuario-psique-compacto.html](docs/design/prontuario-psique-compacto.html). Compare a implementação com esse arquivo, sem editar o modelo. Conclusões anteriores à decisão não cobrem a nova entrega. A expansão do ERP continua bloqueada.
+
 ## Escopo obrigatório
 
 Leia [o checklist](docs/MVP.md) e [a retomada](docs/context/RETOMADA.md) antes de começar. O [PDF original](docs/MVP.pdf) define a base histórica; as [decisões expressas do proprietário de 21/12/2026](docs/context/OWNER_SETUP.md) complementam e prevalecem onde houver divergência. A continuidade integral dessas decisões e do MVP foi autorizada; leia também o [refinamento final de 22/12/2026](docs/context/OWNER_SETUP.md#10-refinamento-final-do-mvp--autorizado-em-22122026) (pagamento hospedado, métodos Asaas, Meu Perfil, cadastro e revisão de registro/identidade profissional). Considere também o mapa de telas e os três pontos de atenção. Preserve as seis frentes, o texto e a ordem dos 21 itens.
@@ -36,4 +38,4 @@ Use dados fictícios. Proteja credenciais, contatos, informações de saúde e a
 2. Registre evidências no item correspondente do checklist quando houver avanço funcional. Diferencie implementação, teste e homologação. A edição de documentação não conclui uma função.
 3. Quando autorizado a enviar, inclua a documentação pertinente no mesmo commit, confirme o SHA remoto e relate em português o que mudou, como conferir, verificações e limites. Encerre a tarefa.
 
-Ao concluir as pendências locais do refinamento e dos 21 itens, pause novas implementações e apresente somente o que depende de homologação, decisões finais e credenciais. Não estenda a missão para o ERP.
+Ao concluir as pendências locais do prontuário individual, do refinamento e dos 21 itens, pause novas implementações e apresente somente o que depende de homologação, decisões finais e credenciais. Não estenda a missão para o ERP.

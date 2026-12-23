@@ -1,5 +1,7 @@
 # Psique
 
+**Escopo aprovado em 23/12/2026.** O [prontuário psicológico individual](docs/PRONTUARIO_PSICOLOGICO.md) integra o MVP. Consulte o [andamento](docs/MVP.md). Para avaliar a interface, baixe [prontuario-psique-compacto.html](docs/design/prontuario-psique-compacto.html) e abra localmente com dados fictícios. O exemplo reinicia ao recarregar e não deve receber informações de pacientes.
+
 O Psique organiza a agenda e as cobranças do psicólogo. O profissional cadastra os pacientes e os convida por e-mail. No portal, cada paciente acompanha as sessões, entra no Google Meet e consulta suas cobranças. O Super Admin gerencia os psicólogos e suas assinaturas.
 
 **[Abrir o checklist do MVP](docs/MVP.md)** · [Consultar o PDF original](docs/MVP.pdf)

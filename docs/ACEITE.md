@@ -1,5 +1,7 @@
 # Como registrar o avanço
 
+**Prontuário individual · linhas 6, 7 e 19.** Aplicar os [critérios específicos](PRONTUARIO_PSICOLOGICO.md#demonstração-e-critérios-de-aceite). Exigir evidências pareadas com [prontuario-psique-compacto.html](design/prontuario-psique-compacto.html), persistência e testes negativos por papel e vínculo. A simulação isolada não comprova a implementação.
+
 Use somente o [checklist do MVP](MVP.md) para registrar andamento. Preserve o texto dos 21 itens; as [decisões aprovadas em 21/12](context/OWNER_SETUP.md) ampliam o escopo e os critérios sem criar nova fila. Sob a linha pertinente, registre de forma breve a revisão ou os arquivos, o resultado observado e o que falta. Inclua as telas do mapa e os pontos de atenção relacionados. Não transfira o andamento para outra lista.
 
 - **Em aberto** significa que falta execução ou comprovação. Uma proposta, arte ou especificação não implementa a função.
