@@ -181,6 +181,7 @@ export function useForm<T>(
   success: (result: T, submitted: Record<string, FormDataEntryValue>) => void,
   method = 'POST',
   extra: object = {},
+  errorMessage?: (error: RequestError) => string,
 ) {
   const [errors, setErrors] = useState<Errors>({})
   const [error, setError] = useState('')
@@ -206,7 +207,7 @@ export function useForm<T>(
     try {
       success(await api<T>(path, { ...data, ...extra }, method), data)
     } catch (e) {
-      setError(message(e))
+      setError(e instanceof RequestError && errorMessage ? errorMessage(e) : message(e))
       if (e instanceof RequestError) {
         errorForm.current=form
         setErrors(e.fields)
@@ -222,6 +223,7 @@ export function useForm<T>(
       type?: string
       placeholder?: string
       autoComplete?: string
+      autoFocus?: boolean
       choices?: ReactNode
       required?: boolean
       min?: string

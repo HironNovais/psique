@@ -800,6 +800,125 @@ function EndDialog({
     </Modal>
   )
 }
+function Renewal({ data, reload }: { data: Finance; reload: () => void }) {
+  const a = data.accounts[0]
+  const scheduled = a.renewal
+  const today = a.billing_today ?? data.today
+  const [open, show] = useState(false)
+  const [id] = useState(() => crypto.randomUUID())
+  const [method, choose] = useState<keyof typeof methods>(
+    a.method === 'PIX' && data.directPix ? 'PIX' :
+      a.method === 'CREDIT_CARD' && data.card ? 'CREDIT_CARD' : 'BOLETO',
+  )
+  const [accepted, accept] = useState(false)
+  const notify = useToast()
+  const form = useForm(
+    scheduled ? 'subscription/renewal/cancel' : 'subscription/renewal',
+    () => {
+      show(false)
+      notify(scheduled ? 'Agendamento cancelado.' : 'Reativação agendada.')
+      reload()
+    },
+    'POST',
+    scheduled ? { id: scheduled.id } : {
+      id, ticket: a.ticket, method, due: a.paid_until, ...data.price,
+      consent: accepted ? 'renew-monthly-v1' : undefined,
+    },
+  )
+  const start = useForm('subscription/renewal/start', reload, 'POST', { id: scheduled?.id })
+  function toggle(visible: boolean) {
+    accept(false)
+    show(visible)
+  }
+  if (scheduled) {
+    const late = scheduled.due < today
+    const card = scheduled.method === 'CREDIT_CARD'
+    return (
+      <div className="offerInfo">
+        <h3>{late ? 'Reativação não concluída' : 'Próxima mensalidade'}</h3>
+        <p>{money(scheduled.cents)} por mês · {methods[scheduled.method]} · Primeiro vencimento em {date(scheduled.due)}.</p>
+        {late ? (
+          <p>O prazo passou sem emissão. Cancele o agendamento e confira a nova proposta.</p>
+        ) : card ? (
+          <p>Volte no vencimento para concluir o pagamento no checkout do Asaas.</p>
+        ) : (
+          <p>A fatura será solicitada no vencimento. Pague cada mensalidade no Asaas.</p>
+        )}
+        {scheduled.retrying && !late && <p role="status">Aguardando conferência da assinatura anterior.</p>}
+        {scheduled.due === today && data.enabled && (
+          <form onSubmit={start.submit}>
+            <Feedback error={start.error} />
+            <button className="primary" disabled={start.pending || form.pending}>
+              {card ? 'Solicitar checkout do Asaas' : 'Verificar emissão'}
+            </button>
+          </form>
+        )}
+        <button className="secondary" disabled={start.pending} onClick={() => toggle(true)}>Cancelar agendamento</button>
+        {open && (
+          <Modal title="Cancelar agendamento?" subtitle={a.name} close={() => toggle(false)} pending={form.pending}>
+            <form onSubmit={form.submit}>
+              <p>O período já pago será preservado. A nova assinatura não será iniciada.</p>
+              <Feedback error={form.error} />
+              <div className="actions">
+                <button type="button" onClick={() => toggle(false)} disabled={form.pending}>Voltar</button>
+                <button className="primary" disabled={form.pending}>Confirmar cancelamento</button>
+              </div>
+            </form>
+          </Modal>
+        )}
+      </div>
+    )
+  }
+  if (!a.paid_until || a.paid_until <= today || a.stop_kind !== 'subscription' ||
+      a.stopping !== 'stopped' || a.failed || !data.price) return null
+  const due = date(a.paid_until)
+  return (
+    <div className="offerInfo">
+      <p>Se reativar agora, o novo ciclo começa em <strong>{due}</strong>. Nenhuma cobrança hoje.</p>
+      <button className="primary" onClick={() => toggle(true)}>Reativar assinatura</button>
+      {open && (
+        <Modal title="Reativar assinatura" subtitle={a.name} close={() => toggle(false)} pending={form.pending}>
+          <form onSubmit={form.submit}>
+            <div className="billPlan">
+              <div><small>Mensalidade</small><strong>{money(data.price.cents)}</strong></div>
+              <div><small>Primeiro vencimento</small><strong>{due}</strong></div>
+            </div>
+            <p>Você mantém o período pago. A nova assinatura começa em {due} com o mesmo pagador{a.payer_name ? ' · ' + a.payer_name : ''}.</p>
+            <label>Forma de pagamento
+              <select value={method} disabled={form.pending} onChange={(e) => {
+                choose(e.target.value as keyof typeof methods)
+                accept(false)
+              }}>
+                <option value="BOLETO">Boleto</option>
+                {data.directPix && <option value="PIX">Pix</option>}
+                {data.card && <option value="CREDIT_CARD">Cartão de crédito</option>}
+              </select>
+            </label>
+            {method === 'CREDIT_CARD' ? (
+              <p>Volte em {due} para informar o cartão no checkout do Asaas. Depois da confirmação, as cobranças serão automáticas.</p>
+            ) : (
+              <p>A primeira fatura será solicitada em {due}. Pague por {methods[method]} a cada mês, sem débito automático. Pagamentos avulsos não renovam o plano.</p>
+            )}
+            {a.can_schedule ? (
+              <label className="teamConsent">
+                <input type="checkbox" required checked={accepted} disabled={form.pending} onChange={e => accept(e.target.checked)} />
+                Aceito a assinatura mensal de {money(data.price.cents)} a partir de {due}.
+              </label>
+            ) : <p role="status">A confirmação depende da conexão com o Asaas da assinatura anterior.</p>}
+            <Feedback error={form.error} />
+            <div className="actions">
+              <button type="button" disabled={form.pending} onClick={() => toggle(false)}>Voltar</button>
+              <button className="primary" disabled={!a.can_schedule || !accepted || form.pending}>
+                {form.pending ? 'Agendando…' : 'Agendar reativação'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </div>
+  )
+}
+
 function EndStatus({ account: a }: { account: Membership }) {
   if (a.stop_kind === 'checkout' && a.phase === 'linked')
     return (
@@ -814,6 +933,7 @@ function EndStatus({ account: a }: { account: Membership }) {
     )
   if (a.stop_kind === 'checkout')
     return <p>Checkout encerrado sem pagamento. Para continuar, confirme uma nova contratação.</p>
+  if (a.renewal) return <p>A renovação anterior foi cancelada em {date(a.cutoff!)}. O histórico de pagamentos foi preservado.</p>
   return (
     <>
       <p>
@@ -822,11 +942,7 @@ function EndStatus({ account: a }: { account: Membership }) {
           ? 'O último período pago termina no início de ' + date(a.paid_until) + '.'
           : 'Nenhum período pago vigente.'}
       </p>
-      <p>
-        Compare as faturas com o seu extrato. Pagamentos concluídos permanecem registrados.{' '}
-        {a.balance > 0 ? 'Pendências até o corte · ' + money(a.balance) + '.' : ''} Quitar
-        pendências mantém a renovação cancelada.
-      </p>
+      {a.balance > 0 && <p>Pendências até o cancelamento · {money(a.balance)}. Quitá-las não reativa o plano.</p>}
     </>
   )
 }
@@ -910,7 +1026,7 @@ function OrderStatus({
   )
 }
 function State({ account: a }: { account: Membership }) {
-  const text = a.stopping
+  const text = a.renewal ? 'Reativação programada' : a.stopping
     ? a.stopping === 'stopped'
       ? 'Encerrada'
       : a.stop_kind === 'checkout' && a.phase === 'linked'
@@ -1411,8 +1527,8 @@ export function Billing({
                   <div className="offerInfo">
                     {a.cancellable === 'subscription' && (
                       <p>
-                        Para trocar o meio de pagamento, cancele a renovação e contrate novamente
-                        depois do último período pago. A troca direta de cartão está indisponível.
+                        Para trocar o meio de pagamento, cancele a renovação e agende a reativação
+                        para o fim do período pago. A troca direta de cartão está indisponível.
                         Nunca informe o cartão ao Psique.
                       </p>
                     )}
@@ -1426,6 +1542,9 @@ export function Billing({
                         : 'Encerrar checkout'}
                     </button>
                   </div>
+                )}
+                {(a.renewal || a.stopping === 'stopped') && (
+                  <Renewal key={a.renewal?.id ?? [a.ticket, a.paid_until, data.price?.version, data.enabled].join('/')} data={data} reload={() => reload(v => v + 1)} />
                 )}
                 {a.renewable && (
                   <>

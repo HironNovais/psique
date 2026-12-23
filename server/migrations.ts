@@ -20,6 +20,7 @@ const versions = [
   {version:9,path:"./migrations/0009_platform_refunds.sql",sha256:"8d60a648a7e684f1b551f5a4a986b20a5c723ca8bec0dddd1d8e356c7c1d0dc2"},
   {version:10,path:"./migrations/0010_tenant_integrity.sql",sha256:"94ad9a8c2843c45da87b72f9c7e4e60d502b4d5f30fd9e9bb2b98b9d0599e046"},
   {version:11,path:"./migrations/0011_appointment_overlap.sql",sha256:"4ab6e5d91fefef6b3395aafb02068c847c32016afd880a22011f0ca1a9102d8a"},
+  {version:12,path:"./migrations/0012_platform_renewals.sql",sha256:"a6181bcae481c1f541f815e9f99d8fcde3851b71ff8841b1671afeb1baa69d84"},
 ] as const;
 
 const tables = (
@@ -30,7 +31,7 @@ const tables = (
   "patient_charges patient_preferences patient_sessions patients platform_acceptances platform_audit " +
   "platform_checkouts platform_conversions platform_customer_owners platform_events platform_initial_invoices " +
   "platform_invoices platform_notices platform_orders platform_payer_key platform_payers platform_prices " +
-  "platform_rate_exceptions platform_rate_log platform_rate_runs platform_rates platform_schedules platform_stops " +
+  "platform_rate_exceptions platform_rate_log platform_rate_runs platform_rates platform_renewals platform_schedules platform_stops " +
   "platform_subscriptions platform_withdrawals professional_profiles professional_specialty_catalog professional_specialties professional_reports professional_review_events " +
   "professional_verifications receiver_accounts receiver_customers receiver_events receiver_history receiver_hooks " +
   "receiver_log receiver_orders receiver_platforms receiver_sharing sessions signup_key signup_requests signup_reviews " +

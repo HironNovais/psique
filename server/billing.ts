@@ -3,6 +3,7 @@ import { orderPayer, resolvePayer, bindPayer, type PayerTag } from './platform-p
 import { billingNotices } from './notifications.ts'
 import { applyRate, reserveRate, rateJob, recordRate } from './repricing.ts'
 import { deliverNotices } from './pricing.ts'
+import { dueRenewals } from './renewal.ts'
 import { stopping, stopRenewal, stopCheckout, finishStop, audit } from './termination.ts'
 import type { Pool, PoolClient } from 'pg'
 import { platformSyncKey } from './platform-lock.ts'
@@ -45,19 +46,20 @@ function firstCheckoutPayment(row: Row, payments: Invoice[]) {
 
 // O estado anterior ao POST fica confirmado no banco mesmo se o processo cair.
 // Só a transição prepared -> confirming permite um POST de assinatura.
-async function createOnce(db: PoolClient, provider: Platform, owner: string, today: string) {
+async function createOnce(db: PoolClient, provider: Platform, owner: string, today: string, ref: string, now: Date) {
   const {
     rows: [plan],
   } = await db.query<Row>(
     `UPDATE platform_subscriptions SET phase='confirming',
  retry_at=now()+interval '1 minute' WHERE psychologist_id=$1 AND environment=$2 AND phase='prepared' AND retired_at IS NULL
- AND first_due=$3::date
+ AND reference=$4 AND first_due=CASE WHEN EXISTS(SELECT FROM platform_renewals r WHERE r.submitted=$4)
+   THEN ($5::timestamptz AT TIME ZONE billing_zone)::date ELSE $3::date END
  AND EXISTS(SELECT FROM platform_orders o JOIN memberships m ON m.organization_id=o.psychologist_id AND m.account_id=o.owner_id
  JOIN organizations g ON g.id=m.organization_id JOIN accounts a ON a.id=m.account_id
  WHERE o.reference=platform_subscriptions.reference AND m.role='owner' AND m.active AND a.active AND g.active
  AND o.psychologist_id=$1 AND o.environment=$2 AND o.cents=platform_subscriptions.cents AND o.due=first_due)
  RETURNING ${fields}`,
-    [owner, provider.mode, today],
+    [owner, provider.mode, today, ref, now],
   )
   if (!plan || !plan.method) throw invalid()
   let remote: string
@@ -391,6 +393,22 @@ export async function reconcile(
       }
       const card = row.method === 'CREDIT_CARD'
       let checkoutPayment: Invoice | undefined
+      // Se o serviço caiu entre a reserva e o POST, não cobrar retroativamente.
+      // Apenas prepared garante que não houve envio. confirming exige conciliação.
+      if (row.phase === 'prepared') {
+        const expired = await tx.query(
+          `UPDATE platform_subscriptions s SET retired_at=clock_timestamp()
+           WHERE s.reference=$1 AND s.phase='prepared' AND s.retired_at IS NULL
+             AND s.first_due<($2::timestamptz AT TIME ZONE s.billing_zone)::date
+             AND EXISTS(SELECT FROM platform_renewals r WHERE r.submitted=s.reference)`,
+          [target, clock()],
+        )
+        if (expired.rowCount) {
+          await audit(tx, target, 'renewal-expired-before-send')
+          await tx.query('COMMIT')
+          return false
+        }
+      }
       if (row.phase === 'customer') {
         const payer = await orderPayer(tx, owner, provider.mode, row.reference)
         if (payer) {
@@ -454,7 +472,7 @@ export async function reconcile(
       if (!row.subscription_id) {
         await tx.query('COMMIT')
         held = false
-        await createOnce(tx, provider, owner, today())
+        await createOnce(tx, provider, owner, today(), row.reference, clock())
         continue
       }
       const id = row.subscription_id
@@ -707,11 +725,12 @@ export async function syncBilling(
     new Intl.DateTimeFormat('sv-SE', {
       timeZone: process.env.CLINIC_TIMEZONE ?? 'America/Sao_Paulo',
     }).format(clock())
+  await dueRenewals(db, provider, clock, payerTag)
   await deliverNotices(db, today(), clock(), provider.mode)
   const rows = await db.query(
     `SELECT psychologist_id,reference FROM platform_subscriptions s WHERE environment=$1 AND phase<>'rejected' AND (retired_at IS NULL OR phase='linked')
  AND ${dueWork}
- ORDER BY retry_at LIMIT 5`,
+ ORDER BY (phase='prepared') DESC, retry_at LIMIT 5`,
     [provider.mode],
   )
   for (const row of rows.rows)

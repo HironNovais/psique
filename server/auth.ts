@@ -48,17 +48,22 @@ export async function login(
     const {
       rows: [account],
     } = await tx.query(
-      'SELECT id,password_hash,session_version,totp_sealed,totp_counter FROM accounts WHERE id=$1 AND email=$2 AND NOT activation_pending FOR UPDATE',
+      `SELECT id,password_hash,session_version,totp_sealed,totp_counter FROM accounts
+       WHERE id=$1 AND email=$2 AND NOT activation_pending
+         AND id IN (SELECT id FROM account_access) FOR UPDATE`,
       [candidate.id, email],
     )
     if (
       !account ||
       account.password_hash !== candidate.password_hash ||
-      account.session_version !== candidate.session_version ||
-      !(await consumeFactor(tx, key, account, factor, now))
+      account.session_version !== candidate.session_version
     ) {
       await tx.query('ROLLBACK')
       return
+    }
+    if (!(await consumeFactor(tx, key, account, factor, now))) {
+      await tx.query('ROLLBACK')
+      return { factorRequired: true } as const
     }
     const result = await tx.query(
       `INSERT INTO sessions(token_hash,account_id,version,expires_at,organization_id) SELECT $1,id,session_version,now()+interval '8 hours',organization_id FROM account_access WHERE id=$2 AND session_version=$3`,
@@ -69,7 +74,7 @@ export async function login(
       return
     }
     await tx.query('COMMIT')
-    return token
+    return { token }
   } catch (e) {
     await tx.query('ROLLBACK')
     throw e

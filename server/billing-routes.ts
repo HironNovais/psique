@@ -20,6 +20,7 @@ import { lifecycleRoutes, stopJoin, renewable, paidUntil, balance } from './life
 import { enrollmentRoutes, checkoutEvent } from './enrollment.ts'
 import { price, pricingRoutes, notices, deliverNotices } from './pricing.ts'
 import { reconcile } from './billing.ts'
+import { renewalRoutes } from './renewal.ts'
 import { terminalInvoice, remoteInvoiceState } from './platform-invoice-policy.ts'
 
 export const webhookPath = '/api/webhooks/asaas/platform'
@@ -90,12 +91,12 @@ async function receive(db: Pool, provider: Platform, body: unknown) {
     resource = subscriptionEvent.parse(body).subscription
   } else if (event.startsWith('PAYMENT_')) {
     const { payment } = paymentEvent.parse(body)
+    if (!payment.subscription) return
     if (payment.checkoutSession)
       await checkoutEvent(db, provider, id, event, {
         id: payment.checkoutSession,
         customer: payment.customer,
       })
-    if (!payment.subscription) return
     resource = { id: payment.subscription, customer: payment.customer }
   } else return
   // Um evento desconhecido não vincula assinaturas nem cria clientes.
@@ -197,6 +198,9 @@ export async function billingRoutes(
       .send({ message: 'A contratação deve ser confirmada pelo titular em Minha Assinatura.' })
   })
   enrollmentRoutes(app, db, provider, authorize, clock, today, zone, payerTag)
+  renewalRoutes(app, db, provider, authorize, clock, payerTag, (org, ref) =>
+    reconcile(db, provider!, org, 'manual', today, ref, clock, payerTag),
+  )
   pricingRoutes(app, db, provider, authorize, clock, today, zone)
   lifecycleRoutes(app, db, provider, authorize, clock, today, payerTag)
   app.post('/api/admin/subscriptions/:id/sync', limits, async (req, reply) => {
@@ -248,7 +252,12 @@ export async function billingRoutes(
  ORDER BY f.version DESC LIMIT 1) AS adjustment,
  o.method, CASE WHEN NOT $1 THEN o.payer_name END AS payer_name, CASE WHEN NOT $1 THEN o.payer_type END AS payer_type, has_plan_access(a.psychologist_id,$5) AS converted,
  EXISTS(SELECT FROM platform_conversions v WHERE v.reference=s.reference AND v.subscription_id=s.subscription_id) AS conversion_proven,
- s.ticket,coalesce(${renewable},false) AS renewable,
+ s.ticket,coalesce(${renewable},false) AND r.id IS NULL AS renewable,
+ CASE WHEN r.id IS NOT NULL THEN json_build_object('id',r.id,'due',r.due,'method',r.method,
+   'cents',r.cents,'retrying',r.retry_at IS NOT NULL) END AS renewal,
+ ($5::timestamptz AT TIME ZONE s.billing_zone)::date::text AS billing_today,
+ coalesce(r.id IS NULL AND s.environment=$3 AND x.state='stopped' AND x.kind='subscription'
+   AND s.status IN ('INACTIVE','EXPIRED') AND NOT s.failed AND ${paidUntil}>($5::timestamptz AT TIME ZONE s.billing_zone)::date,false) AS can_schedule,
  ${paidUntil}::text AS paid_until, ${balance}::float8 AS balance,
  x.cutoff::text AS cutoff,x.state AS stopping,x.kind AS stop_kind,
  CASE WHEN s.environment=$3 AND s.phase='linked' AND (x.reference IS NULL OR x.kind='checkout') THEN 'subscription'
@@ -277,6 +286,7 @@ export async function billingRoutes(
  FROM office_directory a LEFT JOIN platform_subscriptions s ON s.psychologist_id=a.psychologist_id AND s.retired_at IS NULL
  LEFT JOIN platform_orders o ON o.reference=s.reference AND o.psychologist_id=a.psychologist_id
  ${stopJoin}
+ LEFT JOIN platform_renewals r ON r.previous=s.reference AND r.state='scheduled'
  CROSS JOIN (SELECT threshold,cycles FROM billing_policies WHERE starts_on<=$4 ORDER BY version DESC LIMIT 1) policy
  CROSS JOIN LATERAL (SELECT late_cycles(a.psychologist_id,$4::date,policy.cycles) AS late_count) hist
  WHERE (NOT $1::boolean AND a.psychologist_id=$2 OR $1 AND a.psychologist_id=ANY($7::uuid[])) ORDER BY a.name,a.psychologist_id`,

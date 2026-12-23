@@ -9,6 +9,7 @@ import { tokenHash } from './auth.ts'
 import { invoiceMethodMatches, type Platform } from './asaas.ts'
 import { reconcile } from './billing.ts'
 import { finishStop } from './termination.ts'
+import { refundObservation } from './platform-invoice-policy.ts'
 
 export const paidUntil =
   '(SELECT max(until_day) FROM platform_periods p WHERE p.reference=s.reference)'
@@ -16,7 +17,8 @@ export const balance = `(SELECT coalesce(sum(cents),0)::bigint FROM platform_inv
 export const renewable = `(s.environment=$3 AND (s.phase='rejected' OR
  (x.state='stopped' AND NOT s.failed AND
  ((x.kind='checkout' AND s.phase='confirming' AND c.state IN ('CANCELED','EXPIRED')) OR
-  (x.kind='subscription' AND s.status IN ('INACTIVE','EXPIRED') AND coalesce(${paidUntil},'-infinity')<=$4::date)))))`
+  (x.kind='subscription' AND s.status IN ('INACTIVE','EXPIRED') AND coalesce(${paidUntil},'-infinity')<=
+    least($4::date,($5::timestamptz AT TIME ZONE s.billing_zone)::date))))))`
 export const stopJoin =
   ' LEFT JOIN platform_stops x ON x.reference=s.reference LEFT JOIN platform_checkouts c ON c.reference=s.reference '
 const limits = { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }
@@ -48,6 +50,7 @@ export async function inspectRetirement(
   provider: Platform,
   day: string,
   previous: string | undefined,
+  now: Date,
 ): Promise<RetirementProof | false | 'unavailable'> {
   const current = (
     await tx.query(
@@ -62,7 +65,7 @@ export async function inspectRetirement(
       `SELECT s.reference,s.phase,s.ticket,s.customer_id,s.subscription_id,c.checkout_id,o.method,s.cents
  FROM platform_subscriptions s ${stopJoin} LEFT JOIN platform_orders o ON o.reference=s.reference
  WHERE s.psychologist_id=$1 AND s.ticket=$2 AND s.retired_at IS NULL AND ${renewable}`,
-      [org, previous, provider.mode, day],
+      [org, previous, provider.mode, day, now],
     )
   ).rows[0]
   if (!old) return false
@@ -90,13 +93,14 @@ export async function inspectRetirement(
     // Se o extrato mudou, atualizar antes de solicitar outro aceite.
     const known = (
       await tx.query(
-        'SELECT payment_id,status,cents,due::text FROM platform_invoices WHERE subscription_id=$1 AND psychologist_id=$2',
+        'SELECT payment_id,status,cents,due::text,refunded_cents,refund_pending FROM platform_invoices WHERE subscription_id=$1 AND psychologist_id=$2',
         [old.subscription_id, org],
       )
     ).rows
     const items = await provider.invoices(old.subscription_id).catch(() => undefined)
     if (!items) return 'unavailable'
     if (
+      new Set(items.map(i=>i.id)).size !== items.length ||
       items.some(
         (i) =>
           i.subscription !== old.subscription_id ||
@@ -104,11 +108,15 @@ export async function inspectRetirement(
           (old.method && !invoiceMethodMatches(old.method, i)) ||
           (i.checkoutSession && i.checkoutSession !== old.checkout_id) ||
           !known.some(
-            (k) =>
-              k.payment_id === i.id &&
+            (k) => {
+              if (k.payment_id !== i.id) return false
+              const observation = refundObservation(i,k)
+              return !observation.invalid &&
               k.due === (i.originalDueDate ?? i.dueDate) &&
               k.cents === i.value &&
-              k.status === (i.deleted ? 'DELETED' : i.status),
+              k.status === observation.state && k.refunded_cents === observation.done &&
+              k.refund_pending === observation.pending
+            },
           ),
       ) ||
       known.some((k) => k.status !== 'DELETED' && !items.some((i) => i.id === k.payment_id))

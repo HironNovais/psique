@@ -14,6 +14,7 @@ import type { GoogleConfig } from '../server/google.ts'
 import type { ChargeProvider } from '../server/charge-provider.ts'
 import { localDelivery, type Mail, type Delivery } from '../server/mail.ts'
 import { createApp } from '../server/app.ts'
+import { platformPayerTag } from '../server/platform-payer.ts'
 
 export async function fixture(
   t: TestContext,
@@ -38,11 +39,12 @@ export async function fixture(
   const db = database('-c search_path=' + schema, delivery.route)
   t.after(() => rm(outbox, { recursive: true, force: true }))
   const localSecret = randomBytes(32).toString('hex')
+  const key = randomBytes(32)
   const app = await createApp(
     db,
     serveWeb,
     {
-      key: randomBytes(32),
+      key,
       delivery,
       minutes: settings.minutes ?? 1440,
     },
@@ -74,7 +76,7 @@ export async function fixture(
   } else await initialize(db)
   const admin = { email: 'admin@example.test', password: randomBytes(20).toString('hex') }
   await bootstrap(db, admin.email, admin.password)
-  return { app, db, admin, outbox, localSecret, mail: app.getDecorator<Mail>('mail') }
+  return { app, db, admin, outbox, localSecret, payerTag: platformPayerTag(key), mail: app.getDecorator<Mail>('mail') }
 }
 
 // Atalhos dos testes de serviço. A aplicação e as fixtures criam os mesmos

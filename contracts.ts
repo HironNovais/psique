@@ -18,7 +18,7 @@ const password = z
 export const credentials = z.strictObject({ email, password })
 export const factor = z.string().trim().max(40).optional().default('')
 export const staffLogin = credentials.extend({ factor })
-export const apiErrorCode = z.enum(['validation','unauthenticated','forbidden','not_found','conflict','payload_too_large','unsupported_media','provider_refused','rate_limited','provider_unavailable','unavailable','internal','invalid_request','session_changed','duplicate','immutable_identity','already_converted','linked_history','slot_conflict'])
+export const apiErrorCode = z.enum(['validation','unauthenticated','factor_required','forbidden','not_found','conflict','payload_too_large','unsupported_media','provider_refused','rate_limited','provider_unavailable','unavailable','internal','invalid_request','session_changed','duplicate','immutable_identity','already_converted','linked_history','slot_conflict'])
 export type ApiErrorCode=z.infer<typeof apiErrorCode>
 export const apiError=z.strictObject({message:z.string().min(1),code:apiErrorCode,request_id:z.uuid(),fields:z.record(z.string(),z.array(z.string())).optional()})
 export const status = z.strictObject({ active: z.boolean() })
@@ -469,6 +469,15 @@ export type Membership = {
   ticket: string | null
   cancellable: 'subscription' | 'checkout' | null
   renewable: boolean
+  renewal?: {
+    id: string
+    due: string
+    cents: number
+    method: 'BOLETO' | 'PIX' | 'CREDIT_CARD'
+    retrying: boolean
+  } | null
+  can_schedule?: boolean
+  billing_today?: string | null
   paid_until: string | null
   cutoff: string | null
   balance: number

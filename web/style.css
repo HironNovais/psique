@@ -303,6 +303,9 @@ dialog {
   box-shadow: var(--modal);
   text-align: center;
 }
+.loginCredentials:not([hidden]) {
+  display: contents;
+}
 .login a {
   justify-content: center;
   display: flex;

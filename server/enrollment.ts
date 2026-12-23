@@ -91,11 +91,14 @@ export function enrollmentRoutes(
       if (!(await tx.query('SELECT FROM organizations WHERE id=$1 AND active', [org])).rowCount)
         throw Object.assign(new Error('Consultório indisponível'), { statusCode: 403 })
       await requireOwner(tx, org, req, false)
+      if ((await tx.query(
+        "SELECT FROM platform_renewals WHERE psychologist_id=$1 AND state='scheduled'", [org],
+      )).rowCount) return false
       if (data.due !== today()) return false
       const observed = await price(tx, clock())
       if (!observed || observed.version !== data.version || observed.cents !== data.cents)
         return false
-      const proof = await inspectRetirement(tx, org, provider, data.due, data.previous)
+      const proof = await inspectRetirement(tx, org, provider, data.due, data.previous, clock())
       if (!proof || proof === 'unavailable') return proof
       // Nenhuma chamada externa após adquirir os locks de agenda/preço.
       if (!(await lockOffice(tx, org)))

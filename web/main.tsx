@@ -315,18 +315,34 @@ function Landing() {
 }
 
 function Login() {
-  const form = useForm('login', () =>
-    location.replace(location.search === '?destino=assinatura' ? '/painel/assinatura' : '/painel'),
+  const [verify, setVerify] = useState(false)
+  const form = useForm(
+    'login',
+    () => location.replace(location.search === '?destino=assinatura' ? '/painel/assinatura' : '/painel'),
+    'POST',
+    {},
+    ({ code, message }) => {
+      if (code === 'factor_required') {
+        setVerify(true)
+        return ''
+      }
+      if (code === 'unauthenticated') setVerify(false)
+      return message
+    },
   )
   return (
     <main className="center public">
       <div className="card login">
         <Brand />
         <div>
-          <h1>Área profissional</h1>
-          <p>Acesso para profissionais, equipe e Super Admin.</p>
+          <h1>{verify ? 'Verificação em duas etapas' : 'Área profissional'}</h1>
+          <p>
+            {verify
+              ? 'Use o código do aplicativo autenticador ou um código de recuperação.'
+              : 'Acesso para profissionais, equipe e Super Admin.'}
+          </p>
         </div>
-        {(location.search === '?expirada' || location.search === '?destino=assinatura') && (
+        {!verify && (location.search === '?expirada' || location.search === '?destino=assinatura') && (
           <p role="status" className="notice">
             <LockKeyhole />
             {location.search === '?expirada'
@@ -334,23 +350,36 @@ function Login() {
               : 'Entre para continuar.'}
           </p>
         )}
-        <form noValidate onSubmit={form.submit}>
-          {form.field('email', 'E-mail', { type: 'email', autoComplete: 'username' })}
-          {form.field('password', 'Senha', { type: 'password', autoComplete: 'current-password' })}
-          {form.field('factor', 'Código de dois fatores (se ativado)', {
-            required: false,
+        <form noValidate={!verify} onSubmit={form.submit}>
+          <div hidden={verify} className="loginCredentials">
+            {form.field('email', 'E-mail', {
+              type: 'email', autoComplete: 'username', readOnly: form.pending || verify,
+            })}
+            {form.field('password', 'Senha', {
+              type: 'password', autoComplete: 'current-password', readOnly: form.pending || verify,
+            })}
+          </div>
+          {verify && form.field('factor', 'Código de verificação', {
+            autoFocus: true,
             autoComplete: 'one-time-code',
-            placeholder: 'Código do app ou de recuperação',
+            maxLength: 40,
+            readOnly: form.pending,
           })}
           <Feedback error={form.error} />
           <button className="primary" disabled={form.pending}>
-            {form.pending ? 'Entrando…' : 'Entrar'}
+            {form.pending ? 'Entrando…' : verify ? 'Confirmar código' : 'Entrar'}
             <ArrowRight />
           </button>
         </form>
-        <a href="/cadastro">Criar meu consultório</a>
-        <a href="/recuperar">Esqueci minha senha</a>
-        <a href="/">Voltar ao início</a>
+        {verify ? (
+          <a href={location.pathname + location.search}>Voltar ao login</a>
+        ) : (
+          <>
+            <a href="/cadastro">Criar meu consultório</a>
+            <a href="/recuperar">Esqueci minha senha</a>
+            <a href="/">Voltar ao início</a>
+          </>
+        )}
       </div>
     </main>
   )

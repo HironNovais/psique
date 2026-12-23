@@ -9,13 +9,14 @@ import { asaas, Refused } from '../server/asaas.ts'
 import { initialize } from '../server/db.ts'
 import { tokenHash } from '../server/auth.ts'
 import { syncBilling } from '../server/billing.ts'
+import { dueRenewals } from '../server/renewal.ts'
 
 async function setup(t: TestContext, independent?: ReturnType<typeof fakeReceiver>) {
   let now = '2032-01-31T12:00Z'
   const fake = fakePlatform(),
     p = fake.provider
   if (independent) p.walletForSeparation = independent.platform.walletForSeparation
-  const { app, admin, db } = await fixture(t, false, () => new Date(now), null, p, undefined, {
+  const { app, admin, db, payerTag } = await fixture(t, false, () => new Date(now), null, p, undefined, {
     receiver: independent?.receiver,
   })
   const a = await seedOffice(db, 'a@example.test', '22/1111')
@@ -100,11 +101,189 @@ async function setup(t: TestContext, independent?: ReturnType<typeof fakeReceive
     sync,
     info,
     event,
+    tick: () => syncBilling(db,p,()=>new Date(now),payerTag),
+    prepare: () => dueRenewals(db,p,()=>new Date(now),payerTag),
     at: (s: string) => {
       now = s
     },
   }
 }
+async function paidAndStopped(t: TestContext) {
+  const f = await setup(t)
+  assert.equal((await f.buy('BOLETO')).statusCode, 201)
+  const invoice = f.fake.invoices.get('sub_test1')![0]
+  invoice.status = 'RECEIVED'
+  assert.ok(await f.sync())
+  assert.equal((await f.stop(await f.info())).statusCode, 200)
+  const old = await f.info()
+  assert.equal(old.can_schedule, true)
+  assert.equal(old.paid_until, '2032-02-29')
+  const data = {
+    id: randomUUID(), ticket: old.ticket, method: 'BOLETO', version: 1, cents: 9200,
+    due: old.paid_until, consent: 'renew-monthly-v1',
+  }
+  return { ...f, data, invoice, schedule: () => f.send('subscription/renewal', data) }
+}
+
+test('Reativação por boleto preserva a competência, ignora avulso e emite uma vez no vencimento', async (t) => {
+  const f = await paidAndStopped(t)
+  const { send, data, fake, tick, info } = f
+  const route = 'subscription/renewal'
+  for (const change of [{ due: '2032-01-31' }, { cents: 1 }, { due: '2032-03-01' }])
+    assert.equal((await send(route, { ...data, ...change })).statusCode, 409)
+  assert.equal((await send(route, data, 'b')).statusCode, 409)
+  const attempts = await Promise.all([f.schedule(), f.schedule()])
+  for (const response of attempts) assert.equal(response.statusCode, 200, response.body)
+  assert.equal((await send(route, { ...data, id: randomUUID() })).statusCode, 409)
+  assert.equal((await info()).renewal?.id, data.id)
+  assert.equal((await info('b')).renewal, null)
+  assert.equal((await send(route + '/start', { id: data.id })).statusCode, 409)
+  f.at('2032-02-29T02:59:59.999Z')
+  await tick()
+  assert.equal(fake.control.subscriptions, 1)
+  assert.equal((await info()).billing_blocked, false)
+  f.at('2032-02-29T03:00Z')
+  assert.equal((await f.buy('BOLETO', data.ticket!)).statusCode, 409)
+  fake.control.loseSubscription = true
+  await Promise.all([tick(), tick()])
+  assert.equal(fake.control.subscriptions, 2)
+  assert.equal(fake.control.customers, 1)
+  assert.equal(fake.subscriptions.get('sub_test2')?.nextDueDate, data.due)
+  assert.equal(fake.subscriptions.get('sub_test2')?.billingType, 'BOLETO')
+  assert.ok(await f.sync())
+  assert.equal(fake.control.subscriptions, 2)
+  const bill = fake.invoices.get('sub_test2')![0]
+  const avulso = { ...bill, id: 'pay_avulso', subscription: undefined, status: 'RECEIVED' }
+  assert.equal((await f.event('evt_avulso','PAYMENT_RECEIVED',{payment: avulso})).statusCode, 200)
+  assert.equal((await f.db.query("SELECT FROM platform_events WHERE event_id='evt_avulso'")).rowCount, 0)
+  assert.ok(await f.sync())
+  const waiting = await info()
+  assert.equal(waiting.renewal, null)
+  assert.equal(waiting.converted, false)
+  assert.equal(waiting.paid_until, null)
+  assert.equal(waiting.invoices.length, 2)
+  assert.equal(waiting.invoices.filter(i => i.previous && i.state === 'paid').length, 1)
+  bill.status = 'RECEIVED'
+  bill.billingType = 'PIX'
+  assert.ok(await f.sync())
+  const paid = await info()
+  assert.equal(paid.method, 'BOLETO')
+  assert.equal(paid.converted, true)
+  assert.equal(paid.paid_until, '2032-03-29')
+  assert.equal((await f.db.query('SELECT FROM platform_conversions')).rowCount, 2)
+})
+
+test('Reativação exige novo aceite após desistência e não emite com extrato divergente', async (t) => {
+  const f = await paidAndStopped(t)
+  const { data, send, schedule, tick, info } = f
+  assert.equal((await schedule()).statusCode, 200)
+  const cancel = 'subscription/renewal/cancel'
+  assert.equal((await send(cancel, {id:data.id}, 'b')).statusCode, 409)
+  assert.equal((await send(cancel, {id:data.id})).statusCode, 200)
+  assert.equal((await schedule()).statusCode, 409)
+  assert.equal((await info()).billing_blocked, false)
+  data.id = randomUUID()
+  assert.equal((await schedule()).statusCode, 200)
+  f.at('2032-02-29T03:00Z')
+  f.invoice.status = 'REFUNDED'
+  await tick()
+  assert.ok((await info()).renewal?.retrying)
+  assert.equal(f.fake.control.subscriptions, 1)
+  f.invoice.status = 'RECEIVED'
+  f.at('2032-03-01T03:00Z')
+  await tick()
+  assert.equal(f.fake.control.subscriptions, 1)
+  assert.equal((await send(cancel, {id:data.id})).statusCode, 200)
+  assert.equal((await info()).renewable, true)
+})
+
+test('Reativação interrompida antes do envio libera nova proposta sem cobrar data passada', async (t) => {
+  const f = await paidAndStopped(t)
+  assert.equal((await f.schedule()).statusCode, 200)
+  f.at('2032-02-29T03:00Z')
+  await f.prepare()
+  assert.equal((await f.info()).phase, 'prepared')
+  f.at('2032-03-01T03:00Z')
+  await f.tick()
+  assert.equal(f.fake.control.subscriptions, 1)
+  assert.equal((await f.info()).phase, null)
+  assert.equal((await f.buy('BOLETO')).statusCode, 201)
+  assert.equal(f.fake.subscriptions.get('sub_test2')!.nextDueDate, '2032-03-01')
+})
+
+test('Reativação por cartão requer o titular no vencimento e pagamento vinculado ao checkout', async (t) => {
+  const f = await paidAndStopped(t)
+  f.data.method = 'CREDIT_CARD'
+  assert.equal((await f.schedule()).statusCode, 200)
+  f.at('2032-02-29T03:00Z')
+  await f.tick()
+  assert.equal(f.fake.sessions.size, 0)
+  const start = () => f.send('subscription/renewal/start', {id:f.data.id})
+  assert.equal((await start()).statusCode, 200)
+  assert.equal((await start()).statusCode, 409)
+  const id = (await f.info()).checkout!
+  assert.ok(id)
+  assert.equal(f.fake.sessions.size, 1)
+  await f.event('evt_solo','PAYMENT_RECEIVED',{payment:{id:'pay_solo',customer:f.invoice.customer,checkoutSession:id}})
+  assert.equal((await f.db.query('SELECT FROM checkout_events')).rowCount, 0)
+  const payment = await f.fake.complete(id)
+  payment.status='CONFIRMED'
+  assert.ok(await f.sync())
+  assert.equal((await f.info()).converted,true)
+})
+
+test('Reativação de boleto legado mantém o cliente, ignora outro ambiente e respeita o fuso da contratação', async (t) => {
+  const f = await setup(t)
+  f.at('2032-12-22T12:00Z')
+  const ref = 'legacy-paid-boleto'
+  const customer = await f.p.customer(ref,'Titular teste','12345678909')
+  const id = await f.p.subscribe({ reference:ref, customer, cents:9200, due:'2032-12-22', method:'BOLETO' })
+  await f.db.query(`INSERT INTO platform_subscriptions(psychologist_id,reference,environment,customer_id,subscription_id,cents,first_due,phase,status,billing_zone)
+    VALUES ($1,$2,'sandbox',$3,$4,9200,'2032-12-22','linked','ACTIVE','America/Manaus')`,
+    [f.a.psychologist_id,ref,customer,id])
+  f.fake.invoices.get(id)![0].status='RECEIVED'
+  assert.ok(await f.sync())
+  assert.equal((await f.stop(await f.info())).statusCode,200)
+  const old = await f.info()
+  const request = {id: randomUUID(), ticket:old.ticket, method:'BOLETO', version:1, cents:9200, due:'2033-01-22', consent:'renew-monthly-v1'}
+  assert.equal((await f.send('subscription/renewal', request)).statusCode,200)
+  f.at('2033-01-22T03:59:59Z')
+  await f.tick()
+  assert.equal(f.fake.control.subscriptions,1)
+  f.at('2033-01-22T04:00Z')
+  await syncBilling(f.db,{...f.p,mode:'production'},()=>new Date('2033-01-22T04:00Z'))
+  assert.equal(f.fake.control.subscriptions,1)
+  await f.tick()
+  assert.equal(f.fake.control.subscriptions,2)
+  const next=f.fake.subscriptions.get('sub_test2')!
+  assert.equal(next.customer,customer)
+  assert.equal(next.nextDueDate,'2033-01-22')
+  assert.equal((await f.info()).converted,false)
+  f.fake.invoices.get('sub_test2')![0].status='RECEIVED'
+  assert.ok(await f.sync())
+  assert.equal((await f.info()).paid_until,'2033-02-22')
+})
+
+test('Reativação suspensa ou com pagador alterado não cria recorrência até nova conferência',async t=>{
+  const f=await paidAndStopped(t)
+  assert.equal((await f.schedule()).statusCode,200)
+  f.at('2032-02-29T03:00Z')
+  await f.db.query('UPDATE organizations SET active=false WHERE id=$1',[f.a.psychologist_id])
+  await f.tick()
+  assert.equal(f.fake.control.subscriptions,1)
+  await f.db.query('UPDATE organizations SET active=true WHERE id=$1',[f.a.psychologist_id])
+  const payer=[...f.fake.customers.values()][0]
+  const old=payer.email
+  payer.email='outro@example.test'
+  f.at('2032-02-29T03:06Z')
+  await f.tick()
+  assert.equal(f.fake.control.subscriptions,1)
+  payer.email=old
+  f.at('2032-02-29T03:12Z')
+  await f.tick()
+  assert.equal(f.fake.control.subscriptions,2)
+})
+
 test('Encerramento concorrente, fim de mês, dívida, portal e recontratação em outra modalidade', async (t) => {
   const independent = fakeReceiver()
   const transport = invoices(independent)

@@ -243,14 +243,15 @@ export async function createApp(
   registerVerificationRoutes(app, db, clock)
   app.post('/api/login', limits(10), async (req, reply) => {
     const data = staffLogin.parse(req.body)
-    const token = await login(db, data.email, data.password, data.factor, delivery.key, clock())
-    if (!token)
-      return reply
-        .code(401)
-        .send({
-          message:
-            'Confira o e-mail, senha e, se ativado, o código de dois fatores ou de recuperação.',
-        })
+    const result = await login(db, data.email, data.password, data.factor, delivery.key, clock())
+    if (!result) return reply.code(401).send({ message: 'Confira o e-mail e a senha.' })
+    if (result.factorRequired)
+      return reply.code(401).send({
+        code: 'factor_required',
+        message: 'Informe o código do aplicativo ou um código de recuperação.',
+        ...(data.factor && { fields: { factor: ['Código inválido ou já utilizado. Tente outro.'] } }),
+      })
+    const { token } = result
     await db.query('DELETE FROM sessions WHERE expires_at<=now() OR token_hash=$1', [
       tokenHash(req.cookies.psique ?? ''),
     ])
