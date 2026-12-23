@@ -127,3 +127,7 @@ Hiron também propôs a [descoberta pública de profissionais](../expansao/DIRET
 Reproduzir estritamente [prontuario-psique-compacto.html](../design/prontuario-psique-compacto.html). Manter a densidade compacta, as quatro abas, o histórico por consulta e a comparação por campo. Incluir relatos livres condicionais e independentes para alergias e medicamentos. Permitir Declaração, Relatório e Atestado em conjunto. Eliminar a dupla entrada da etapa, vincular a situação ao objetivo principal e pedir motivo de encerramento apenas quando a conduta for encerrar. Avaliar a densidade com Hiron na homologação, sem redesenho preventivo.
 
 A autorização limita-se ao registro individual de Psicologia com persistência, sigilo e testes. Permanecem bloqueados equipe multiprofissional, outros prontuários, emissão de documentos e expansão do ERP. A referência é fictícia. Esta decisão não inicia uma sessão automática, não homologa telas nem libera produção.
+
+### Correções da auditoria de 36ffeab
+
+**23/12/2026 · Decisão de Hiron.** Corrigir integralmente os [achados da auditoria](../AUDITORIA_PRONTUARIO.md) dentro do prontuário psicológico individual. Preservar o layout e o HTML aprovados. Reproduzir os [cinco testes](../../tests/clinical-integrity.test.ts), ampliar a cobertura dos demais cenários e integrar a suíte ao comando geral ao corrigir as falhas. As linhas 6, 7 e 19 permanecem sem homologação. Nenhuma expansão do ERP foi autorizada.

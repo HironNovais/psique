@@ -1,5 +1,7 @@
 # Prontuário psicológico individual do Psique
 
+**Correções de 23/12/2026.** A [auditoria do prontuário](AUDITORIA_PRONTUARIO.md) complementa este contrato com regras de concorrência entre consultas, consistência com a agenda, preservação histórica e critérios de regressão. A referência visual permanece inalterada.
+
 **Decisão de 23/12/2026 · MVP · profissional de Psicologia.** A [seção 12 das decisões](context/OWNER_SETUP.md#12-prontuário-psicológico-individual) autoriza esta entrega. O andamento pertence exclusivamente às linhas 6, 7 e 19 do [MVP](MVP.md). Este documento especifica comportamento e aceite.
 
 ## Referência obrigatória

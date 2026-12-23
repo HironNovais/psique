@@ -1,6 +1,6 @@
 # Homologação do Psique
 
-**Roteiro adicional · 23/12/2026 · linhas 6, 7 e 19.** Seguir a [demonstração e os cenários do prontuário](PRONTUARIO_PSICOLOGICO.md#demonstração-e-critérios-de-aceite) com dados fictícios no HTML e na aplicação. Conferir legibilidade, densidade e preenchimento durante uma sessão em desktop e celular. Testar sigilo também com perfis sem permissão. Registrar diferenças antes de propor mudanças. Antes do uso real, resolver os [requisitos de sigilo e custódia](PRONTUARIO_PSICOLOGICO.md#sigilo-e-limites).
+**Roteiro adicional · 23/12/2026 · linhas 6, 7 e 19.** Seguir a [demonstração e os cenários do prontuário](PRONTUARIO_PSICOLOGICO.md#demonstração-e-critérios-de-aceite) com dados fictícios no HTML e na aplicação. Conferir legibilidade, densidade e preenchimento durante uma sessão em desktop e celular. Testar sigilo também com perfis sem permissão. Repetir os [cenários da auditoria](AUDITORIA_PRONTUARIO.md), em especial anamnese concorrente, reagendamento, cancelamento e término de horário. Registrar diferenças sem alterar o layout. Antes do uso real, resolver os [requisitos de sigilo e custódia](PRONTUARIO_PSICOLOGICO.md#sigilo-e-limites).
 
 O [checklist único](MVP.md) mantém as 21 linhas do [PDF](MVP.pdf). Este roteiro descreve como repetir os testes e obter o aceite de Hiron segundo as [decisões aprovadas](context/OWNER_SETUP.md). Uma simulação local, uma resposta do provedor e uma entrega na caixa de entrada são evidências diferentes.
 

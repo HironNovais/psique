@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "start": "node --env-file-if-exists=.env server/start.ts",
     "test": "node --env-file-if-exists=.env --test tests/clinical-record.test.ts tests/admin-page.test.ts tests/portal-paging.test.ts tests/appointment-overlap.test.ts tests/runtime-health.test.ts tests/inbox-pagination.test.ts tests/migrations.test.ts tests/domains.test.ts tests/verification.test.ts tests/profile.test.ts tests/export.test.ts tests/api.test.ts tests/care.test.ts tests/hours.test.ts tests/preferences.test.ts tests/signup.test.ts tests/team.test.ts tests/organizations.test.ts tests/leads.test.ts tests/google.test.ts tests/billing.test.ts tests/lifecycle.test.ts tests/pricing.test.ts tests/notifications.test.ts tests/integration-regression.test.ts tests/charges.test.ts tests/receiver.test.ts tests/mail.test.ts tests/zoho.test.ts",
+    "test:clinical-integrity": "node --test tests/clinical-integrity.test.ts",
     "test:restore": "node --env-file-if-exists=.env --test tests/restore.ts",
     "test:browser": "npm run build && node --env-file-if-exists=.env --test tests/browser.test.ts tests/clinical-browser.test.ts"
   },

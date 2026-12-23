@@ -1,6 +1,6 @@
 # Retomada do Psique
 
-**23/12/2026 · nova entrega do MVP.** Ao retomar, ler a [seção 12](OWNER_SETUP.md#12-prontuário-psicológico-individual), o contrato do [prontuário psicológico individual](../PRONTUARIO_PSICOLOGICO.md) e abrir [prontuario-psique-compacto.html](../design/prontuario-psique-compacto.html). Conferir as linhas 6, 7 e 19 antes de concluir que só resta homologação. O exemplo de equipe do arquivo histórico permanece excluído.
+**23/12/2026 · nova entrega do MVP.** Ao retomar, ler a [seção 12](OWNER_SETUP.md#12-prontuário-psicológico-individual), o contrato do [prontuário psicológico individual](../PRONTUARIO_PSICOLOGICO.md) e abrir [prontuario-psique-compacto.html](../design/prontuario-psique-compacto.html). Ler a [auditoria de 36ffeab](../AUDITORIA_PRONTUARIO.md) e reproduzir `npm run test:clinical-integrity` em PostgreSQL descartável. Conferir as linhas 6, 7 e 19 antes de concluir que só resta homologação. O exemplo de equipe do arquivo histórico permanece excluído.
 
 1. Confirme que está em `HironNovais/psique` na única branch de trabalho, `main`. Confira a revisão atual e o estado local. Leia [AGENTS.md](../../AGENTS.md).
 2. Abra o [checklist](../MVP.md). Consulte o [PDF](../MVP.pdf) como base histórica e as [decisões aprovadas](OWNER_SETUP.md), que prevalecem em caso de divergência. A página 1 traz o modelo, o mapa dos quatro perfis e a primeira frente. A página 2 completa as frentes e traz três pontos de atenção.

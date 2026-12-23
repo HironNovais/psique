@@ -1,6 +1,6 @@
 # DOT · desenvolvimento do MVP do Psique
 
-**Missão de 23/12/2026.** Implementar o [prontuário psicológico individual](../PRONTUARIO_PSICOLOGICO.md) conforme a [seção 12](OWNER_SETUP.md#12-prontuário-psicológico-individual). Exigir [prontuario-psique-compacto.html](../design/prontuario-psique-compacto.html) como referência visual obrigatória em toda tarefa dessa tela. As entregas anteriores não incluem esta ampliação. Não iniciar ERP, equipe ou novas especialidades.
+**Missão de 23/12/2026.** Implementar o [prontuário psicológico individual](../PRONTUARIO_PSICOLOGICO.md) conforme a [seção 12](OWNER_SETUP.md#12-prontuário-psicológico-individual). Exigir [prontuario-psique-compacto.html](../design/prontuario-psique-compacto.html) como referência visual obrigatória em toda tarefa dessa tela. A primeira implementação está em 36ffeab. Antes de concluir, aplicar a [auditoria do prontuário](../AUDITORIA_PRONTUARIO.md) e comprovar a correção dos cinco testes e dos demais cenários, sem alterar o layout aprovado. Não iniciar ERP, equipe ou novas especialidades.
 
 O proprietário escolheu o DOT (Coruja) para implementar o MVP inteiro de `HironNovais/psique` na `main`. **Retomada autorizada por Hiron em 21/12/2026.** O escopo é o [PDF](../MVP.pdf), incluindo o mapa de telas, as seis frentes e os três pontos de atenção, acrescido das [decisões aprovadas](OWNER_SETUP.md), que prevalecem sobre regras anteriores divergentes. Use o [checklist](../MVP.md) para acompanhar a execução. A presença deste arquivo não inicia uma sessão.
 
