@@ -17,9 +17,17 @@ O [padrão de engenharia](ENGENHARIA_SAAS.md) define os testes por risco e o for
 
 ## Evidência das novas implementações
 
-Desde o próximo incremento, aplicar o [método obrigatório de engenharia](ENGENHARIA_SAAS.md#método-obrigatório-para-novas-implementações). Para cada regra, distinguir resultado previsto antes do código, comportamento na base e resultado observado após a mudança. Registrar o teste, SHA, ator, estado persistido, efeitos proibidos que permaneceram ausentes, evidência de isolamento e revisão aplicável. Em refatoração, demonstrar preservação do comportamento. Em correção, demonstrar a falha original e o sucesso do mesmo cenário. Incluir as transições entre módulos e a recuperação quando pertinentes.
+Aplicar o [método obrigatório de engenharia](ENGENHARIA_SAAS.md#método-obrigatório-para-novas-implementações). Para cada regra, distinguir resultado previsto antes do código, comportamento na base e resultado observado após a mudança. Registrar o teste, SHA, ator, estado persistido, efeitos proibidos que permaneceram ausentes, evidência de isolamento e revisão aplicável. Em refatoração, demonstrar preservação do comportamento. Em correção, demonstrar a falha original e o sucesso do mesmo cenário. Incluir as transições entre módulos e a recuperação quando pertinentes.
 
 O revisor confronta as evidências com a regra de negócio e procura um contraexemplo fora dos testes do autor. Registrar o que foi verificado de forma independente e o que permaneceu sem confirmação. Uma regra sem prova não recebe o estado de testada. Manter a evidência no item existente do [MVP](MVP.md), sem outra fila ou alteração de homologação.
+
+### Registro mínimo no item existente
+
+- Indicar fonte e regra, risco, SHA de base, operação e perfil, dados sintéticos, resultado esperado, observado antes e depois, teste e comando. Para a recusa, descrever qual efeito não ocorreu e como foi conferido. Para algo sensível, identificar as duas revisões, o que o revisor tentou invalidar e o que continua sem prova.
+- Separar revisão estática, PostgreSQL, navegador, restauração, provedor simulado e homologação externa. Mostrar totais por execução, falhas, casos ignorados ou pendentes e limitações. Não somar rodadas sobrepostas. Informar recuperação, riscos residuais e como reproduzir sem dados privados. No retorno ao solicitante incluir o SHA remoto confirmado após o envio.
+- Aplicar a [decisão de publicação](ENGENHARIA_SAAS.md#decisão-de-publicação). Teste que falhou, não foi selecionado, foi ignorado ou passou apenas após alterar a expectativa de negócio não demonstra aceite. Uma falha intermitente precisa de investigação. Mostrar o que resta para homologar sem transformar volume de testes em percentual de conclusão.
+
+**Exemplo de revisão, sem valor de execução.** Se a secretaria recebe recusa ao reagendar, confirme que ela conseguiria reagendar outra consulta equivalente sem evolução. Na consulta protegida verifique o conflito específico, mesmos ID, horário, vínculo e revisão, sem efeitos de calendário, cobrança ou envio. Repita com a operação inversa. Uma recusa por falta de login deixaria a regra clínica sem prova.
 
 ## O que demonstrar por frente
 

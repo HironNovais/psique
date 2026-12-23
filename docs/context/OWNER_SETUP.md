@@ -134,6 +134,10 @@ A autorização limita-se ao registro individual de Psicologia com persistência
 
 ## 13. Metodologia de engenharia
 
-**23/12/2026 · Decisão permanente de Hiron.** ChatGPT, Coruja e demais executores e revisores devem aplicar o [método obrigatório de engenharia](../ENGENHARIA_SAAS.md#método-obrigatório-para-novas-implementações) em toda implementação iniciada a partir do próximo incremento, inclusive correções de defeitos. A obrigação começa na análise da ideia e na preparação do prompt. A entrega precisa ligar cada regra de negócio a cenários definidos de antemão, testes executados e efeitos observados.
+**23/12/2026 · Decisão permanente de Hiron.** ChatGPT, Coruja e demais executores e revisores devem aplicar o [método obrigatório de engenharia](../ENGENHARIA_SAAS.md#método-obrigatório-para-novas-implementações) em cada implementação iniciada após a adoção da regra em `3337c00`, inclusive correções de defeitos. O Codex segue a mesma regra, diretamente ou por delegação. A obrigação começa na análise da ideia e na preparação do prompt. A entrega precisa ligar cada regra de negócio a cenários definidos de antemão, testes executados e efeitos observados.
 
-Manter a rodada em curso sem interrupção, reinício ou replanejamento retroativo. A decisão não aciona o Coruja, não reabre trabalho encerrado, não autoriza nenhuma etapa do ERP e não muda a referência visual nem a autoridade de Hiron sobre a homologação. O [MVP](../MVP.md) continua como único registro de andamento.
+A exceção de transição preserva exclusivamente a rodada que já estava em andamento em 23/12/2026 na adoção da regra, até seu encerramento. Não interromper, reiniciar nem exigir reconstrução retroativa. Retomar a leitura das instruções em cada nova tarefa. Uma sessão nova não renova a exceção.
+
+O [guia de engenharia](../ENGENHARIA_SAAS.md#classificação-pelo-efeito) detalha como aplicar a decisão conforme o risco. O [aceite](../ACEITE.md#evidência-das-novas-implementações) define como comprovar cada resultado. A missão integral autorizada na seção 8 continua válida para o Coruja quando acionado. Uma análise, instrução ao Codex ou entrega de documentação respeita o recorte do pedido vigente.
+
+A decisão não aciona o Coruja, não reabre trabalho encerrado, não autoriza nenhuma etapa do ERP e não muda a referência visual nem a autoridade de Hiron sobre a homologação. O [MVP](../MVP.md) continua como único registro de andamento.
