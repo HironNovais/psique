@@ -16,7 +16,7 @@
   gap: 12px;
 }
 .runtimeHealthWorker {
-  border: 1px solid var(--border, #e7e2f4);
+  border: 1px solid var(--border, #cdd3dc);
   border-radius: 12px;
   padding: 12px;
   min-width: 0;

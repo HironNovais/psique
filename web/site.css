@@ -67,7 +67,7 @@
   inset: 0;
   z-index: -1;
   border-radius: 48% 52% 58% 42% / 55% 62% 38% 45%;
-  background: linear-gradient(130deg, #e9e2ff, #c9bbff);
+  background: linear-gradient(130deg, var(--soft), var(--line));
   transform: rotate(-5deg);
 }
 .paper {
@@ -75,7 +75,7 @@
   max-width: 356px;
   transform: rotate(-4deg);
   background: white;
-  box-shadow: 0 26px 48px -20px #4125944a;
+  box-shadow: 0 26px 48px -20px #20252d38;
   border-radius: 22px;
   display: grid;
   gap: 15px;
@@ -111,7 +111,7 @@
   border-radius: 12px;
   padding: 14px 12px;
   background: var(--soft);
-  color: var(--dark);
+  color: var(--ink);
   font-weight: 600;
 }
 .slot:last-child {
@@ -164,9 +164,10 @@
   gap: 32px;
   justify-content: space-between;
   border-radius: 20px;
-  background: linear-gradient(115deg, #5330c6, #6d4afa);
+  background: white;
   padding: 32px;
-  color: white;
+  color: var(--ink);
+  box-shadow: var(--shadow);
 }
 .sitePlan h2,
 .site .hero h2 {
@@ -174,12 +175,16 @@
   margin-bottom: 12px;
 }
 .sitePlan p {
-  color: white;
+  color: var(--muted);
   max-width: 600px;
 }
 .sitePlan .button {
-  color: var(--dark);
+  background: var(--action);
+  color: white;
   flex-shrink: 0;
+}
+.sitePlan .button:hover {
+  background: var(--dark);
 }
 .site .landing {
   padding: 64px 0;

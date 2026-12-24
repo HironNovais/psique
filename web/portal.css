@@ -16,7 +16,7 @@
 }
 .requested {
   padding-top: 6px;
-  color: var(--dark);
+  color: var(--muted);
   max-width: 400px;
 }
 .requested strong {
@@ -54,7 +54,7 @@
   line-height: 1.65;
 }
 .public input[readonly] {
-  background: #f7f5ff;
+  background: var(--canvas);
   color: var(--muted);
 }
 .portal .page main {
@@ -106,10 +106,10 @@
 }
 .welcome {
   border-radius: 20px;
-  background: linear-gradient(115deg, var(--dark), var(--action));
-  color: white;
+  background: white;
+  color: var(--ink);
   padding: 24px 30px;
-  box-shadow: var(--glow);
+  box-shadow: var(--shadow);
 }
 .welcome .eyebrow,
 .careProvider,
@@ -121,9 +121,6 @@
   align-items: center;
   gap: 8px;
 }
-.welcome .eyebrow {
-  color: white;
-}
 .portal .welcome h1 {
   font-size: 30px;
   line-height: 1.2;
@@ -133,14 +130,14 @@
   gap: 4px 10px;
   width: fit-content;
   font-size: 12px;
-  border: 1px solid #ffffff47;
-  background: #1e134620;
+  border: 1px solid var(--line);
+  background: var(--canvas);
   padding: 8px 14px;
   border-radius: 12px;
   margin-block: 16px;
 }
 .welcome p {
-  color: white;
+  color: var(--muted);
   font-style: italic;
   font-size: 13px;
 }
@@ -239,9 +236,7 @@
   height: 20px;
 }
 .sessionHighlight {
-  background: var(--dark);
-  border-color: transparent;
-  color: white;
+  color: var(--ink);
   padding: 24px;
 }
 .sessionHighlight h3 {
@@ -250,7 +245,7 @@
   margin-bottom: 10px;
 }
 .sessionHighlight p {
-  color: white;
+  color: var(--muted);
   margin-top: 10px;
 }
 .sessionMeta,
@@ -264,15 +259,8 @@
   justify-content: space-between;
 }
 .nextActions button {
-  background: transparent;
-  border-color: #ffffff80;
-  color: white;
-}
-.nextActions button:hover {
-  background: #ffffff20;
-}
-.nextActions button:focus-visible {
-  outline-color: white;
+  border-color: var(--border);
+  color: var(--dark);
 }
 .activities > .row {
   padding: 14px 20px;
@@ -335,7 +323,7 @@
 }
 .portal button:disabled {
   cursor: not-allowed;
-  color: var(--dark);
+  color: var(--muted);
   opacity: 1;
   background: white;
   border-color: var(--border);
@@ -356,7 +344,7 @@
   border-radius: 10px;
 }
 .portal .sessionActions button:disabled {
-  background: #f7f5ff;
+  background: var(--canvas);
 }
 .portalProfile {
   display: grid;
@@ -373,7 +361,7 @@
   padding: 6px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #f7f5ff;
+  background: var(--canvas);
   color: var(--muted);
 }
 .portalProfile .avatar {
@@ -502,16 +490,8 @@
   font-size: 12px;
   color: var(--muted);
 }
-.nextActions .callNotice {
-  color: white;
-}
 .nextActions .joinMeeting {
-  background: white;
-  color: var(--dark);
   padding-inline: 20px;
-}
-.nextActions .joinMeeting:focus-visible {
-  outline-color: white;
 }
 .portal .sessionActions .joinMeeting {
   font-size: 12px;

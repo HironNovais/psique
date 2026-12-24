@@ -38,7 +38,7 @@ dialog .recordForm fieldset[hidden] {
   flex-direction: column;
   gap: 6px;
   padding: 20px 12px;
-  background: #faf9ff;
+  background: var(--canvas);
   border-right: 1px solid var(--line);
   border-radius: 14px 0 0 14px;
 }
@@ -83,7 +83,7 @@ dialog .recordForm fieldset[hidden] {
   min-width: 0;
 }
 .recordForm input[readonly] {
-  background: #f7f6fa;
+  background: var(--canvas);
   color: var(--muted);
 }
 .recordForm .actions {

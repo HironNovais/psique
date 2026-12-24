@@ -2,17 +2,17 @@
   "painel": {
     "mode": "light-lilac",
     "colors": {
-      "background": "#F7F5FF",
+      "background": "#F6F7F9",
       "surface": "#FFFFFF",
-      "border": "#E7E2F7",
+      "border": "#E1E5EA",
       "primary": "#7C5CFA",
       "hover": "#6543E8",
-      "soft": "#EFEAFE",
-      "primaryBorder": "#D9CFFC",
+      "soft": "#F1F3F5",
+      "primaryBorder": "#CDD3DC",
       "text": {
-        "primary": "#1E1B2E",
-        "muted": "#5D5875",
-        "light": "#8F8AA6"
+        "primary": "#20252D",
+        "muted": "#525D6D",
+        "light": "#616B7A"
       },
       "status": {
         "paid": {
@@ -28,7 +28,7 @@
           "text": "#E11D48"
         }
       },
-      "subtle": "#F4F1FF"
+      "subtle": "#F6F7F9"
     },
     "typography": {
       "family": "Plus Jakarta Sans, Inter, system-ui, sans-serif",
@@ -45,26 +45,26 @@
       "pill": "9999px"
     },
     "shadows": {
-      "card": "0 1px 3px rgba(30, 27, 46, 0.04), 0 1px 2px rgba(30, 27, 46, 0.02)",
-      "card-hover": "0 10px 25px -5px rgba(124, 92, 250, 0.08), 0 4px 10px -2px rgba(30, 27, 46, 0.03)",
-      "modal": "0 24px 48px -12px rgba(30, 27, 46, 0.16)",
+      "card": "0 1px 3px rgba(32, 37, 45, 0.04), 0 1px 2px rgba(32, 37, 45, 0.02)",
+      "card-hover": "0 10px 25px -5px rgba(32, 37, 45, 0.08), 0 4px 10px -2px rgba(32, 37, 45, 0.03)",
+      "modal": "0 24px 48px -12px rgba(32, 37, 45, 0.16)",
       "btn": "0 4px 14px rgba(124, 92, 250, 0.26)"
     }
   },
   "portal": {
     "mode": "light-lilac",
     "colors": {
-      "background": "#F7F5FF",
+      "background": "#F6F7F9",
       "surface": "#FFFFFF",
-      "border": "#EAE6F7",
+      "border": "#E1E5EA",
       "primary": "#7C5CFA",
       "hover": "#6A48F5",
-      "soft": "#EFEAFE",
-      "primaryBorder": "#DDD3FD",
+      "soft": "#F1F3F5",
+      "primaryBorder": "#CDD3DC",
       "text": {
-        "primary": "#1E1B2E",
-        "muted": "#646175",
-        "light": "#938FA6"
+        "primary": "#20252D",
+        "muted": "#525D6D",
+        "light": "#616B7A"
       },
       "status": {
         "paid": {
@@ -100,9 +100,9 @@
       "pill": "9999px"
     },
     "shadows": {
-      "card": "0 1px 3px rgba(30, 27, 46, 0.04), 0 1px 2px rgba(30, 27, 46, 0.02)",
-      "card-hover": "0 10px 25px -5px rgba(124, 92, 250, 0.08), 0 4px 10px -2px rgba(30, 27, 46, 0.03)",
-      "modal": "0 24px 48px -12px rgba(30, 27, 46, 0.16)",
+      "card": "0 1px 3px rgba(32, 37, 45, 0.04), 0 1px 2px rgba(32, 37, 45, 0.02)",
+      "card-hover": "0 10px 25px -5px rgba(32, 37, 45, 0.08), 0 4px 10px -2px rgba(32, 37, 45, 0.03)",
+      "modal": "0 24px 48px -12px rgba(32, 37, 45, 0.16)",
       "btn": "0 4px 14px rgba(124, 92, 250, 0.28)"
     }
   }

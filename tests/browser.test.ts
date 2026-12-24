@@ -1906,6 +1906,27 @@ test('Disponibilidade avançada, conflito de série, horário especial e revisã
   assert.deepEqual(errors, [])
 })
 
+async function assertNeutralCard(card: Locator) {
+  const { background, ratio } = await card.evaluate((el) => {
+    const style = getComputedStyle(el)
+    function luminance(color: string) {
+      const light = color.match(/\d+/g)!.map((part) => {
+        const v = Number(part) / 255
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+      })
+      return light[0] * 0.2126 + light[1] * 0.7152 + light[2] * 0.0722
+    }
+    const bg = luminance(style.backgroundColor)
+    const fg = luminance(style.color)
+    return {
+      background: style.backgroundColor,
+      ratio: (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05),
+    }
+  })
+  assert.equal(background, 'rgb(255, 255, 255)')
+  assert.ok(ratio >= 4.5, 'Contraste do texto sobre a superfície da sessão')
+}
+
 test('Aparência do consultório, contato público, portal e preferência de lembretes', async (t) => {
   const { db, app } = await fixture(t, true, () => new Date('2032-03-01T11:00Z'))
   const office = await seedOffice(db, 'exemplo@example.test', '01/9971', 'Profissional Exemplo')
@@ -1946,6 +1967,10 @@ test('Aparência do consultório, contato público, portal e preferência de lem
   const save = button('Salvar configurações')
   const brand = 'Consultório Horizonte'
   await title.waitFor()
+  assert.equal(
+    await page.locator('html').evaluate((el) => getComputedStyle(el).backgroundColor),
+    'rgb(246, 247, 249)',
+  )
   await capture(page, 'marca-padrao')
   await title.fill('Clínica '.padEnd(60, 'x'))
   await logo.setInputFiles({
@@ -1966,17 +1991,16 @@ test('Aparência do consultório, contato público, portal e preferência de lem
     .toBuffer()
   await logo.setInputFiles({ name: 'imagem.png', mimeType: 'image/png', buffer: png })
   await page.locator('.brandPreview img').first().waitFor()
-  for (const color of ['Lilás', 'Oceano', 'Floresta']) {
+  const accents = {
+    Lilás: 'rgb(101, 67, 232)',
+    Oceano: 'rgb(32, 91, 166)',
+    Floresta: 'rgb(9, 105, 85)',
+  }
+  for (const [color, accent] of Object.entries(accents)) {
     await button(color).press('Enter')
-    const swatch = page.locator('.previewSession')
-    const ratio = await swatch.evaluate((el) => {
-      const rgb = getComputedStyle(el)
-        .backgroundColor.match(/\d+/g)!
-        .map((v) => Number(v) / 255)
-      const light = rgb.map((v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)))
-      return 1.05 / (0.05 + light[0] * 0.2126 + light[1] * 0.7152 + light[2] * 0.0722)
-    })
-    assert.ok(ratio >= 4.5)
+    const preview = page.locator('.previewSession')
+    await assertNeutralCard(preview)
+    assert.equal(await preview.locator('svg').evaluate((el) => getComputedStyle(el).color), accent)
   }
   await page.getByLabel('Antecedência em minutos').fill('45')
   await save.click()
@@ -1984,6 +2008,10 @@ test('Aparência do consultório, contato público, portal e preferência de lem
   await page.reload()
   await page.getByRole('button', { name: 'Floresta', pressed: true }).waitFor()
   assert.equal(await page.getByLabel('Antecedência em minutos').inputValue(), '45')
+  assert.equal(
+    await save.evaluate((el) => getComputedStyle(el).backgroundColor),
+    accents.Floresta,
+  )
   await capture(page, 'marca-opcoes')
   await button('Abrir menu').press('Enter')
   await page.getByRole('dialog').locator('.brand').filter({ hasText: brand }).waitFor()
@@ -2082,6 +2110,8 @@ test('Início do portal reflete a agenda, o saldo e as preferências do paciente
   assert.equal(await page.getByText('Tudo em dia!').count(), 0)
   await page.getByRole('heading', { name: /11:00/ }).waitFor()
   await page.getByRole('button', { name: 'Reagendar' }).waitFor()
+  await assertNeutralCard(page.locator('.sessionHighlight'))
+  await assertNeutralCard(page.locator('.welcome'))
   await capture(page, 'inicio-portal-agenda')
   await page.getByRole('link', { name: /Histórico de sessões.*1 sessão realizada/ }).click()
   await page

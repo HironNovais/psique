@@ -1,4 +1,6 @@
-# Psique · direção visual lilás
+# Psique · superfícies neutras e destaques em lilás
+
+**24/12/2026 · [Decisão de Hiron](context/OWNER_SETUP.md#7-personalização-e-comunicações-frentes-1-2-3-e-6).** Em todas as telas, aplicar as cores abaixo sobre a composição aprovada. Preservar tipografia, medidas, espaçamentos, estados e interações, inclusive no prontuário. A diferença de cor em relação às artes históricas é intencional.
 
 **Prontuário psicológico · 23/12/2026.** Para essa superfície prevalece [prontuario-psique-compacto.html](design/prontuario-psique-compacto.html), conforme o [contrato visual e funcional](PRONTUARIO_PSICOLOGICO.md). Reproduzir a versão corrigida em densidade compacta, sem modificar as demais telas. O arquivo em `design/referencias/` preserva a versão histórica.
 
@@ -11,26 +13,27 @@ As artes orientam aparência, composição e hierarquia. O [MVP](MVP.md) determi
 | Superfície | Arte privada ou anexo equivalente | Como reconhecer a revisão |
 | --- | --- | --- |
 | Profissional | `private/design/painel.html` | Menu branco, quatro indicadores e ações Novo Cliente e Novo Agendamento |
-| Paciente | `private/design/portal.html` | Menu lateral, próxima sessão em lilás e resumo de atividades |
+| Paciente | `private/design/portal.html` | Menu lateral, destaque da próxima sessão e resumo de atividades |
 
 O diretório `private/` é local e ignorado pelo Git. Quem abrir apenas o repositório terá os [valores de design em JSON](design/lilas.json) e este guia. Para validar fidelidade, usar a arte correspondente ou capturas aprovadas. Se faltarem, registrar a comparação como pendente. Confirmar que os estilos, fontes e ícones carregaram antes de comparar.
 
 ## Identidade compartilhada
 
+Usar a cor do tema na marca, em cabeçalhos e nos botões. Reservar outros destaques para foco, seleção e indicadores funcionais. Manter neutros o fundo da página, as listas, os campos, as divisórias e os cartões de conteúdo. Ao trocar o tema ou restaurar o padrão, conferir a prévia e a tela de destino, respeitando a opção de aplicar a marca ao portal.
+
 | Elemento | Painel profissional | Portal do paciente |
 | --- | --- | --- |
-| Fundo e superfície | `#F7F5FF` e `#FFFFFF` | Iguais |
-| Ação e fundo suave | `#7C5CFA` e `#EFEAFE` | Iguais |
-| Texto principal | `#1E1B2E` | Igual |
-| Texto secundário e leve | `#5D5875` e `#8F8AA6` | `#646175` e `#938FA6` |
-| Divisória e borda lilás | `#E7E2F7` e `#D9CFFC` | `#EAE6F7` e `#DDD3FD` |
-| Interação | Hover `#6543E8` e fundo sutil `#F4F1FF` | Hover `#6A48F5` e lilás escuro `#5737D6` |
+| Fundo e superfície | `#F6F7F9` e `#FFFFFF` | Iguais |
+| Fundo suave | `#F1F3F5` | Igual |
+| Texto principal e secundário | `#20252D` e `#525D6D` | Iguais |
+| Divisória e borda de controle | `#E1E5EA` e `#CDD3DC` | Iguais |
+| Marca e botão principal no tema Lilás | `#7C5CFA` e `#6543E8` | `#7C5CFA` e `#6A48F5` |
 
 - **Plus Jakarta Sans** em títulos, valores, formulários e navegação. Pesos 400, 500, 600 e 700. Alternativas Inter e fonte do sistema. Títulos em negrito, ícones Lucide e alinhamento claro de números.
 - Cartões e diálogos brancos com raio de 16 px, linha fina e sombra discreta. Controles de 12 px de raio. Reservar cápsulas a indicadores de estado. Não transformar todos os botões em cápsulas.
 - Manter as cores de situação de cada superfície no JSON. O painel diferencia pendente em âmbar e vencido em rosa. O portal usa rosa para pendência financeira e âmbar para sessão agendada. Não inferir o estado de negócio pela cor.
 - Medir contraste em todas as combinações. Se o texto pequeno sobre lilás ficar abaixo de 4,5:1, testar um tom mais escuro da própria arte e registrar a diferença. Não usar os tons claros como única indicação de informação importante. Garantir foco visível, teclado, zoom, redução de movimento e meta de toque de 44 px.
-- Ambas as superfícies têm navegação lateral branca de 256 px a partir de 1024 px, com marca no topo, item ativo lilás suave e perfil na base. Abaixo disso, abrir menu em camada com fundo atenuado, fechar por Escape e devolver o foco. Conteúdo com laterais de 16 px, passando a 32 px a partir de 640 px.
+- Ambas as superfícies têm navegação lateral branca de 256 px a partir de 1024 px, com marca no topo, item ativo destacado e perfil na base. Abaixo disso, abrir menu em camada com fundo atenuado, fechar por Escape e devolver o foco. Conteúdo com laterais de 16 px, passando a 32 px a partir de 640 px.
 
 ## Painel do psicólogo
 
@@ -43,7 +46,7 @@ O diretório `private/` é local e ignorado pelo Git. Quem abrir apenas o reposi
 ## Portal do paciente
 
 1. Apresente a ativação por convite em cartão central de até 448 px. Depois do login, use o menu Visão Geral, Minhas Sessões, Financeiro e Perfil, com conteúdo de até 1024 px.
-2. Destaque a próxima sessão em cartão lilás, com data e hora em branco. Use ação branca para entrar na chamada durante a janela permitida e secundária para solicitar reagendamento. Mostre quando não houver consulta marcada.
+2. Mostre a próxima sessão em cartão branco, com data e hora em texto escuro. Destaque a entrada na chamada com o botão principal do tema durante a janela permitida. Mantenha o reagendamento como ação secundária e garanta a leitura dos avisos fora da janela. Mostre quando não houver consulta marcada.
 3. Mostre o resumo financeiro no painel, separe sessões futuras das realizadas e use uma tabela responsiva para o extrato. Diferencie cobranças abertas, pagas e vencidas por texto e cor. Deixe a segunda via acessível para Pix e boleto.
 
 ## Super Admin e público

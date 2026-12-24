@@ -7,24 +7,24 @@
     Inter,
     system-ui,
     sans-serif;
-  color: #1e1b2e;
-  background: #f7f5ff;
-  --muted: #5d5875;
-  --line: #e7e2f7;
-  --border: #d9cffc;
+  color: var(--ink);
+  background: var(--canvas);
+  --ink: #20252d;
+  --canvas: #f6f7f9;
+  --muted: #525d6d;
+  --line: #e1e5ea;
   --primary: #7c5cfa;
   --action: #6543e8;
   --dark: #5737d6;
-  --soft: #efeafe;
-  --shadow: 0 1px 3px #1e1b2e0a, 0 1px 2px #1e1b2e05;
+  --shadow: 0 1px 3px #20252d0a, 0 1px 2px #20252d05;
   --glow: 0 4px 14px #7c5cfa42;
-  --modal: 0 24px 48px -12px #1e1b2e29;
+  --modal: 0 24px 48px -12px #20252d29;
   --pad: 32px;
 }
-.public {
-  --muted: #646175;
-  --line: #eae6f7;
-  --border: #ddd3fd;
+:root,
+[data-palette='lilac'] {
+  --soft: #f1f3f5;
+  --border: #cdd3dc;
 }
 body,
 p,
@@ -114,7 +114,7 @@ button,
 }
 button:hover,
 .button:hover {
-  background: #f4f1ff;
+  background: var(--canvas);
   text-decoration: none;
 }
 button:disabled {
@@ -145,7 +145,7 @@ button svg[width='24'],
 }
 .secondary {
   color: var(--dark);
-  background: #f4f1ff;
+  background: var(--canvas);
   border-color: var(--border);
 }
 .secondary:hover,
@@ -176,7 +176,7 @@ nav .button[aria-current] {
   height: 36px;
   flex: none;
   background: var(--soft);
-  color: var(--dark);
+  color: var(--muted);
   border-radius: 12px;
   font-weight: 700;
 }
@@ -348,7 +348,7 @@ select:focus {
 }
 .notice {
   gap: 8px;
-  background: #f4f1ff;
+  background: var(--canvas);
   border: 1px solid var(--border);
   border-radius: 12px;
   font-size: 12px;
@@ -356,7 +356,7 @@ select:focus {
   color: var(--muted);
 }
 .notice svg {
-  color: var(--dark);
+  color: var(--muted);
 }
 .toast {
   --toast-offset: -8px;
@@ -376,12 +376,12 @@ select:focus {
   background: white;
   border: 1px solid var(--border);
   border-radius: 16px;
-  box-shadow: 0 8px 28px #37257b24, var(--shadow);
+  box-shadow: 0 8px 28px #20252d24, var(--shadow);
   font-size: 13px;
   font-weight: 600;
 }
 .toast > svg {
-  color: var(--action);
+  color: var(--muted);
 }
 .toast button {
   color: var(--muted);
@@ -483,7 +483,7 @@ nav .button {
 }
 .mobile {
   display: none;
-  background: #f7f5ff;
+  background: var(--canvas);
   border-color: var(--line);
 }
 .sectionTitle {
@@ -505,13 +505,13 @@ td {
   padding: 14px 24px;
 }
 th {
-  background: #f7f5ff;
+  background: var(--canvas);
 }
 td {
   border-top: 1px solid var(--line);
 }
 tr:hover td {
-  background: #f7f5ff80;
+  background: #f6f7f980;
 }
 th:first-child {
   width: 34%;
@@ -548,7 +548,7 @@ dialog {
   color: inherit;
 }
 dialog::backdrop {
-  background: #1e1b2e4d;
+  background: #20252d4d;
   backdrop-filter: blur(3px);
 }
 body:has(dialog[open]) {
@@ -698,7 +698,7 @@ nav .button[aria-current] {
   padding: 2px 8px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: #f7f5ff;
+  background: var(--canvas);
 }
 .unavailable {
   margin-top: 24px;
@@ -735,8 +735,8 @@ nav .button[aria-current] {
 }
 .indicator:hover {
   box-shadow:
-    0 10px 25px -5px #7c5cfa14,
-    0 4px 10px -2px #1e1b2e08;
+    0 10px 25px -5px #20252d14,
+    0 4px 10px -2px #20252d08;
   text-decoration: none;
 }
 .indicator h2 {
@@ -780,7 +780,7 @@ nav .button[aria-current] {
   text-align: center;
   padding: 32px 16px;
   gap: 10px;
-  color: var(--dark);
+  color: var(--muted);
 }
 .patientHeading {
   margin-top: 24px;
@@ -805,7 +805,7 @@ nav .button[aria-current] {
   padding-left: 38px;
   width: 224px;
   max-width: 100%;
-  background: #f7f5ff;
+  background: var(--canvas);
 }
 .patientOptions {
   position: absolute;
@@ -821,7 +821,7 @@ nav .button[aria-current] {
   border: 1px solid var(--line);
   border-radius: 14px;
   background: white;
-  box-shadow: 0 8px 24px #1e1b2e1a;
+  box-shadow: 0 8px 24px #20252d1a;
 }
 .patientOptions button,
 .patientOptions p {
@@ -1063,7 +1063,6 @@ nav .button[aria-current] {
   border-radius: 8px;
 }
 .agendaTabs [aria-pressed='true'],
-.sessionInfo time,
 .badge.scheduled {
   background: var(--soft);
   color: var(--dark);
@@ -1083,6 +1082,8 @@ nav .button[aria-current] {
   min-width: 0;
 }
 .sessionInfo time {
+  background: var(--soft);
+  color: var(--ink);
   display: grid;
   align-content: center;
   justify-items: center;
@@ -1152,7 +1153,7 @@ dialog:has(.bookingForm) {
 }
 .bookingTimes {
   padding: 16px;
-  background: #faf9ff;
+  background: var(--canvas);
   border: 1px solid var(--line);
   border-radius: 14px;
   gap: 12px;
@@ -1368,7 +1369,7 @@ dialog:has(.bookingForm) {
 }
 .charges b,
 .statement b {
-  color: #1e1b2e;
+  color: var(--ink);
 }
 .invoiceHint {
   max-width: 24ch;
@@ -1460,7 +1461,7 @@ dialog:has(.bookingForm) {
 @media (max-width: 800px) and (min-width: 360px) {
   :is(.charges, .statement) thead {
     display: block;
-    background: #f7f5ff;
+    background: var(--canvas);
     position: static;
     clip-path: none;
     height: auto;
@@ -1554,7 +1555,7 @@ dialog:has(.bookingForm) {
 }
 .leadSnapshot {
   padding: 14px;
-  background: #f7f5ff;
+  background: var(--canvas);
   border-radius: 12px;
 }
 .leadSnapshot h3 {
@@ -2016,7 +2017,7 @@ dialog:has(.teamProfile) {
   width: 20px;
   height: 20px;
   flex: none;
-  accent-color: #6543e8;
+  accent-color: var(--action);
 }
 .receiver .integrationBody p {
   font-size: 14px;
