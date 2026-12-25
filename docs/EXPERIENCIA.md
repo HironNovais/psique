@@ -51,6 +51,8 @@ Usar a cor do tema na marca, em cabeçalhos e nos botões. Reservar outros desta
 
 ## Super Admin e público
 
+**Descoberta de psicólogos.** Seguir o [contrato do MVP](DESCOBERTA.md). Usar cabeçalho branco, paisagem do modelo Caminos, botões lilás, filtros próprios com seleção múltipla, cartões neutros e símbolo de conferência restrito à identidade e ao CRP. No perfil, manter a formação declarada em ordem decrescente. Exibir presencial com bairro, cidade e UF e online com explicação de vídeo, simultaneamente se ambos forem oferecidos. No celular, manter a ação de contato ao alcance do polegar sem encobrir o fim do conteúdo. O perfil e a solicitação não pedem escolha de modalidade.
+
 O mapa prevê login administrativo, lista de psicólogos, assinaturas e faturas, além da página institucional com formulário de contato público. Aplique a identidade compartilhada. As duas artes fornecidas não representam essas telas. A página pública apresenta o Psique, plano e cadastro automático profissional, além da captação de contatos sem oferecer cadastro público de paciente. Super Admin inclui gestão de plano/reajustes e notificações. Configurações do consultório oferecem logotipo, paleta validada e preferências, preservando identidade estrutural, hierarquia e acessibilidade das artes.
 
 ## Verificação visual

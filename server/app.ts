@@ -1,3 +1,4 @@
+import { directoryRoutes } from './directory.ts'
 import { clinicalRoutes } from './clinical-records.ts'
 import { directoryPage, officeMatch } from './admin-paging.ts'
 import { errorContract } from './error-contract.ts'
@@ -240,6 +241,7 @@ export async function createApp(
   })
 
   await recoveryRoutes(app, db, mail, delivery.key, clock)
+  directoryRoutes(app, db, today, clock)
   profileRoutes(app, db, mail, delivery.key, clock, signup.SIGNUP_HMAC_KEY)
   registerVerificationRoutes(app, db, clock)
   app.post('/api/login', limits(10), async (req, reply) => {
@@ -629,6 +631,7 @@ export async function createApp(
       ['css', 'text/css; charset=utf-8'],
       ['woff', 'font/woff'],
       ['woff2', 'font/woff2'],
+      ['webp', 'image/webp'],
     ])
     for (const asset of await readdir(resolve('dist/assets'), { withFileTypes: true })) {
       const type = types.get(asset.name.split('.').at(-1)!)
@@ -642,6 +645,8 @@ export async function createApp(
     )
     for (const path of [
       '/',
+      '/psicologos',
+      '/psicologos/:slug',
       '/cadastro',
       '/cadastro/confirmar',
       '/entrar',

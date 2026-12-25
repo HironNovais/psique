@@ -16,3 +16,7 @@
 !web/*.css
 !tests/
 !tests/*.ts
+!directory-contract.ts
+!public/
+!public/assets/
+!public/assets/discovery.webp

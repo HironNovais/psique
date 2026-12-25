@@ -1,5 +1,7 @@
 # Caminos — diretório público de profissionais e descoberta de atendimento
 
+**25/12/2026.** Para psicólogos no MVP, consultar o [recorte autorizado](../DESCOBERTA.md). Este documento preserva a proposta de expansão e não define o esquema da versão inicial.
+
 **22/12/2026 · Proposta de evolução pós-MVP, execução bloqueada.** Hiron propôs uma vitrine nacional dos profissionais de estabelecimentos que utilizam o Caminos: ajudar pacientes a encontrar e solicitar contato ao especialista certo. Complementa o [roadmap Caminos ERP](CAMINOS_ERP.md) e o [estudo TISS multioperadora](../FASE_2_TISS.md). Não altera os 21 itens, não inicia tarefa do Coruja, não autoriza branch, código, novas verticais, custos, coleta real ou integração agora. Especificação e implementação exigem aprovação na transição pós-MVP.
 
 **Revisão técnica da proposta e18a863.** O [contrato de implementação](DIRETORIO_TECNICO.md) detalha o modelo, regras, rotas, migração e aceites. O [dicionário de dados](DIRETORIO_CONTRATO.json) é referência para nomes de campos e domínios. Ver [como validar](DIRETORIO_VALIDACAO.md). Estes documentos prevalecem sobre exemplos conceituais divergentes para a primeira entrega futura do diretório. Não alteram o produto atual.

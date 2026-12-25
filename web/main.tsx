@@ -174,6 +174,7 @@ function Landing() {
               só lugar.
             </p>
             <div className="introActions">
+              <a href="/psicologos" className="button secondary">Encontrar psicólogos</a>
               <a href="/cadastro" className="button primary">
                 Criar meu consultório
                 <ArrowRight />
@@ -466,7 +467,9 @@ function ClinicalRecordPage() {
   if (!uuid.test(patientId)||(appointmentId&&!uuid.test(appointmentId))||profile.activity!=='psychology'||!['owner','professional'].includes(profile.membership_role??'')) return <main className="center"><div className="card login"><p role="alert">Prontuário indisponível.</p><a href="/painel">Voltar ao painel</a></div></main>
   return <ClinicalRecord patientId={patientId} appointmentId={appointmentId} onBack={()=>location.assign(back+(profile.membership_role==='professional'?'?professional_id=self':''))}/>
 }
+const Discovery = lazy(() => import('./discovery.tsx'))
 const pages: Record<string, React.ReactNode> = {
+  '/psicologos': <Discovery />,
   '/': <Landing />,
   '/cadastro': <Signup />,
   '/cadastro/confirmar': <ActivateSignup />,
@@ -499,5 +502,5 @@ const pages: Record<string, React.ReactNode> = {
   '/painel/disponibilidade': <Panel />,
 }
 createRoot(document.getElementById('root')!).render(
-  <ToastProvider><Suspense fallback={<main className="public" role="status"><p>Carregando…</p></main>}>{pages[location.pathname]}</Suspense></ToastProvider>,
+  <ToastProvider><Suspense fallback={<main className="public" role="status"><p>Carregando…</p></main>}>{location.pathname.startsWith('/psicologos/') ? <Discovery /> : pages[location.pathname]}</Suspense></ToastProvider>,
 )

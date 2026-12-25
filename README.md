@@ -1,5 +1,7 @@
 # Psique
 
+**25/12/2026 · [Descoberta de psicólogos](docs/DESCOBERTA.md).** Abra `/painel/perfil` com uma conta de psicologia para editar o perfil público, conferir a prévia e autorizar a exibição. Teste `/psicologos` como visitante e confira o pedido em `/painel/contatos` como destinatário. Uma instalação sem perfis verificados e publicados começa com a busca vazia. O portal do paciente continua por convite.
+
 **Escopo aprovado em 23/12/2026.** O [prontuário psicológico individual](docs/PRONTUARIO_PSICOLOGICO.md) integra o MVP. Consulte o [andamento](docs/MVP.md). Para avaliar a interface, baixe [prontuario-psique-compacto.html](docs/design/prontuario-psique-compacto.html) e abra localmente com dados fictícios. O exemplo reinicia ao recarregar e não deve receber informações de pacientes.
 
 O Psique organiza a agenda e as cobranças do psicólogo. O profissional cadastra os pacientes e os convida por e-mail. No portal, cada paciente acompanha as sessões, entra no Google Meet e consulta suas cobranças. O Super Admin gerencia os psicólogos e suas assinaturas.
@@ -17,7 +19,7 @@ O [roteiro de homologação](docs/HOMOLOGACAO.md) cobre os 21 casos, os respons�
 - [Engenharia SaaS para agentes e revisores](docs/ENGENHARIA_SAAS.md) e [contrato técnico do diretório pós-MVP](docs/expansao/DIRETORIO_TECNICO.md), com [validação reproduzível](docs/expansao/DIRETORIO_VALIDACAO.md).
 
 - [Auditoria de segurança pré-produção](docs/SEGURANCA_PRE_PRODUCAO.md): condição de liberação a executar na homologação; não bloqueia desenvolvimento local.
-- [Diretório público de profissionais](docs/expansao/DIRETORIO_PROFISSIONAIS.md): proposta de expansão bloqueada (perfis, busca e contato direcionado, autoagendamento e convênios em incrementos posteriores).
+- [Descoberta de psicólogos no MVP](docs/DESCOBERTA.md) e [proposta multissegmento posterior](docs/expansao/DIRETORIO_PROFISSIONAIS.md). O ERP, os convênios e o autoagendamento permanecem fora desta etapa.
 
 
 - [Produto](docs/PRODUTO.md) explica quem faz o quê, da captação ao atendimento.
@@ -131,7 +133,7 @@ npm run test:browser
 
 O teste de navegador compila o cliente, abre um servidor HTTP local em porta livre e salva as capturas em `private/evidence/`. Não versionar capturas, credenciais nem dados locais.
 
-O servidor carrega no início apenas os arquivos JS, CSS e fontes WOFF/WOFF2 públicos gerados pelo Vite em `dist/assets`. Reinicie após uma nova compilação. Em cada atualização confira `npm audit --omit=dev` contra o registro público, o processamento de imagens com `sharp` e o carregamento das telas em instalação limpa.
+O servidor carrega no início apenas os arquivos JS, CSS, WebP e fontes WOFF/WOFF2 públicos gerados pelo Vite em `dist/assets`. Reinicie após uma nova compilação. Em cada atualização confira `npm audit --omit=dev` contra o registro público, o processamento de imagens com `sharp` e o carregamento das telas em instalação limpa.
 
 ### Prontidão e recuperação
 

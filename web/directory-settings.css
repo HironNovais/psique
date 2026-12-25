@@ -1,0 +1,383 @@
+.directoryEditor,
+.directoryInbox {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 20px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.directoryEditor [hidden] {
+  display: none;
+}
+.dpBar,
+.dpButtons,
+.dpIdentity,
+.dpModes,
+.directoryEditor > .dpBar h2,
+.directoryInbox h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.dpBar {
+  justify-content: space-between;
+}
+.dpBar h2 svg {
+  color: var(--action);
+}
+.dpButtons > *,
+.dpBar button {
+  max-width: 100%;
+}
+.directoryEditor button:disabled,
+.directoryInbox button:disabled {
+  cursor: default;
+}
+.directoryEditor button[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.dpForm {
+  margin: 0;
+  padding: 12px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.dpForm legend {
+  color: var(--ink);
+  font-weight: 700;
+  padding: 0 12px 0 0;
+}
+.dpIdentity {
+  background: var(--canvas);
+  border-radius: 12px;
+  padding: 12px;
+  gap: 12px;
+}
+.dpIdentity div {
+  flex: 1;
+  min-width: 0;
+}
+.dpIdentity p {
+  margin-top: 3px;
+}
+.dpIdentity img {
+  object-fit: cover;
+  border-radius: 50%;
+}
+.dpGrid,
+.dpEducation {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.dpLocation {
+  grid-template-columns: minmax(0, 0.55fr) repeat(2, minmax(0, 1fr));
+}
+.dpEducation {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(120px, 0.7fr) 44px;
+  align-items: end;
+}
+.dpAdd {
+  justify-self: start;
+}
+.dpRemove {
+  border: 1px solid var(--border);
+}
+.dpRemove:hover {
+  color: #a51439;
+}
+.dpPickerField,
+.dpGrid > *,
+.dpEducation > * {
+  min-width: 0;
+}
+.dpForm label,
+.dpPickerField > span,
+.dpLabel {
+  color: var(--muted);
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.dpPickerField > span,
+.dpLabel {
+  margin-bottom: 6px;
+}
+.dpForm label input,
+.dpForm label textarea,
+.dpForm .dpTrigger {
+  font:
+    500 14px/1.45 'Plus Jakarta Sans',
+    system-ui,
+    sans-serif;
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: white;
+  padding: 9px 12px;
+  width: 100%;
+  min-width: 0;
+}
+.dpForm label textarea {
+  resize: vertical;
+}
+.dpForm .dpTrigger {
+  justify-content: space-between;
+  text-align: left;
+}
+.dpTrigger span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.dpForm .dpTrigger:disabled,
+.dpForm input:disabled {
+  background: var(--canvas);
+}
+.dpForm [aria-invalid='true'] {
+  border-color: #a51439;
+}
+.dpForm [data-dp] {
+  scroll-margin-top: 108px;
+}
+.dpForm .dpChoice,
+.dpChoice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  margin: 0;
+  min-height: 44px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.dpChoice input[type='checkbox'] {
+  appearance: auto;
+  accent-color: var(--action);
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+  cursor: pointer;
+}
+.dpChoice:has(:disabled) {
+  cursor: default;
+  color: var(--muted);
+}
+.dpModes {
+  gap: 8px 18px;
+}
+.dpModes svg {
+  color: var(--muted);
+}
+.dpConsent {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.dpBlockers {
+  background: var(--canvas);
+  border-radius: 12px;
+  padding: 12px;
+  font-size: 13px;
+}
+.dpBlockers ul {
+  padding-left: 18px;
+  margin: 8px 0;
+}
+.directoryPicker[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  width: min(400px, 100% - 26px);
+  max-height: min(560px, 100dvh - 28px);
+}
+.directoryPicker .dpBar,
+.directoryPreview > .dpBar {
+  padding: 8px 14px;
+  flex: none;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+}
+.directoryPicker .dpBar:last-child {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+.directoryPicker .dpBar:last-child span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.directoryPicker .dpFind {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 0 12px;
+  margin: 10px;
+  background: var(--canvas);
+  border-radius: 10px;
+}
+.dpFind input {
+  padding: 0;
+  background: transparent;
+  border: none;
+  font-size: 14px;
+}
+.dpFind input:focus {
+  outline: none;
+  box-shadow: none;
+}
+.dpFind:focus-within {
+  outline: 2px solid var(--dark);
+}
+.dpOptions {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  scrollbar-width: thin;
+}
+.dpOptions p {
+  padding: 14px;
+}
+.dpOptions > button,
+.dpOptions > .dpChoice {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 9px 12px;
+  border-radius: 10px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+}
+.dpOptions > button {
+  justify-content: space-between;
+}
+.dpOptions > :is(button, .dpChoice):hover,
+.dpOptions > :is(button[aria-pressed='true'], .dpChoice:has(:checked)) {
+  background: var(--soft);
+}
+.dpOptions > button[aria-pressed='true'] svg {
+  color: var(--dark);
+}
+.directoryPreview {
+  width: min(1200px, 100% - 24px);
+  max-height: calc(100dvh - 32px);
+  background: var(--canvas);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.directoryPreview > .dpBar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.directoryPreview .discovery.preview {
+  padding-block: 12px;
+}
+.directoryInbox article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.directoryInbox article p {
+  margin-top: 4px;
+}
+.directoryInbox article .dpButtons {
+  justify-content: flex-end;
+}
+.directoryInbox > button {
+  justify-self: start;
+}
+@media (max-width: 1220px) {
+  .directoryInbox article {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
+  .directoryInbox article .dpButtons {
+    grid-column: 1/-1;
+    justify-content: flex-start;
+  }
+  .dpEducation {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(120px, 0.7fr) 44px;
+  }
+}
+@media (max-width: 765px) {
+  .dpEducation {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px;
+    gap: 8px;
+  }
+  .dpEducation .dpPickerField {
+    grid-column: 1/-1;
+  }
+  .dpEducation + .dpEducation {
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+}
+@media (max-width: 620px) {
+  .directoryEditor,
+  .directoryInbox {
+    padding: 14px;
+  }
+  .dpGrid,
+  .dpLocation,
+  .directoryInbox article {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dpEducation {
+    grid-template-columns: minmax(0, 1fr) 44px;
+  }
+  .dpEducation label:first-of-type {
+    grid-column: 1/-1;
+  }
+  .dpForm label input,
+  .dpForm label textarea,
+  .dpOptions > button,
+  .dpFind input {
+    font-size: 16px;
+  }
+  .directoryInbox article {
+    justify-items: start;
+    gap: 8px;
+  }
+  .dpButtons > *,
+  .directoryInbox article .dpButtons {
+    width: 100%;
+  }
+  .dpModes {
+    gap: 4px 10px;
+  }
+  .directoryPicker[open] {
+    margin: auto auto 0;
+    border-radius: 18px 18px 0 0;
+    width: 100%;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .directoryPicker .dpBar button {
+    padding-inline: 9px;
+    font-size: 13px;
+  }
+  .directoryPreview {
+    width: 100%;
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+}

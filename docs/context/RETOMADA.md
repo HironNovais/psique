@@ -12,6 +12,8 @@ Para retomar um recorte, aproveite evidências ainda válidas. Se houver interru
 
 ## Delimitação da expansão Caminos ERP — 21/12/2026
 
+**Exceção delimitada em 25/12/2026.** A [descoberta de psicólogos](../DESCOBERTA.md) faz parte do MVP nas linhas atuais. Para o registro da decisão e as fronteiras da expansão, ler a [seção 11](OWNER_SETUP.md#11-auditoria-pré-produção-e-planejamento-do-diretório--22122026). Não iniciar o diretório multissegmento.
+
 O [plano de evolução multissegmento](../expansao/CAMINOS_ERP.md) é planejamento bloqueado. Na retomada, conferir primeiro o MVP e continuar apenas seus 21 itens e ampliações autorizadas. Manter a main como única branch de trabalho. Não iniciar expansão ou mudança de marca sem confirmação expressa de Hiron de que o MVP está concluído e liberação da transição; não exigir meta de clientes. Depois da autorização, revisar AGENTS/DOT e criar branch isolada para o ERP, sem promover funcionalidades à main sem aprovação/homologação.
 
 ## Histórico de retomadas

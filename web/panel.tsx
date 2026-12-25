@@ -47,6 +47,7 @@ import { Team } from './team.tsx'
 import { Integrations, MeetingDialog } from './google.tsx'
 import { ProfessionalReviews } from './verification.tsx'
 import { MyProfile } from './profile.tsx'
+import { DirectoryInbox } from './directory-settings.tsx'
 import { Preferences } from './preferences.tsx'
 import { Settings } from './settings.tsx'
 import { usePages } from './paging.ts'
@@ -716,7 +717,11 @@ export function Panel() {
     0,
     true,
   )
-  const contacts = staffContacts.data?.contacts ?? summary.data?.contacts
+  const myDirectory = profile?.activity === 'psychology' &&
+    (profile.membership_role === 'owner' || profile.membership_role === 'professional')
+  const personal = useData<{total:number}>(myDirectory ? 'directory/requests/count' : null, 0, true)
+  const general = staffContacts.data?.contacts ?? summary.data?.contacts
+  const contacts = general === undefined ? general : general + (personal.data?.total ?? 0)
   const onAgenda = section.path === '/painel/agenda'
   const [action, open] = useState<ScheduleAction>()
   const [filter, setFilter] = useState<Filter>('Hoje')
@@ -962,6 +967,9 @@ export function Panel() {
               </a>
             </section>
           )}
+          {onContacts && myDirectory && (
+              <DirectoryInbox />
+            )}
           {profilePage ? (
             <MyProfile />
           ) : staff && !staffPage ? (

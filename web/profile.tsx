@@ -1,4 +1,5 @@
 import { Verification } from './verification.tsx'
+import { DirectorySettingsPanel } from './directory-settings.tsx'
 import { useState, useRef, type ReactNode } from 'react'
 import { ShieldCheck, UserRound, Building2, KeyRound, Mail, Smartphone, Camera } from 'lucide-react'
 import { useForm, useLinkToken, useData, Load, Feedback, Brand } from './common.tsx'
@@ -502,12 +503,22 @@ export function MyProfile() {
   if (!feed.data) return <Load error={feed.error} />
   const data = feed.data
   return (
-    <div className="profileCards">
+    <div className="profileCards" onSubmitCapture={(event) => {
+      const pending = event.currentTarget.querySelector('#editar-perfil-publico[data-pending="true"]')
+      if (!pending || pending === event.target) return
+      // Outra gravação desmonta o editor e descartaria a edição local.
+      event.preventDefault()
+      event.stopPropagation()
+      pending.closest('section')?.querySelector<HTMLElement>('[role="status"]')?.scrollIntoView({ block: 'center' })
+    }}>
       <p role="status" className="notice">
         {data.complete
           ? data.activity === 'psychology' ? 'Dados essenciais preenchidos. A verificação da identidade e do registro profissional é independente.' : 'Dados essenciais preenchidos.'
           : 'Complete os dados do perfil: ' + data.missing.join(', ') + '.'}
       </p>
+      {data.activity === 'psychology' && (
+        <DirectorySettingsPanel photo={data.photo} profileRevision={data.profile_revision} />
+      )}
       <Personal key={data.profile_revision} data={data} refresh={after} />
       <Email key={data.pending_email?.expires_at ?? data.email} data={data} refresh={after} />
       {data.activity==='psychology' && <Verification key={data.identity_revision}/>}

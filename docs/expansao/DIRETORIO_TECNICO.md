@@ -1,5 +1,7 @@
 # Diretório Caminos · contrato de implementação v1
 
+**25/12/2026.** Para psicólogos no MVP, consultar o [recorte autorizado](../DESCOBERTA.md). Este documento preserva a proposta de expansão e não define o esquema da versão inicial.
+
 **Proposta técnica, 22/12/2026. Execução pós-MVP bloqueada.** O escopo é a busca e solicitação de contato. [Visão do produto](DIRETORIO_PROFISSIONAIS.md), [decisões do proprietário](../context/OWNER_SETUP.md) e [padrão de engenharia](../ENGENHARIA_SAAS.md). O [dicionário versionado](DIRETORIO_CONTRATO.json) define as colunas, domínios, PK, FK, unicidade e transições propostas. Ele serve de referência para a futura implementação e não é uma migração. A divisão em relações lógicas permite revisar integridade. Mapear cada uma a tabelas existentes ou novas na fundação ERP antes de gerar SQL, sem duplicar organizações, pessoas, vínculos, serviços ou unidades.
 
 ## Revisão do commit e18a863

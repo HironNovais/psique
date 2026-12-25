@@ -26,7 +26,7 @@ const reviewInput = snapshot.extend({
   password: credentials.shape.password,
   factor,
 })
-const report = z.strictObject({
+export const report = z.strictObject({
   category: z.enum(['registry', 'identity', 'presentation', 'other']),
   detail: z
     .string()
@@ -106,7 +106,7 @@ function selfProjection(d: any) {
   } = d
   return status
 }
-async function saveReport(
+export async function saveReport(
   db: Query,
   target: { organization_id: string; professional_id: string },
   source: 'public' | 'patient',

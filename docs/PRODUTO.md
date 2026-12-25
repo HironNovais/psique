@@ -4,7 +4,7 @@ O [mapa de telas do MVP](MVP.md) distingue quatro perfis. As [decisões de 21/12
 
 | Perfil | Jornada | Resultado |
 | --- | --- | --- |
-| Público | Acessa a página institucional e escolhe entre criar conta profissional/organização ou enviar contato para um consultório. | Autocadastro profissional confirmado por e-mail; contato de paciente não cria conta. |
+| Público | Acessa a página institucional, cria conta profissional, contata o consultório ou [encontra psicólogos](DESCOBERTA.md) e solicita contato individual. | Autocadastro profissional confirmado por e-mail. Contato de paciente não cria conta nem confirma horário. |
 | Super Admin | Faz login, consulta psicólogos, dados, CRP, plano, situação, assinaturas, faturas Asaas e receita recorrente mensal (MRR). | Pode ativar ou suspender manualmente, configurar plano, trial, carência e reajuste, acompanhar assinaturas, MRR e notificações. |
 | Psicólogo | Faz login, vê as sessões do dia, pendências e atalhos. Gerencia pacientes, convites, disponibilidade, agenda, integrações Google e Asaas, cobranças e assinatura. | Organiza o atendimento e acompanha o pagamento de consultas e da própria assinatura em telas separadas. |
 | Paciente | Ativa o acesso por e-mail, define a senha e faz login. Consulta o painel, Minhas Sessões, Financeiro e Perfil. | Entra na chamada no período permitido, solicita reagendamento e acessa cobranças e segundas vias. |
@@ -15,7 +15,7 @@ Consulte [Atendimento](ATENDIMENTO.md), [Meet](CLINICA.md) e [Financeiro](FINANC
 
 ## Evolução futura
 
-Proposta de 22/12/2026: [diretório público Caminos de profissionais](expansao/DIRETORIO_PROFISSIONAIS.md) para pesquisa por região, especialidade e convênios, perfil publicado voluntariamente e solicitação de contato ao profissional escolhido. Hoje o contato é direcionado ao consultório e o paciente somente solicita reagendamento de sessões existentes; o autoagendamento é incremento futuro. A proposta integra o planejamento bloqueado, sem alterar a missão do MVP. Antes da publicação do agendador, a [auditoria de segurança pré-produção](SEGURANCA_PRE_PRODUCAO.md) exige aceite na homologação, sem interromper o desenvolvimento local.
+O [diretório multissegmento](expansao/DIRETORIO_PROFISSIONAIS.md), convênios e autoagendamento ficam para depois. A busca no MVP cobre psicólogos que autorizaram a publicação. O paciente pode solicitar reagendamento de sessões existentes no portal. Antes da publicação do agendador, a [auditoria de segurança pré-produção](SEGURANCA_PRE_PRODUCAO.md) exige aceite na homologação.
 
 
 **Decisão atualizada do proprietário (21/12/2026): concluir o Psique como agendador e evoluir para Caminos ERP, plataforma SaaS modular multissegmento.** Saúde será o primeiro mercado de expansão, não uma limitação da arquitetura. O agendador simplificado continuará disponível. Não alterar nome, repositório ou interfaces do MVP agora.

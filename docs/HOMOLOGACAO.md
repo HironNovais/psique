@@ -81,6 +81,8 @@ Repetir o e-mail de teste de Eva nas duas organizações, com convites, senhas e
 
 ### 1. Psicóloga autônoma
 
+**Descoberta, linhas 1, 2 e 19.** Após a verificação, Ana confere a [prévia](DESCOBERTA.md), publica com opt-in de foto e verifica o perfil híbrido como visitante. Conferir bairro, cidade e UF ao lado do atendimento online, sem alternador. Repetir somente online e somente presencial. Ao substituir a imagem da conta verificar a retirada da foto até nova autorização.
+
 **Linhas 1–3, 5–10, 12–17 e 19–21.** Verificar se Ana consegue conduzir um atendimento completo sem depender de outro funcionário do consultório.
 
 1. Ana cria o consultório, confirma o e-mail e configura horários e preço. Conferir a restrição enquanto a revisão profissional está pendente. Concluir a verificação fictícia pelo Super Admin em sessão separada e confirmar que Ana pode admitir pacientes. Conferir a contratação da assinatura da plataforma em ensaio próprio pela linha 16.
@@ -93,6 +95,8 @@ Repetir o e-mail de teste de Eva nas duas organizações, com convites, senhas e
 
 ### 2. Psicólogo titular com equipe
 
+**Contatos pessoais, linhas 1 e 19.** Após o convite e a habilitação, Clara publica a própria ficha. Davi não aparece no diretório. Verificar que Bruno e Davi não veem o pedido pessoal enviado a Clara, mesmo usando o seletor de profissional. As mensagens recebidas pelo formulário geral continuam no fluxo do consultório.
+
 **Linhas 1–3, 5–9, 11, 13–15, 17–19 e 21.** Verificar se a equipe opera sem compartilhar credenciais ou prontuários.
 
 1. Bruno convida Clara como Profissional e Davi como Secretaria. Cada um aceita com conta própria. Conferir a habilitação de Clara e configurar disponibilidades separadas. Bruno mantém um paciente próprio já ativado e Clara cadastra Eva em sua carteira.
@@ -103,6 +107,8 @@ Repetir o e-mail de teste de Eva nas duas organizações, com convites, senhas e
 **Resultado esperado.** Selecionar outro profissional muda o contexto operacional dentro da permissão de cada usuário. As reservas e cobranças conservam a atribuição correta. O sigilo clínico segue o profissional responsável.
 
 ### 3. Paciente atendida pela profissional contratada
+
+**Contato antes do convite.** Como visitante, Eva localiza Clara, filtra por área e cidade e solicita contato com nome, WhatsApp e motivos. Sem informar e-mail, verificar o recebimento por Clara e a ausência de criação automática de paciente, agendamento ou usuário. Repetir em duas abas, retirar a ficha e confirmar que o link não aceita outro contato. Retomar o cadastro e convite previstos no cenário 2.
 
 **Linhas 1, 5–7, 9–15 e 17–21.** Acompanhar a experiência de Eva nos passos do cenário 2, antes da revogação. Usar navegador separado do painel interno.
 

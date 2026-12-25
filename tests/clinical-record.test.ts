@@ -431,7 +431,7 @@ test('Migração 12 para prontuário preserva pacientes, agenda, autoria preexis
   await initialize(db);await assertSchemaReady(db)
   assert.deepEqual(await snapshot(),before)
   const after=(await db.query('SELECT * FROM psique_schema_migrations ORDER BY version')).rows
-  assert.deepEqual(after.slice(0,12),ledger);assert.equal(after.length,14);assert.equal(after[12].version,13);assert.equal(after[13].version,14)
+  assert.deepEqual(after.slice(0,12),ledger);assert.equal(after.length,15);assert.equal(after[12].version,13);assert.equal(after[13].version,14);assert.equal(after[14].version,15)
   for(const table of ['clinical_evolutions','clinical_anamneses','clinical_goal_versions','clinical_addenda','clinical_audit','clinical_requests'])assert.equal((await db.query('SELECT count(*)::int AS n FROM '+table)).rows[0].n,0)
   await initialize(db);assert.deepEqual((await db.query('SELECT * FROM psique_schema_migrations ORDER BY version')).rows,after)
   assert.deepEqual(await snapshot(),before)
