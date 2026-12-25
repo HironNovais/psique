@@ -67,11 +67,24 @@
   padding: 6px 20px;
   text-align: center;
 }
-.portalBar > strong {
-  display: none;
+.currentOffice {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.currentOffice small {
+  color: var(--muted);
+  margin: 0;
+}
+.officeSwitch {
+  display: grid;
+  gap: 16px;
+  padding: 20px 24px;
+  overflow-wrap: anywhere;
 }
 .portalToggle {
-  margin-right: auto;
   color: var(--dark);
 }
 .portalBar .reminderLink {
@@ -405,8 +418,9 @@
     justify-content: space-between;
     padding: 10px 16px;
   }
-  .portalBar > strong {
-    display: block;
+  .currentOffice {
+    text-align: center;
+    font-size: 13px;
   }
   .portalToggle,
   .portalBar .reminderLink,

@@ -10,6 +10,7 @@ import { ListPager } from './list-pager.tsx'
 import { useEffect, useRef, useState } from 'react'
 import {
   Activity,
+  ArrowLeftRight,
   Bell,
   CalendarClock,
   CalendarDays,
@@ -463,6 +464,20 @@ function RequestDialog({
 
 export function Portal() {
   const drawer = useRef<HTMLDialogElement>(null)
+  const tabs = useRef<BroadcastChannel | null>(null)
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    const channel = new BroadcastChannel('psique-portal')
+    tabs.current = channel
+    channel.onmessage = ({ data }) => {
+      if (data === 'switch') location.replace('/portal/entrar?trocar')
+      if (data === 'logout') location.replace('/portal/entrar')
+    }
+    return () => {
+      tabs.current = null
+      channel.close()
+    }
+  }, [])
   const [collapsed, collapse] = useState(false)
   const [revision, refresh] = useState(0)
   const { data, error, setData } = useData<PortalSummary>('portal/summary', revision, true)
@@ -470,13 +485,27 @@ export function Portal() {
   const [request, open] = useState<Session>()
   const notify = useToast()
   const [failure, setFailure] = useState('')
-  async function logout() {
+  const [switching, setSwitching] = useState(false)
+  const [leaving, setLeaving] = useState(false)
+  function closeSwitch() {
+    setSwitching(false)
+    setFailure('')
+  }
+  async function logout(switchOffice: boolean) {
+    if (leaving) return
+    setLeaving(true)
+    setFailure('')
     try {
       await api('portal/logout', {})
-      location.replace('/portal/entrar')
     } catch (e) {
       setFailure(message(e))
+      setLeaving(false)
+      return
     }
+    // As abas compartilham o cookie. Sinalize a saída só após a confirmação
+    // do servidor, sem transmitir dados do paciente ou do consultório.
+    tabs.current?.postMessage(switchOffice ? 'switch' : 'logout')
+    location.replace(switchOffice ? '/portal/entrar?trocar' : '/portal/entrar')
   }
   if (!data)
     return (
@@ -516,10 +545,22 @@ export function Portal() {
         ))}
       </nav>
       <div className="profile">
-        <Feedback error={failure} />
-        <button className="secondary" onClick={logout}>
+        {!switching && <Feedback error={failure} />}
+        <button
+          className="secondary"
+          disabled={leaving}
+          aria-haspopup="dialog"
+          onClick={() => {
+            setFailure('')
+            setSwitching(true)
+          }}
+        >
+          <ArrowLeftRight />
+          Trocar consultório
+        </button>
+        <button className="secondary" disabled={leaving} onClick={() => logout(false)}>
           <LogOut />
-          Sair
+          {leaving && !switching ? 'Saindo…' : 'Sair'}
         </button>
         <div className="person">
           <span className="avatar">{initials(data.name)}</span>
@@ -546,6 +587,30 @@ export function Portal() {
       >
         {sidebar(true)}
       </dialog>
+      {switching && (
+        <Modal
+          title="Trocar consultório"
+          subtitle="Você precisará entrar novamente."
+          pending={leaving}
+          close={closeSwitch}
+        >
+          <div className="officeSwitch">
+            <p>
+              Você vai sair de <strong>{data.office_name}</strong> neste navegador.
+              Escolha o outro consultório e entre com os dados de acesso que você ativou lá.
+            </p>
+            <Feedback error={failure} />
+            <div className="actions">
+              <button className="secondary" onClick={closeSwitch} disabled={leaving}>
+                Cancelar
+              </button>
+              <button className="primary" onClick={() => logout(true)} disabled={leaving}>
+                {leaving ? 'Saindo…' : 'Sair e trocar'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
       <div className="page">
         <header className="portalBar">
           <button
@@ -564,7 +629,10 @@ export function Portal() {
           >
             <Menu />
           </button>
-          <strong>{data.appearance?.title || 'Psique'} · Portal do Paciente</strong>
+          <div className="currentOffice">
+            <small>Consultório atual</small>
+            <strong>{data.office_name}</strong>
+          </div>
           <a
             className="button reminderLink"
             href="/portal/perfil#lembretes"

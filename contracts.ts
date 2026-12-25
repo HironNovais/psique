@@ -330,6 +330,7 @@ export type PortalData = {
 export const portalSessionFilters = ['upcoming','completed','cancelled','previous'] as const
 export type PortalSessionFilter = typeof portalSessionFilters[number]
 export type PortalSummary = Omit<PortalData,'items'|'charges'> & {
+  office_name: string
   next: PortalSession|null
   activity: PortalSession[]
   counts: Record<PortalSessionFilter,number>

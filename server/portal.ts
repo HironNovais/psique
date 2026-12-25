@@ -123,6 +123,7 @@ export async function portalRoutes(
        WHERE ${portalChargeWhere(mail.simulation)}
       )
       ${identity},
+      (SELECT o.name FROM organizations o WHERE o.id=v.psychologist_id) AS office_name,
       (SELECT to_jsonb(n)-'page_time'-'category' FROM next n) AS next,
       ARRAY(SELECT to_jsonb(a)-'page_time'-'category' FROM activity a) AS activity,
       (SELECT json_build_object('upcoming',count(*) FILTER(WHERE category='upcoming'),'completed',count(*) FILTER(WHERE category='completed'),'cancelled',count(*) FILTER(WHERE category='cancelled'),'previous',count(*) FILTER(WHERE category='previous')) FROM sessions) AS counts,

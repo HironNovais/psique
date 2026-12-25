@@ -582,6 +582,15 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   const sx = await signIn(x.creds),
     sy = await signIn(y.creds),
     sz = await signIn(z.creds)
+  // O mesmo endereço de e-mail possui acessos independentes. O cadastro da
+  // organização identifica a escolha, inclusive quando o responsável é outro.
+  await db.query("UPDATE organizations SET name='Consultório Ipê' WHERE id=$1", [b.id])
+  const summaryA = (await call('portal/summary', sx)).json()
+  const summaryB = (await call('portal/summary', sz)).json()
+  assert.equal(summaryA.office_name, 'Profissional 1')
+  assert.equal(summaryB.office_name, 'Consultório Ipê')
+  assert.equal(summaryB.professional, 'Profissional 2')
+  assert.equal(summaryA.email, summaryB.email)
   assert.equal(
     (await call('portal/login', '', { ...x.creds, psychologist_id: b.id })).statusCode,
     401,

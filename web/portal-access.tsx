@@ -29,14 +29,22 @@ export function PortalLogin({ recover = false }: { recover?: boolean }) {
             : '/portal',
       )
   })
-  const chosen = new URLSearchParams(location.search).get('consultorio')
+  const query = new URLSearchParams(location.search)
+  const switching = !recover && query.has('trocar')
+  const chosen = switching ? '' : query.get('consultorio')
   return (
     <main className="center public">
       <div className="card login">
         <Brand subtitle="Área do Paciente" />
         <div>
-          <h1>{recover ? 'Recuperar senha' : 'Portal do Paciente'}</h1>
-          {!done && <p>Selecione o consultório que fez seu cadastro.</p>}
+          <h1>{recover ? 'Recuperar senha' : switching ? 'Trocar consultório' : 'Portal do Paciente'}</h1>
+          {!done && (
+            <p>
+              {recover
+                ? 'Escolha o consultório em que deseja redefinir sua senha.'
+                : 'Escolha o consultório que deseja acessar. Use a senha que você definiu ao aceitar o convite desse consultório.'}
+            </p>
+          )}
         </div>
         {(location.search === '?expirada' || location.search.startsWith('?destino=')) && (
           <p role="status" className="notice">
