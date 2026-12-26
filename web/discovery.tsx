@@ -940,6 +940,11 @@ export function PublicProfile(props: ProfileProps) {
             <p>
               Psicologia <span className="middot">·</span> CRP {p.crp}
             </p>
+            {!preview && p.clinic && (
+              <a className="clinicProfileLink" href={'/consultorios/' + p.clinic.slug}>
+                {p.clinic.title} · Conhecer a equipe
+              </a>
+            )}
             {location ? (
               <Line icon={MapPin}>{locationLabel(location)}</Line>
             ) : (

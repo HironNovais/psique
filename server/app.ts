@@ -161,6 +161,8 @@ export async function createApp(
           .code(400)
           .send({ message: 'Revise os campos.', code:'validation', fields: z.flattenError(error).fieldErrors })
       }
+      if (error.code === '23P01' && ['appointment_patient_no_overlap','appointment_no_overlap'].includes(error.constraint ?? ''))
+        return reply.code(409).send({message:'O paciente ou profissional já tem uma consulta nesse horário.'})
       if (error.constraint === 'patient_cpf_locked')
         return reply.code(409).send({ message: 'O CPF já foi registrado e não pode ser alterado.',code:'immutable_identity' })
       if (error.constraint === 'patient_source_lead')
@@ -647,6 +649,7 @@ export async function createApp(
       '/',
       '/psicologos',
       '/psicologos/:slug',
+      '/consultorios/:slug',
       '/cadastro',
       '/cadastro/confirmar',
       '/entrar',
@@ -655,6 +658,8 @@ export async function createApp(
       '/portal',
       '/portal/sessoes',
       '/portal/perfil',
+      '/portal/consultorios',
+      '/portal/profissionais',
       '/portal/financeiro',
       '/portal/entrar',
       '/portal/ativar',

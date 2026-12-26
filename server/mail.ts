@@ -26,7 +26,7 @@ type Kind =
   | 'session_reminder'
 export type Job = {
   id: string
-  kind: Kind
+  kind: Kind | 'portal_recovery'
   notice_epoch: number
   team_invite_id: string
   psychologist_id: string
@@ -145,7 +145,9 @@ export async function queueCharge(
 ) {
   const result = await tx.query<{ id: string }>(
     `INSERT INTO mail_outbox(kind,psychologist_id,patient_id,charge_id,resend,contact_revision)
- SELECT 'patient_charge',$1,$2,$3,$4,p.contact_revision FROM patients p WHERE p.psychologist_id=$1 AND p.id=$2 ON CONFLICT DO NOTHING RETURNING id`,
+ SELECT 'patient_charge',$1,$2,$3,$4,p.contact_revision FROM patients p
+ WHERE p.psychologist_id=$1 AND p.id=$2 AND p.portal_password IS NOT NULL
+ ON CONFLICT DO NOTHING RETURNING id`,
     [row.psychologist_id, row.patient_id, row.id, resend],
   )
   return result.rows[0]?.id
@@ -182,9 +184,11 @@ export function createMail(
     // A chave é o horário efetivo. Alterar uma solicitação sem mudar o horário não gera novo aviso.
     return (
       await db.query(
-        `INSERT INTO mail_outbox(kind,psychologist_id,patient_id,appointment_id,session_start)
-   SELECT 'session_reminder',ap.psychologist_id,ap.patient_id,ap.id,ap.starts_at
+        `INSERT INTO mail_outbox(kind,psychologist_id,patient_id,appointment_id,session_start,contact_revision)
+   SELECT 'session_reminder',ap.psychologist_id,ap.patient_id,ap.id,ap.starts_at,recipient.contact_revision
    FROM appointments ap JOIN account_access pro ON pro.organization_id=ap.psychologist_id AND pro.id=ap.professional_id
+   JOIN patients recipient ON recipient.psychologist_id=ap.psychologist_id
+     AND recipient.id=ap.patient_id AND recipient.portal_password IS NOT NULL
    LEFT JOIN office_preferences o ON o.organization_id=ap.psychologist_id
    LEFT JOIN patient_preferences p ON p.psychologist_id=ap.psychologist_id AND p.patient_id=ap.patient_id
    CROSS JOIN LATERAL (SELECT make_interval(mins=>coalesce(o.minutes,$2)) AS lead) t
@@ -194,13 +198,23 @@ export function createMail(
    AND NOT EXISTS(SELECT FROM mail_outbox j WHERE j.psychologist_id=ap.psychologist_id
      AND j.appointment_id=ap.id AND j.session_start=ap.starts_at AND j.state<>'discarded')
    ON CONFLICT (psychologist_id,appointment_id,session_start) DO UPDATE
-     SET state='pending',retry_at='-infinity',attempts=0
+     SET state='pending',retry_at='-infinity',attempts=0,contact_revision=excluded.contact_revision
      WHERE mail_outbox.state='discarded' AND mail_outbox.delivery_route=excluded.delivery_route AND mail_outbox.payload_tag IS NULL`,
         [clock(), minutes],
       )
     ).rowCount
   }
   async function render(tx: PoolClient, j: Job): Promise<Letter | undefined | 'busy'> {
+    if (j.kind === 'portal_recovery') {
+      const {rows:[account]} = await tx.query(
+        'SELECT email,reset_until AS expires_at FROM portal_accounts WHERE reset_hash=$1 AND reset_until>clock_timestamp() FOR SHARE',
+        [tokenHash(token(j.id))],
+      )
+      if (!account) return
+      return {...account,type:'patient_reset',created_at:j.created_at,subject:'Redefinição de senha do paciente',
+        text:'Use o link privado para alterar a senha da sua conta pessoal em todos os consultórios. Se não solicitou, ignore esta mensagem.',
+        path:'/portal/redefinir#'+token(j.id)}
+    }
     const base = { type: j.kind, created_at: j.created_at }
     if (j.kind === 'account_notice') {
       const notice = await noticeLetter(tx, j, mode, clock, zone)
@@ -325,12 +339,13 @@ export function createMail(
         ...(invite
           ? {
               subject: 'Convite para o Psique',
-              text: 'Use o link privado para ativar seu acesso ao portal e definir sua senha.',
+              text: 'Confira o consultório e aceite o convite com sua conta pessoal. No primeiro acesso, crie uma senha.',
             }
           : reset),
         path: (invite ? '/portal/ativar#' : '/portal/redefinir#') + token(j.id),
       }
     }
+    let attending: string
     if (j.kind === 'patient_charge') {
       if (!simulation) {
         if (
@@ -358,30 +373,35 @@ export function createMail(
       const {
         rows: [c],
       } = await tx.query(
-        `SELECT c.id FROM patient_charges c JOIN appointments ap
+        `SELECT c.id,ap.professional_id FROM patient_charges c JOIN appointments ap
      ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id
      WHERE c.psychologist_id=$1 AND c.patient_id=$2 AND c.id=$3 AND c.source='simulation' AND c.state IN ('open','late')
      AND ap.status<>'cancelled' FOR UPDATE OF c FOR SHARE OF ap`,
         [...keys, j.charge_id],
       )
       if (!c) return
+      attending = c.professional_id
     } else {
-      const { rowCount } = await tx.query(
-        `SELECT FROM appointments ap JOIN memberships m ON m.organization_id=ap.psychologist_id AND m.account_id=ap.professional_id
+      const { rows: [appointment] } = await tx.query(
+        `SELECT ap.professional_id FROM appointments ap JOIN memberships m ON m.organization_id=ap.psychologist_id AND m.account_id=ap.professional_id
     JOIN accounts u ON u.id=m.account_id WHERE ap.psychologist_id=$1 AND ap.patient_id=$2
     AND ap.id=$3 AND ap.starts_at=$4 AND ap.status='scheduled' AND m.role IN ('owner','professional')
     AND m.active AND u.active FOR SHARE OF ap,m,u`,
         [...keys, j.appointment_id, j.session_start],
       )
-      if (!rowCount) return
+      if (!appointment) return
+      attending = appointment.professional_id
     }
     const {
       rows: [p],
     } = await tx.query(
-      'SELECT p.email,pr.display_name AS professional,a.calendar_zone ' +
-        recipient +
-        ' FOR SHARE OF p',
-      keys,
+      `SELECT p.email,pr.display_name AS professional,a.calendar_zone
+        FROM patients p JOIN organizations a ON a.id=p.psychologist_id
+        JOIN professional_profiles pr ON pr.organization_id=a.id AND pr.account_id=$3
+        WHERE p.psychologist_id=$1 AND p.id=$2 AND a.active
+          AND ($4::int IS NULL OR p.contact_revision=$4)
+          AND p.portal_password IS NOT NULL FOR SHARE OF p`,
+      [...keys, attending, j.contact_revision],
     )
     if (!p) return
     if (j.kind === 'patient_charge')

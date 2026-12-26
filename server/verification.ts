@@ -6,7 +6,7 @@ import { tokenHash, verifyPassword } from './auth.ts'
 import { credentials, factor } from '../contracts.ts'
 import { consumeFactor } from './security.ts'
 import { transaction, lockOffice } from './owner-access.ts'
-import { viewer, portalToken } from './portal-access.ts'
+import { officeViewer, portalToken } from './portal-access.ts'
 export const reviewMessage =
   'A verificação do registro e da identidade do profissional responsável precisa estar concluída. Consulte Meu Perfil ou procure a administração.'
 const limits = { config: { rateLimit: { max: 12, timeWindow: '1 minute' } } }
@@ -191,14 +191,16 @@ export function registerVerificationRoutes(app: FastifyInstance, db: Pool, clock
   })
   app.post('/api/portal/professional-reports', reportLimit, async (req, reply) => {
     empty.parse(req.query)
-    const data = report.parse(req.body)
+    const data = report.extend({professional_id:z.uuid().optional()}).parse(req.body)
     const {
       rows: [target],
     } = await db.query(
       'WITH v AS (' +
-        viewer +
-        ') SELECT p.psychologist_id AS organization_id,p.professional_id FROM v JOIN patients p ON p.psychologist_id=v.psychologist_id AND p.id=v.id',
-      [portalToken(req)],
+        officeViewer(req) +
+        `) SELECT v.psychologist_id AS organization_id,coalesce($2::uuid,v.professional_id) AS professional_id FROM v
+          WHERE $2::uuid IS NULL OR $2=v.professional_id OR EXISTS(SELECT 1 FROM appointments ap
+           WHERE ap.psychologist_id=v.psychologist_id AND ap.patient_id=v.id AND ap.professional_id=$2 AND ap.status='completed')`,
+      [portalToken(req),data.professional_id??null],
     )
     if (!target) return reply.code(401).send({ message: 'Entre novamente no portal.' })
     await saveReport(db, target, 'patient', data, clock())

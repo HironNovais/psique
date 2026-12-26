@@ -140,6 +140,9 @@ test('Fluxo B local: reserva, isolamento, extrato, webhook, segunda via e recupe
   }
   const second = await call(patientPath, p.token)
   assert.equal(second.statusCode, 200, second.body)
+  assert.equal(second.json().office_name, 'Teste')
+  assert.equal(second.json().professional, 'Teste')
+  assert.equal(second.json().zone, 'America/Sao_Paulo')
   assert.doesNotMatch(second.body, /sim_b_|reference|patient_id|psychologist_id|https:/)
   assert.equal((await call(patientPath + '/simulate', p.token, { amount: 1 })).statusCode, 400)
   const { payment_id, reference } = (await db.query('SELECT * FROM simulated_payments')).rows[0]

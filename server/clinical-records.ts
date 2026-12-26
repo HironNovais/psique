@@ -112,9 +112,13 @@ async function scoped<T>(db:Pool,req:FastifyRequest,reply:FastifyReply,operation
     if(!who){await audit(tx,null,req,operation,null,null,'DENIED',clock);return failure(401,{message:'Entre novamente.'})}
     const scope=await resolveScope(tx,who,req,zone,synthetic,operation==='READ')
     if(!scope){await audit(tx,who,req,operation,null,null,'DENIED',clock);return failure(403)}
+    // Lock the local chart before the assignment, as in careTeamRoutes.
     const {rows:[p]}=await tx.query<Patient>(`SELECT id,name,nullif(registration_public(registration,false)->>'birth_date','') AS birth_date
-      FROM patients WHERE psychologist_id=$1 AND id=$2 AND professional_id=$3 FOR ${operation==='READ'?'SHARE':'NO KEY UPDATE'}`,scopeArgs(scope,patientId))
-    if(!p){await audit(tx,who,req,operation,null,null,'DENIED',clock);return failure(404)}
+      FROM patients WHERE psychologist_id=$1 AND id=$2
+      FOR ${operation==='READ'?'SHARE':'NO KEY UPDATE'}`,[scope.org,patientId])
+    if(!p||!(await tx.query(`SELECT FROM patient_professionals
+      WHERE organization_id=$1 AND patient_id=$2 AND professional_id=$3 AND active FOR SHARE`,
+      scopeArgs(scope,patientId))).rowCount){await audit(tx,who,req,operation,null,null,'DENIED',clock);return failure(404)}
     if(appointmentId&&!(await tx.query('SELECT id FROM appointments WHERE psychologist_id=$1 AND patient_id=$2 AND professional_id=$3 AND id=$4 FOR SHARE',[...scopeArgs(scope,p.id),appointmentId])).rowCount){await audit(tx,who,req,operation,p.id,null,'DENIED',clock);return failure(404)}
     const response=await work(tx,scope,p)
     await audit(tx,who,req,operation,p.id,isFailure(response)&&response.status===404?null:appointmentId,

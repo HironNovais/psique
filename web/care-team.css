@@ -1,0 +1,59 @@
+.careTeam {
+  display: grid;
+  gap: 16px;
+  padding: 20px 24px 24px;
+}
+.careTeam p {
+  margin: 0;
+  line-height: 1.5;
+}
+.careTeam ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.careTeam li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.careTeam li div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.careTeam small {
+  display: block;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.careTeam [role='status'] {
+  color: var(--dark);
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 12px;
+}
+.careConfirm {
+  display: grid;
+  gap: 12px;
+}
+.careConfirm .actions {
+  flex-wrap: wrap;
+}
+.patientTable .person .teamLink {
+  margin: 4px 0 0;
+  color: var(--dark);
+  background: transparent;
+  padding: 4px 0;
+  font-size: 12px;
+  font-weight: 700;
+  min-height: 32px;
+  width: fit-content;
+  text-align: left;
+}
+.patientTable .teamLink:hover {
+  text-decoration: underline;
+}

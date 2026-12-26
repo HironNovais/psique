@@ -4,11 +4,13 @@
 
 **Objetivo.** Na expansão, a recepção poderá agendar uma consulta presencial mesmo quando o paciente não tem e-mail, celular ou conta digital. Se a pessoa quiser usar o portal, poderá aceitar um convite de cada estabelecimento em uma única conta pessoal. Cada clínica continua responsável pela própria ficha.
 
+**Recorte incorporado ao MVP.** A [conta pessoal](../CONTA_PACIENTE.md), as [atribuições por profissional](../EQUIPE_PACIENTE.md), a agenda anterior à ativação e os [perfis públicos](../PERFIS_CLINICAS.md) seguem a decisão posterior do titular do produto. A ficha ainda exige e-mail. Métodos alternativos, novos papéis e demais fases seguem em planejamento.
+
 ## 1. O que muda em relação ao Psique
 
-Base de comparação [7078579](https://github.com/HironNovais/psique/commit/70785798a67f976432363fe910fcd5c1a469283d). Os [três percursos de homologação](../HOMOLOGACAO.md#três-cenários-de-homologação-do-mvp) exercitam o comportamento atual. Os critérios futuros abaixo só valerão na expansão aprovada.
+Base de comparação [7078579](https://github.com/HironNovais/psique/commit/70785798a67f976432363fe910fcd5c1a469283d). Os [três percursos de homologação](../HOMOLOGACAO.md#três-cenários-de-homologação-do-mvp) foram atualizados após essa base. A tabela mantém o ponto de partida histórico.
 
-| Hoje | Proposta para a expansão |
+| Na base de comparação | Proposta para a expansão |
 | --- | --- |
 | O [cadastro](../../server/signup.ts) cria titular com perfil profissional. [Gestão e Secretaria](../PRIVACIDADE.md) têm permissões limitadas. | Um titular por organização, inclusive exclusivamente administrativo. Vários administradores delegados com atribuições e unidades explícitas. A pergunta “Você também realiza atendimentos?” abre o cadastro de prestador apenas se necessário. |
 | A [identidade da equipe](../../server/schema.sql) tem vínculo único. O titular participa da seleção pública e da identificação do consultório. | Identidade com vínculos independentes por organização. Seleção explícita do contexto. Mostrar a marca da clínica no acesso e a identidade verificada de quem atende na consulta, inclusive quando o titular não atende. |

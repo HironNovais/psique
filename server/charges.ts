@@ -166,8 +166,10 @@ export function chargeRoutes(
       throw Object.assign(new Error('Cursor inválido.'), { statusCode: 400 })
     const { rows } = await tx.query<ChargeChoice & { page_time: string }>(
       `SELECT ap.id,ap.id AS appointment_id,ap.patient_id,ap.revision,p.name,p.contact_revision,${session} AS session,
-       coalesce(p.fee_cents,av.fee_cents) AS fee_cents,to_char(ap.starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS page_time
+       pr.display_name AS professional_name,
+       coalesce(CASE WHEN p.professional_id=ap.professional_id THEN p.fee_cents END,av.fee_cents) AS fee_cents,to_char(ap.starts_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS page_time
        FROM appointments ap JOIN patients p ON p.id=ap.patient_id AND p.psychologist_id=ap.psychologist_id
+       JOIN professional_profiles pr ON pr.organization_id=ap.psychologist_id AND pr.account_id=ap.professional_id
        LEFT JOIN availability av ON av.psychologist_id=ap.psychologist_id AND av.professional_id=ap.professional_id
        WHERE ${eligible} AND ($3::uuid IS NULL OR ap.patient_id=$3)
        AND ($3::uuid IS NOT NULL OR $4::text='' OR ${patientMatch('$4::text')})
@@ -315,6 +317,7 @@ export function chargeRoutes(
         AND ($8::date IS NULL OR (due,id)>($8::date,$9::uuid)) ORDER BY due,id LIMIT $10)
       SELECT ${totals} AS totals,ARRAY(SELECT row_to_json(item) FROM (
       SELECT ${projection},c.patient_id,p.name,p.contact_revision,c.sent,p.portal_password IS NOT NULL AS activated,
+      (SELECT pr.display_name FROM professional_profiles pr WHERE pr.organization_id=ap.psychologist_id AND pr.account_id=ap.professional_id) AS professional_name,
       (ro.environment=$4::text AND ra.state='connected') AS connected,
       (c.source='asaas' AND ro.issuing_at IS NULL AND ro.stop_at IS NULL AND ro.version=ra.version AND ra.state='connected' AND ro.environment=$4::text AND c.due>=($3::timestamptz AT TIME ZONE coalesce((SELECT calendar_zone FROM organizations WHERE id=c.psychologist_id),$2))::date) AS resume,
       ARRAY(SELECT json_build_object('state',r.state,'author',a.name,'at',r.recorded_at)
@@ -501,7 +504,7 @@ export function chargeRoutes(
         })
         if (ok) {
           await mail.flush(ok.id)
-          return reply.code(201).send({ pending: false })
+          return reply.code(201).send({ pending: false, queued: !!ok.id })
         }
       } catch {
         /* A reserva persiste. Só permitimos conciliar a referência. */
@@ -543,7 +546,7 @@ export function chargeRoutes(
       if (result === 'missing') return missing(reply)
       if (result === 'pending') return pending(reply)
       await mail.flush(result.messageId)
-      return { pending: false, paid: result.paid }
+      return { pending: false, paid: result.paid, queued: !!result.messageId }
     })
   }
 
@@ -588,7 +591,9 @@ export function chargeRoutes(
             rows: [item],
           } = await tx.query(
             `WITH viewer AS (${viewer} FOR SHARE OF a,p,s)
- SELECT ${projection.replace('$4::text', 'NULL')},c.psychologist_id FROM viewer v JOIN patient_charges c ON c.psychologist_id=v.psychologist_id AND c.patient_id=v.id
+ SELECT ${projection.replace('$4::text', 'NULL')},c.psychologist_id,v.office_name,coalesce(v.calendar_zone,$2) AS zone,
+   (SELECT pr.display_name FROM professional_profiles pr WHERE pr.organization_id=ap.psychologist_id AND pr.account_id=ap.professional_id) AS professional
+ FROM viewer v JOIN patient_charges c ON c.psychologist_id=v.psychologist_id AND c.patient_id=v.id
  ${chargeJoins} WHERE c.source='simulation' AND c.id=$4 AND c.state IN ('open','late') AND ap.status<>'cancelled' FOR UPDATE OF c FOR SHARE OF ap`,
             [portalToken(req), zone, clock(), id],
           )

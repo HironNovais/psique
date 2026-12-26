@@ -1,6 +1,7 @@
 import { agendaPageInput, patientPageInput, pageCursor, readCursor, patientMatch } from './paging.ts'
 import { mayAdmit, reviewMessage } from './verification.ts'
 import { lockCare, revalidateCare, type AuthorizeCare, type Scope } from './care.ts'
+import { assignedPatient } from './care-team.ts'
 import { mayCreate } from './db.ts'
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { Pool, PoolClient } from 'pg'
@@ -23,17 +24,19 @@ const unavailable = 'A consulta mudou. Atualize a agenda antes de continuar.'
 const slotSearch = booking.pick({ date: true, repeat: true }).extend({
   duration: z.int().min(1).max(1440),
   appointment_id: z.uuid().optional(),
+  patient_id: z.uuid().optional(),
   expected_zone: z.string().max(100),
   rules_version: z.int().nonnegative(),
 })
 
-// A prévia e a gravação descontam a pausa dos dois lados da reserva. A chave
-// assigned_patient vincula cada paciente a um único profissional do consultório.
+// A prévia e a gravação consideram a agenda do profissional e as demais
+// consultas da mesma ficha, sem expor qual profissional ocupa aquele horário.
 const conflict = `EXISTS(SELECT FROM appointments ap WHERE ap.psychologist_id=$1
    AND ap.status<>'cancelled' AND ap.id IS DISTINCT FROM $9
-   AND (ap.professional_id=$2 OR ap.patient_id=$10)
-   AND ap.starts_at < start+make_interval(mins=>$8+a.gap)
-   AND ap.ends_at > start-make_interval(mins=>a.gap))`
+   AND ((ap.professional_id=$2 AND ap.starts_at < start+make_interval(mins=>$8+a.gap)
+         AND ap.ends_at > start-make_interval(mins=>a.gap))
+     OR (ap.patient_id=$10 AND ap.starts_at < start+make_interval(mins=>$8)
+         AND ap.ends_at > start)))`
 
 class BookingError extends Error {
   status: number
@@ -49,7 +52,11 @@ async function existing(db: PoolClient, scope: Scope, id: string, revision: numb
   const {
     rows: [item],
   } = await db.query(
-    'SELECT status, revision, starts_at, ends_at, request_status,mode,patient_id FROM appointments WHERE psychologist_id=$1 AND id=$2 AND professional_id=$3 AND (NOT $4::boolean OR ends_at>$5) FOR UPDATE',
+    `SELECT status, revision, starts_at, ends_at, request_status,mode,patient_id FROM appointments ap
+     WHERE psychologist_id=$1 AND id=$2 AND professional_id=$3 AND (NOT $4::boolean OR ends_at>$5)
+       AND EXISTS (SELECT FROM patient_professionals care WHERE care.organization_id=ap.psychologist_id
+         AND care.patient_id=ap.patient_id AND care.professional_id=ap.professional_id AND care.active)
+     FOR UPDATE`,
     [scope.org, id, scope.professional, scope.coordinator, now],
   )
   if (!item) throw new BookingError('Consulta não encontrada.', undefined, 404)
@@ -81,13 +88,11 @@ async function reserve(
   if (id) await assertMovable(db, scope, id)
   if ('patient_id' in input) {
     const patient = await db.query(
-      'SELECT portal_password IS NOT NULL AS active FROM patients WHERE psychologist_id=$1 AND id=$2 AND professional_id=$3 FOR SHARE',
-      [owner, input.patient_id, professional],
+      `SELECT FROM patients p WHERE p.psychologist_id=$1 AND p.id=$3 AND ${assignedPatient} FOR SHARE`,
+      [owner, professional, input.patient_id],
     )
     if (!patient.rowCount)
       throw new BookingError('Escolha um paciente do consultório.', 'patient_id', 400)
-    if (!patient.rows[0].active)
-      throw new BookingError('O paciente precisa aceitar o convite para o portal.', 'patient_id')
   }
   const {
     rows: [policy],
@@ -360,7 +365,7 @@ export async function appointmentRoutes(
     try { cursor=readCursor(req.cookies.psique!,context,input.cursor) }
     catch { return reply.code(400).send({message:'Cursor inválido. Atualize a busca.'}) }
     const {rows}=await db.query<PatientChoice>(
-      `SELECT p.id,p.name,p.email FROM patients p WHERE p.psychologist_id=$1 AND p.professional_id=$2
+      `SELECT p.id,p.name,p.email FROM patients p WHERE p.psychologist_id=$1 AND ${assignedPatient}
        AND (NOT $3::boolean OR p.portal_password IS NOT NULL)
        AND ($4::text='' OR ${patientMatch('$4::text')})
        AND ($5::text IS NULL OR (p.name COLLATE "C",p.id)>($5::text COLLATE "C",$6::uuid))
@@ -376,8 +381,8 @@ export async function appointmentRoutes(
     const scope = await authorize(req, reply)
     if (!scope) return
     const { rows } = await db.query(
-      `SELECT id, name, email FROM patients WHERE psychologist_id=$1 AND professional_id=$2
-       AND portal_password IS NOT NULL ORDER BY name,id LIMIT 101`,
+      `SELECT id,name,email FROM patients p WHERE p.psychologist_id=$1 AND ${assignedPatient}
+       ORDER BY name,id LIMIT 101`,
       [scope.org, scope.professional],
     )
     await revalidateCare(db, scope, req)
@@ -388,6 +393,10 @@ export async function appointmentRoutes(
     const scope = await authorize(req, reply)
     if (!scope) return
     const input = slotSearch.parse(req.body)
+    if (input.patient_id && (input.appointment_id || !(await db.query(
+      `SELECT FROM patients p WHERE p.psychologist_id=$1 AND p.id=$3 AND ${assignedPatient}`,
+      [scope.org,scope.professional,input.patient_id],
+    )).rowCount)) return reply.code(400).send({message:'Escolha um paciente da agenda.'})
     const now = clock()
     const {
       rows: [policy],
@@ -399,6 +408,8 @@ export async function appointmentRoutes(
        LEFT JOIN appointments ap ON ap.id=$4 AND ap.psychologist_id=a.psychologist_id
          AND ap.professional_id=a.professional_id AND ap.status='scheduled'
          AND (NOT $5::boolean OR ap.ends_at>$6)
+         AND EXISTS (SELECT FROM patient_professionals care WHERE care.organization_id=ap.psychologist_id
+           AND care.patient_id=ap.patient_id AND care.professional_id=ap.professional_id AND care.active)
        WHERE a.psychologist_id=$1 AND a.professional_id=$2`,
       [scope.org, scope.professional, zone, input.appointment_id ?? null, scope.coordinator, now],
     )
@@ -464,7 +475,7 @@ export async function appointmentRoutes(
         policy.zone,
         input.duration,
         policy.original_id,
-        policy.patient_id,
+        policy.patient_id ?? input.patient_id ?? null,
         policy.pending_start,
       ],
     )
@@ -501,7 +512,7 @@ export async function appointmentRoutes(
     } catch (error) {
       await client.query('ROLLBACK')
       if (error && typeof error === 'object' && 'code' in error && error.code === '23P01' &&
-          'constraint' in error && error.constraint === 'appointment_no_overlap')
+          'constraint' in error && (error.constraint === 'appointment_no_overlap' || error.constraint === 'appointment_patient_no_overlap'))
         return reply.code(409).send({ message: 'Revise os campos.', code:'slot_conflict', fields: { time: ['O horário coincide com outra consulta.'] } })
       if (!(error instanceof BookingError)) throw error
       return reply.code(error.status).send({

@@ -247,7 +247,7 @@ export function BookingDialog({
   const [searched, markSearched]=useState(false)
   const patients = usePages<PatientChoice,Page<PatientChoice>>(
     !item && schedule ? 'appointments/patients/page' : null,
-    {search:patientQuery,active_only:true,limit:25},0,false,
+    {search:patientQuery,active_only:false,limit:25},0,false,
   )
   const [patientId, selectPatient] = useState('')
   const patient = patients.data?.items.find((person) => person.id === patientId)
@@ -378,14 +378,14 @@ export function BookingDialog({
         </div>
       ) : !item && !patients.data?.items.length && !searched ? (
         <div className="bookingHelp">
-          <p>Nenhum paciente ativou o portal ainda.</p>
+          <p>Nenhum paciente nesta agenda.</p>
           {coordinator ? (
-            <p>Peça ao profissional que confira os convites em Pacientes.</p>
+            <p>Peça ao titular que inclua o profissional na equipe de atendimento do paciente.</p>
           ) : (
             <>
               <p>
-                Confira o e-mail e envie o convite em Pacientes. Após o aceite, o paciente aparecerá
-                aqui.
+                Cadastre o paciente ou inclua o profissional na equipe de atendimento em Pacientes.
+                O acesso ao portal é opcional.
               </p>
               <a className="button primary" href={'/painel/pacientes' + scopeSuffix}>
                 Ir para Pacientes
@@ -436,7 +436,7 @@ export function BookingDialog({
                   {patients.data?.next_cursor && <button type="button" className="secondary" disabled={patients.pending} onClick={patients.next}>Mais pacientes</button>}
                   <Feedback error={patients.error}/>
                   <small>
-                    {patient ? patient.email : patients.pending ? 'Buscando pacientes…' : patients.data?.items.length===0 ? 'Nenhum paciente encontrado.' : 'Apenas pacientes que aceitaram o convite.'}
+                    {patient ? patient.email : patients.pending ? 'Buscando pacientes…' : patients.data?.items.length===0 ? 'Nenhum paciente encontrado.' : 'É possível agendar antes da ativação do portal.'}
                   </small>
                 </div>
               )}
@@ -510,6 +510,7 @@ export function BookingDialog({
               weeks={weeks}
               count={Number(count)}
               item={item}
+              patientId={patient?.id}
               zone={expected.expected_zone}
               version={expected.rules_version ?? schedule.rules_version}
               error={error}

@@ -53,6 +53,9 @@ test('Lembretes por horário, revalidação, duas clínicas e concorrência', as
   })
   const a = await office(db, 1),
     b = await office(db, 2)
+  await db.query(`WITH person AS (
+    INSERT INTO portal_accounts(email,password_hash) VALUES('same@example.test','fixture') RETURNING id,email
+  ) UPDATE patients p SET portal_password='linked',portal_account_id=person.id FROM person WHERE p.email=person.email`)
   await db.query('UPDATE clinics SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   const cancelled = await a.book('2032-02-29T13:00Z')
   const changed = await b.book('2032-02-29T13:00Z')
@@ -73,9 +76,8 @@ test('Lembretes por horário, revalidação, duas clínicas e concorrência', as
   const workers = await Promise.all(Array.from({ length: 5 }, () => mail.run()))
   assert.equal(workers.filter(Boolean).length, 2)
   const receipts = await letters(outbox)
-  assert.equal(receipts.length, 2)
+  assert.equal(receipts.length, 1)
   assert.deepEqual(receipts.map((m) => [m.professional, m.email]).sort(), [
-    ['Teste 1', 'atual@example.test'],
     ['Teste 2', 'same@example.test'],
   ])
   for (const r of receipts) {
@@ -86,6 +88,8 @@ test('Lembretes por horário, revalidação, duas clínicas e concorrência', as
   await db.query('UPDATE appointments SET revision=revision+1')
   assert.equal(await mail.reminders(), 0)
   assert.equal(await mail.run(), false)
+  // A troca do endereço retirou o acesso. Só uma nova ativação permite avisos.
+  await db.query("UPDATE patients SET portal_password='fixture' WHERE psychologist_id=$1", [a.id])
   await a.book('2032-02-29T15:00Z')
   await b.book('2032-02-29T15:00Z')
   now = new Date('2032-02-29T14:00Z')
@@ -93,7 +97,7 @@ test('Lembretes por horário, revalidação, duas clínicas e concorrência', as
   await db.query('UPDATE clinics SET active=false WHERE psychologist_id=$1', [a.id])
   now = new Date('2032-02-29T14:05Z')
   await Promise.all([mail.run(), mail.run()])
-  assert.equal((await letters(outbox)).length, 2)
+  assert.equal((await letters(outbox)).length, 1)
   assert.equal(await mail.reminders(), 0)
 })
 
@@ -265,6 +269,9 @@ test('Cobrança na fila só conta entregas confirmadas e descarta avisos após a
   )
   const a = await office(db, 1)
   const appointment = await a.book('2032-03-01T12:00Z')
+  await db.query(`WITH person AS (
+    INSERT INTO portal_accounts(email,password_hash) VALUES('same@example.test','fixture') RETURNING id
+  ) UPDATE patients p SET portal_password='linked',portal_account_id=person.id FROM person WHERE p.id=$1`, [a.patient])
   const post = (path: string, payload: object) =>
     app.inject({
       method: 'POST',
@@ -290,6 +297,10 @@ test('Cobrança na fila só conta entregas confirmadas e descarta avisos após a
   await chmod(outbox, 0o700)
   await due(db)
   await Promise.all([mail.run(), mail.run()])
+  assert.equal((await current()).sent, 0)
+  assert.deepEqual(await letters(outbox), [])
+  await db.query("UPDATE patients SET portal_password='fixture' WHERE id=$1", [a.patient])
+  assert.equal((await post('/' + charge.id + '/resend', {})).statusCode, 200)
   assert.equal((await current()).sent, 1)
   assert.equal((await letters(outbox))[0].email, 'atual@example.test')
   assert.equal((await post('/' + charge.id + '/resend', {})).statusCode, 200)
@@ -302,5 +313,5 @@ test('Cobrança na fila só conta entregas confirmadas e descarta avisos após a
   await mail.run()
   assert.equal((await current()).sent, 2)
   assert.equal((await letters(outbox)).length, 2)
-  assert.equal((await db.query("SELECT * FROM mail_outbox WHERE state='discarded'")).rowCount, 1)
+  assert.equal((await db.query("SELECT * FROM mail_outbox WHERE state='discarded'")).rowCount, 2)
 })

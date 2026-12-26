@@ -123,6 +123,8 @@ test('Revisão de registro e identidade por profissional preserva histórico, po
     saved.id,
     await hashPassword(pass),
   ])
+  const imported = await call('portal/import','',{psychologist_id:org,email:patient.email,old_password:pass,password:pass})
+  assert.equal(imported.statusCode,200,imported.body)
   const login = await call('portal/login', '', {
     email: patient.email,
     password: pass,

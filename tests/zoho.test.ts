@@ -311,7 +311,7 @@ test('Lembrete com resultado incerto não volta após mudança de preferência, 
     const a = await seedOffice(f.db, 'conta' + i + '@example.test', '11/00' + i)
     offices.push(a.psychologist_id)
     await f.db.query(
-      "WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Paciente','p@example.test','weekly') RETURNING *) INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) SELECT $1,id,$2::timestamptz+interval '1 hour',$2::timestamptz+interval '2 hours','online' FROM p",
+      "WITH p AS (INSERT INTO patients(psychologist_id,name,email,frequency,portal_password) VALUES($1,'Paciente','p@example.test','weekly','fixture') RETURNING *) INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) SELECT $1,id,$2::timestamptz+interval '1 hour',$2::timestamptz+interval '2 hours','online' FROM p",
       [a.psychologist_id, f.clock()],
     )
   }

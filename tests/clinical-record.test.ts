@@ -80,6 +80,36 @@ async function setup(t: TestContext, enforceVerification = false) {
   return {app,db,admin,outbox,a,b,org,colleague,otherActivity,rootId,sessions,own,anotherOwn,assigned,foreign,notPsychology,first,next,current,cancelled,future,unperformed,other,third,nonClinical,base,route,call,ok,reject,get,save,finalize,find}
 }
 
+test('Equipe adicional mantém o prontuário de cada profissional isolado na mesma ficha', async t => {
+  const f = await setup(t)
+  const team = 'care/patients/' + f.own + '/team'
+  const member = { professional_id: f.colleague.id, active: true, revision: 0 }
+  await f.reject(f.call(f.base(), f.sessions.pro), [404])
+  await f.ok(f.call(team, f.sessions.a, member, 'PUT'))
+  const visit = (await f.db.query(
+    `INSERT INTO appointments(psychologist_id,professional_id,patient_id,starts_at,ends_at,mode,status)
+     VALUES ($1,$2,$3,'2032-03-02T12:00Z','2032-03-02T12:50Z','in_person','completed') RETURNING id`,
+    [f.org, f.colleague.id, f.own],
+  )).rows[0].id as string
+  const colleagueNote = 'Relato exclusivo do segundo profissional'
+  await f.save(f.current, complete())
+  await f.save(visit, complete({response: colleagueNote}), 0, randomUUID(), f.sessions.pro)
+  const primary = await f.get()
+  const additional = await f.get(visit, f.sessions.pro)
+  assert.equal(f.find(primary, f.current).values.response, marker)
+  assert.equal(f.find(additional, visit).values.response, colleagueNote)
+  assert.equal(primary.visits.some(v => v.id === visit), false)
+  assert.deepEqual(additional.visits.map(v => v.id), [visit])
+  assert.ok(!JSON.stringify(primary).includes(colleagueNote))
+  assert.ok(!JSON.stringify(additional).includes(marker))
+  await f.reject(f.call(f.base() + '?appointment_id=' + f.current, f.sessions.pro), [404])
+  await f.reject(f.call(f.base() + '?appointment_id=' + visit, f.sessions.a), [404])
+  await f.ok(f.call(team, f.sessions.a, {...member, active: false, revision: 1}, 'PUT'))
+  await f.reject(f.call(f.base(), f.sessions.pro), [404])
+  assert.equal((await f.db.query('SELECT id FROM clinical_evolutions WHERE patient_id=$1', [f.own])).rowCount, 2)
+  assert.equal(f.find(await f.get(), f.current).values.response, marker)
+})
+
 // Exercita também o contrato puro; os mesmos códigos são trabalhados abaixo
 // pelas rotas autenticadas sobre um esquema PostgreSQL descartável.
 test('Contrato do prontuário distingue ausências, negativas, zero, sete subconjuntos e condicionais',()=>{
@@ -424,14 +454,19 @@ test('Migração 12 para prontuário preserva pacientes, agenda, autoria preexis
   const member=await seedMember(db,owner.psychologist_id,'professional','clinical-migrate-b@example.test',secret())
   const p=(await db.query("INSERT INTO patients(psychologist_id,professional_id,name,email,frequency) VALUES($1,$2,'Paciente migrado fictício','clinical-migrate-p@example.test','weekly') RETURNING id",[owner.psychologist_id,member.id])).rows[0].id
   await db.query("INSERT INTO appointments(psychologist_id,professional_id,patient_id,starts_at,ends_at,mode,status) VALUES($1,$2,$3,'2032-03-01T12:00Z','2032-03-01T12:50Z','online','completed')",[owner.psychologist_id,member.id,p])
-  const snapshot=async()=>Promise.all(['patients','appointments','memberships','professional_profiles'].map(async tab=>(await db.query('SELECT to_jsonb(x) AS row FROM '+tab+' x ORDER BY to_jsonb(x)::text')).rows))
+  const snapshot=async()=>Promise.all(['patients','appointments','memberships','professional_profiles'].map(async tab=>(await db.query("SELECT to_jsonb(x) - 'portal_account_id' AS row FROM "+tab+" x ORDER BY to_jsonb(x)::text")).rows))
   const before=await snapshot()
   const ledger=(await db.query('SELECT * FROM psique_schema_migrations ORDER BY version')).rows
   assert.equal(ledger.length,12);await assert.rejects(assertSchemaReady(db))
   await initialize(db);await assertSchemaReady(db)
   assert.deepEqual(await snapshot(),before)
   const after=(await db.query('SELECT * FROM psique_schema_migrations ORDER BY version')).rows
-  assert.deepEqual(after.slice(0,12),ledger);assert.equal(after.length,15);assert.equal(after[12].version,13);assert.equal(after[13].version,14);assert.equal(after[14].version,15)
+  assert.deepEqual(after.slice(0,12),ledger)
+  assert.deepEqual(after.slice(12).map(row=>row.version),[13,14,15,16,17,18])
+  assert.equal((await db.query('SELECT portal_account_id FROM patients WHERE id=$1',[p])).rows[0].portal_account_id,null)
+  assert.deepEqual((await db.query(
+    'SELECT organization_id,professional_id,active FROM patient_professionals WHERE patient_id=$1',[p],
+  )).rows,[{organization_id:owner.psychologist_id,professional_id:member.id,active:true}])
   for(const table of ['clinical_evolutions','clinical_anamneses','clinical_goal_versions','clinical_addenda','clinical_audit','clinical_requests'])assert.equal((await db.query('SELECT count(*)::int AS n FROM '+table)).rows[0].n,0)
   await initialize(db);assert.deepEqual((await db.query('SELECT * FROM psique_schema_migrations ORDER BY version')).rows,after)
   assert.deepEqual(await snapshot(),before)

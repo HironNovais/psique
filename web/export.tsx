@@ -8,7 +8,9 @@ export function ExportButton({
   personal,
   limited,
   person,
+  portalOffice,
 }: {
+  portalOffice?: { office_id: string; office_name: string }
   personal?: boolean
   limited?: boolean
   person?: Patient
@@ -25,7 +27,7 @@ export function ExportButton({
         ? 'Exportar meus pacientes'
         : 'Exportar consultório'
   const subtitle = personal
-    ? 'Apenas seus dados neste consultório.'
+    ? portalOffice ? 'Apenas seus dados em ' + portalOffice.office_name + '.' : 'Apenas seus dados neste consultório.'
     : person
       ? person.name + ' · ' + person.email
       : limited
@@ -40,7 +42,7 @@ export function ExportButton({
     setPending(true)
     setError('')
     try {
-      await downloadExport(scope, password, person?.id)
+      await downloadExport(scope, password, person?.id, portalOffice?.office_id)
       setOpen(false)
     } catch (e) {
       setError(message(e))

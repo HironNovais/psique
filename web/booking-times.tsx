@@ -11,6 +11,7 @@ type Props = Slot & {
   weeks: number
   count: number
   item?: Appointment
+  patientId?: string
   zone: string
   version: number
   error: string
@@ -38,6 +39,7 @@ export function BookingTimes({
   weeks,
   count,
   item,
+  patientId,
   zone,
   version,
   error,
@@ -56,7 +58,7 @@ export function BookingTimes({
         ? 'Informe de 2 a 52 sessões.'
         : ''
   const id = item?.id
-  const key = [week, duration, weeks, count, zone, version, id, revision].join('/')
+  const key = [week, duration, weeks, count, zone, version, id, patientId, revision].join('/')
   useEffect(() => {
     const update = () => refresh((n) => n + 1)
     window.addEventListener('focus', update)
@@ -71,6 +73,7 @@ export function BookingTimes({
           date: week,
           duration,
           appointment_id: id,
+          patient_id: id ? undefined : patientId,
           expected_zone: zone,
           rules_version: version,
           repeat: weeks ? { weeks, count } : undefined,
@@ -84,7 +87,7 @@ export function BookingTimes({
       live = false
       clearTimeout(timer)
     }
-  }, [key, week, duration, weeks, count, zone, version, id, invalid, error])
+  }, [key, week, duration, weeks, count, zone, version, id, patientId, invalid, error])
   const current = result?.key === key ? result : undefined
   const slots = current?.slots?.filter((s) => s.date === date)
   const last = shift(week, 6)

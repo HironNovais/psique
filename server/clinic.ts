@@ -5,6 +5,7 @@ import {mayAdmit,reviewMessage} from './verification.ts'
 import { contactCount } from './leads.ts'
 import { careWrite, revalidateCare, type AuthorizeCare, type Scope } from './care.ts'
 import { appointmentRoutes } from './appointments.ts'
+import { assignedPatient, careTeamRoutes } from './care-team.ts'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { Pool } from 'pg'
 import { z } from 'zod'
@@ -29,9 +30,17 @@ function validZone(zone: string) {
 }
 function fields(scope: Scope, table = 'patients') {
   if (scope.coordinator) return 'id,name,email'
-  const basic = "id,name,email,frequency,registration ? 'mobile' AS has_mobile"
+  const listing = table === 'p'
+  const basic = listing
+    ? "id,name,email,frequency,(p.professional_id=$2 AND registration ? 'mobile') AS has_mobile,p.professional_id<>$2 AS additional_care"
+    : "id,name,email,frequency,registration ? 'mobile' AS has_mobile"
   if (!scope.owner) return basic
-  return `${basic}, fee_cents, CASE WHEN portal_password IS NOT NULL THEN 'active' WHEN link_hash IS NULL THEN 'inactive'
+  const fee = listing
+    ? `CASE WHEN p.professional_id=$2 THEN p.fee_cents ELSE (
+       SELECT a.fee_cents FROM availability a WHERE a.psychologist_id=p.psychologist_id AND a.professional_id=$2
+      ) END AS fee_cents`
+    : 'fee_cents'
+  return `${basic}, ${fee}, CASE WHEN portal_password IS NOT NULL THEN 'active' WHEN link_hash IS NULL THEN 'inactive'
  WHEN link_clinic_version IS DISTINCT FROM (SELECT a.portal_version FROM clinics a WHERE a.psychologist_id=${table}.psychologist_id) THEN 'revoked'
  WHEN link_expires_at<=clock_timestamp() THEN 'expired' ELSE 'invited' END AS access`
 }
@@ -54,11 +63,12 @@ export async function clinicRoutes(
   syntheticAdmission = false,
 ) {
   await appointmentRoutes(app, db, authorize, clock, zone, syntheticAdmission)
+  careTeamRoutes(app, db, authorize, clock, zone, syntheticAdmission)
   app.get('/api/summary', async (req, reply) => {
     const scope = await authorize(req, reply)
     if (!scope) return
     const metrics = scope.owner
-      ? `(SELECT count(*)::int FROM patients WHERE psychologist_id=$1 AND professional_id=$2) AS patients,
+      ? `(SELECT count(*)::int FROM patients p WHERE p.psychologist_id=$1 AND ${assignedPatient}) AS patients,
              (SELECT count(*)::int FROM patient_charges c JOIN appointments ap
                ON ap.psychologist_id=c.psychologist_id AND ap.patient_id=c.patient_id AND ap.id=c.appointment_id
                WHERE (c.source=$3 OR ($3='manual' AND c.source='asaas' AND EXISTS(
@@ -170,7 +180,8 @@ export async function clinicRoutes(
     const scope = await authorize(req, reply)
     if (!scope) return
     const { rows } = await db.query(
-        `SELECT ${fields(scope)} FROM patients WHERE psychologist_id=$1 AND professional_id=$2 ORDER BY name,id LIMIT 101`,
+        `SELECT ${fields(scope,'p')}
+           FROM patients p WHERE p.psychologist_id=$1 AND ${assignedPatient} ORDER BY name,id LIMIT 101`,
         [scope.org, scope.professional],
       )
     await revalidateCare(db, scope, req)
@@ -193,9 +204,10 @@ export async function clinicRoutes(
       OR ($4='pending' AND p.portal_password IS NULL AND p.link_hash IS NOT NULL))`
     const {rows:[result]}=await db.query<{total:number;matching:number;items:Patient[]}>(
       `WITH counts AS (
-        SELECT count(*)::int AS total,count(*) FILTER(WHERE ${matching})::int AS matching FROM patients p WHERE p.psychologist_id=$1 AND p.professional_id=$2
+        SELECT count(*)::int AS total,count(*) FILTER(WHERE ${matching})::int AS matching FROM patients p WHERE p.psychologist_id=$1 AND ${assignedPatient}
       ), page AS (
-        SELECT ${fields(scope,'p')} FROM patients p WHERE p.psychologist_id=$1 AND p.professional_id=$2 AND ${matching}
+        SELECT ${fields(scope,'p')}
+          FROM patients p WHERE p.psychologist_id=$1 AND ${assignedPatient} AND ${matching}
          AND ($5::text IS NULL OR (p.name COLLATE "C",p.id)>($5::text COLLATE "C",$6::uuid))
          ORDER BY p.name COLLATE "C",p.id LIMIT $7
       )

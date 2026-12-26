@@ -36,6 +36,7 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
   })
   const { call, login } = client(app)
   const user = { email: 'legado@example.test', password: password() }
+  const patientPass = password()
   const old = await db.query(
     `INSERT INTO accounts(role,email,name,password_hash,active,psychologist_id,crp,plan,session_version,portal_version,billing_blocked,billing_grace_until)
  VALUES('psychologist',$1,'Titular',$2,true,gen_random_uuid(),'11/101','Inicial',7,4,true,'2025-01-08'),
@@ -54,8 +55,8 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
   ])
   await db.query(
     `INSERT INTO patients(psychologist_id,name,email,frequency,portal_version,portal_password)
-  VALUES($1,'Paciente','cliente@example.test','Semanal',3,'x'),($2,'Outro paciente','cliente@example.test','Avulsa',1,null)`,
-    [tenant, b.psychologist_id],
+  VALUES($1,'Paciente','cliente@example.test','Semanal',3,$3),($2,'Outro paciente','cliente@example.test','Avulsa',1,null)`,
+    [tenant, b.psychologist_id,await hashPassword(patientPass)],
   )
   await db.query(
     "INSERT INTO patient_sessions SELECT $1,psychologist_id,id,3,4,now()+interval '1 hour' FROM patients WHERE psychologist_id=$2",
@@ -155,6 +156,19 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
     record.refund_pending=false
   }
   await initialize(db)
+  const {rows:[person]}=await db.query('SELECT id,email,password_hash FROM portal_accounts')
+  assert.equal(person.email,'cliente@example.test')
+  for (const {record} of before[tables.indexOf('patients')]) {
+    record.portal_account_id=null
+    if (record.portal_password) {
+      assert.equal(person.password_hash,record.portal_password)
+      record.portal_account_id=person.id
+      record.portal_password='linked'
+      record.portal_version++
+    }
+  }
+  for(const {record} of before[tables.indexOf('patient_sessions')])
+    Object.assign(record,{portal_account_id:null,account_version:null,linked_at_login:false})
   assert.deepEqual(await snapshot(tables), before)
   for (const table of [
     'patients',
@@ -212,7 +226,10 @@ test('Importação do consultório em uso preserva dados, sessões, convite, ext
     401,
   )
   assert.equal((await call('subscription', staff)).json().accounts[0].invoices.length, 1)
-  const patient = await call('portal/me', portal)
+  assert.equal((await call('portal/me',portal)).statusCode,401)
+  const personal=await call('portal/login','',{email:person.email,password:patientPass})
+  assert.equal(personal.statusCode,200,personal.body)
+  const patient = await call('portal/me', personal.cookies[0].value)
   assert.equal(patient.statusCode, 200)
   assert.equal(patient.json().items.length, 1)
   assert.equal(patient.json().charges.length, 1)

@@ -392,7 +392,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await visitor.getByText(/Convite gerado para/).waitFor()
   const outdated = await delivery()
   await button(visitor, 'Novo Agendamento').first().click()
-  await visitor.getByRole('dialog').getByText(/Nenhum paciente ativou/).waitFor()
+  await visitor.getByRole('dialog').getByText(/É possível agendar antes da ativação/).waitFor()
   await visitor.getByRole('dialog').getByRole('button', { name: 'Fechar' }).click()
   await visitor.locator('dialog[aria-labelledby=modal-title]').waitFor({ state: 'detached' })
   await button(visitor, 'Aguardando ativação').click()
@@ -630,7 +630,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   const staffJoin = visitor.getByRole('link', { name: 'Entrar na Chamada' })
   assert.equal(await staffJoin.count(), 0)
   await portal.goto(url + '/portal/entrar')
-  await portal.getByLabel('Consultório').selectOption({ label: 'Joana Exemplo · CRP 12/10000' })
+  assert.equal(await portal.getByLabel('Consultório', { exact: true }).count(), 0)
   await portal.getByLabel('E-mail de acesso').fill(accountEmail)
   await portal.getByLabel('Senha', { exact: true }).fill(portalPassword)
   await button(portal, 'Entrar').click()
@@ -796,7 +796,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
     .click()
   for (const [office, email] of [
     [visitor, 'separado@example.test'],
-    [otherOffice, accountEmail],
+    [otherOffice, 'outro-consultorio@example.test'],
   ] as const) {
     await button(office, 'Novo paciente').click()
     await office.getByLabel('Nome completo').fill('Outro Paciente')
@@ -815,7 +815,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   const recovery = await open()
   await recovery.getByText('Área do paciente').click()
   await recovery.getByText('Esqueci minha senha').click()
-  await recovery.getByLabel('Consultório').selectOption({ label: 'Joana Exemplo · CRP 12/10000' })
+  assert.equal(await recovery.getByLabel('Consultório', { exact: true }).count(), 0)
   await recovery.getByLabel('E-mail de acesso').fill(accountEmail)
   await button(recovery, 'Solicitar link').click()
   await recovery.getByText(/Se houver acesso ativo/).waitFor()
@@ -833,7 +833,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await recovery.getByRole('heading', { name: /13:00/ }).waitFor()
   await button(recovery, 'Sair').click()
   await recovery.waitForURL(url + '/portal/entrar')
-  await recovery.getByLabel('Consultório').selectOption({ label: 'Joana Exemplo · CRP 12/10000' })
+  assert.equal(await recovery.getByLabel('Consultório', { exact: true }).count(), 0)
   await recovery.getByLabel('E-mail de acesso').fill(accountEmail)
   await recovery.getByLabel('Senha', { exact: true }).fill(renewed)
   await button(recovery, 'Entrar').click()
@@ -849,7 +849,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   await row.getByRole('button', { name: 'Ativar' }).click()
   await row.getByRole('button', { name: 'Suspender' }).waitFor()
   await recovery.goto(url + '/portal/entrar')
-  await recovery.getByLabel('Consultório').selectOption({ label: 'Joana Exemplo · CRP 12/10000' })
+  assert.equal(await recovery.getByLabel('Consultório', { exact: true }).count(), 0)
   await recovery.getByLabel('E-mail de acesso').fill(accountEmail)
   await recovery.getByLabel('Senha', { exact: true }).fill(renewed)
   await button(recovery, 'Entrar').click()
@@ -987,7 +987,7 @@ test('Captação, gestão de contas, agenda, convites, portal, recuperação, as
   now = new Date('2032-03-13T12:00Z')
   await recovery.context().clearCookies()
   await recovery.goto(pix)
-  await recovery.getByLabel('Consultório').selectOption({ label: 'Joana Exemplo · CRP 12/10000' })
+  assert.equal(await recovery.getByLabel('Consultório', { exact: true }).count(), 0)
   await recovery.getByLabel('E-mail de acesso').fill(accountEmail)
   await recovery.getByLabel('Senha', { exact: true }).fill(renewed)
   await button(recovery, 'Entrar').click()
@@ -1438,10 +1438,15 @@ test('Equipe seleciona profissional, agenda e confere permissões por função',
   await button(page, 'Cadastrar').click()
   await page.getByText(/Cadastro confirmado/).waitFor()
   await capture(page, 'clinica-pacientes')
-  await db.query("UPDATE patients SET portal_password='fixture' WHERE professional_id=$1", [member.id])
+  await button(page, 'Equipe de atendimento de Paciente da Equipe').click()
+  await button(page, 'Incluir Titular Exemplo').click()
+  await button(page, 'Confirmar inclusão').click()
+  await button(page, 'Remover Titular Exemplo').waitFor()
+  await page.getByRole('dialog').getByRole('button', {name: 'Fechar'}).click()
   await navigate(page, 'Agenda')
   await button(page, 'Novo Agendamento').first().click()
   const modal = page.getByRole('dialog')
+  await modal.getByText(/É possível agendar antes da ativação/).waitFor()
   await modal.getByLabel('Paciente', { exact: true }).selectOption({ index: 1 })
   await modal.getByLabel('Horário', { exact: true }).fill('10:00')
   await capture(page, 'clinica-modal')
@@ -1455,6 +1460,13 @@ test('Equipe seleciona profissional, agenda e confere permissões por função',
   await select.selectOption(owner.id)
   await page.waitForURL(url + '/painel/agenda')
   await page.getByText('Nenhuma sessão nesta categoria.').waitFor()
+  await navigate(page, 'Pacientes')
+  await page.getByText('Atendimento compartilhado').waitFor()
+  assert.equal(await button(page, 'Editar Paciente da Equipe').count(), 0)
+  await button(page, 'Equipe de atendimento de Paciente da Equipe').click()
+  await button(page, 'Remover Titular Exemplo').click()
+  await button(page, 'Confirmar remoção').click()
+  await page.getByText(/Nenhum paciente cadastrado/).waitFor()
   await navigate(pro, 'Agenda')
   await button(pro, 'Google Meet').waitFor()
   await capture(pro, 'clinica-agenda')
@@ -1831,10 +1843,16 @@ test('Disponibilidade avançada, conflito de série, horário especial e revisã
   await page.getByText('Horários em America/New_York').waitFor()
   await button('Novo Agendamento').click()
   const modal = page.getByRole('dialog')
-  await modal.getByLabel('Paciente', { exact: true }).selectOption({ index: 1 })
+  const patient = modal.getByLabel('Paciente', { exact: true })
+  // O agendamento pelo consultório independe da ativação da conta no portal.
+  await patient.selectOption({ label: 'Convite pendente · pendente@example.test' })
+  await modal.getByText('pendente@example.test', { exact: true }).waitFor()
   assert.deepEqual(await modal.locator('select[name=patient_id] option').allTextContents(), [
-    'Escolha um paciente', 'Pessoa Fictícia · p@example.test',
+    'Escolha um paciente',
+    'Convite pendente · pendente@example.test',
+    'Pessoa Fictícia · p@example.test',
   ])
+  await patient.selectOption({ label: 'Pessoa Fictícia · p@example.test' })
   await modal.getByText('p@example.test', { exact: true }).waitFor()
   await button('10:00').waitFor()
   assert.ok(await button('Semana anterior').isDisabled())
@@ -1927,6 +1945,21 @@ async function assertNeutralCard(card: Locator) {
   assert.ok(ratio >= 4.5, 'Contraste do texto sobre a superfície da sessão')
 }
 
+async function importPortalAccount(
+  app: Awaited<ReturnType<typeof fixture>>['app'],
+  psychologist_id: string,
+  email: string,
+  password: string,
+) {
+  const response = await app.inject({
+    method: 'POST',
+    url: '/api/portal/import',
+    headers: { 'x-psique': '1' },
+    payload: { psychologist_id, email, old_password: password, password },
+  })
+  assert.equal(response.statusCode, 200, response.body)
+}
+
 test('Aparência do consultório, contato público, portal e preferência de lembretes', async (t) => {
   const { db, app } = await fixture(t, true, () => new Date('2032-03-01T11:00Z'))
   const office = await seedOffice(db, 'exemplo@example.test', '01/9971', 'Profissional Exemplo')
@@ -1941,6 +1974,7 @@ test('Aparência do consultório, contato público, portal e preferência de lem
  SELECT psychologist_id,id,'2032-03-02T14:00Z','2032-03-02T14:50Z','online' FROM p`,
     [office.psychologist_id, hash],
   )
+  await importPortalAccount(app, office.psychologist_id, 'teste@example.test', pass)
   const url = await app.listen({ host: '127.0.0.1', port: 0 })
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
   t.after(() => browser.close())
@@ -2029,7 +2063,7 @@ test('Aparência do consultório, contato público, portal e preferência de lem
   assert.equal(await contact.locator('.officeLogo').count(), 0)
   const patient = await tab()
   await patient.goto(url + '/portal/entrar')
-  await patient.getByLabel('Consultório').selectOption(office.psychologist_id)
+  assert.equal(await patient.getByLabel('Consultório', { exact: true }).count(), 0)
   await patient.getByLabel('E-mail de acesso').fill('teste@example.test')
   await patient.getByLabel('Senha', { exact: true }).fill(pass)
   await patient.getByRole('button', { name: 'Entrar', exact: true }).click()
@@ -2210,8 +2244,7 @@ test('Ficha de integrante sem emergência, com dados pessoais, função, famíli
 test('Ficha do paciente no consultório e no portal, foto, validação e edição simultânea', async (t) => {
   const { app, db } = await fixture(t, true, () => new Date('2032-03-01T11:00Z'))
   const office = await seedOffice(db, 'ficha@example.test', '12/309', 'Profissional de teste')
-  const staff = randomBytes(24).toString('hex'),
-    patient = randomBytes(24).toString('hex')
+  const staff = randomBytes(24).toString('hex')
   await seedSession(db, staff, office.id)
   const url = await app.listen({ host: '127.0.0.1', port: 0 })
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
@@ -2295,11 +2328,12 @@ test('Ficha do paciente no consultório e no portal, foto, validação e ediçã
     .getByText(/Cadastro confirmado/)
     .waitFor()
   const password = randomBytes(18).toString('hex')
-  await db.query(
-    `WITH p AS (UPDATE patients SET portal_password=$3 WHERE psychologist_id=$1 RETURNING *)
-       INSERT INTO patient_sessions SELECT $2,psychologist_id,id,portal_version,0,now()+interval '1 hour' FROM p`,
-    [office.psychologist_id, tokenHash(patient), await hashPassword(password)],
-  )
+  await db.query('UPDATE patients SET portal_password=$2 WHERE psychologist_id=$1', [
+    office.psychologist_id,
+    await hashPassword(password),
+  ])
+  const email = 'teste@example.test'
+  await importPortalAccount(app, office.psychologist_id, email, password)
   await page.reload()
   await button(page, 'Editar Pessoa Fictícia').click()
   assert.equal(await cpf.isEditable(), false)
@@ -2340,7 +2374,12 @@ test('Ficha do paciente no consultório e no portal, foto, validação e ediçã
     }
   }
   await page.setViewportSize({ width: 390, height: 844 })
-  await portal.context().addCookies([{ url, name: 'psique_patient', value: patient }])
+  const login = (password: string) =>
+    portal.request.post(url + '/api/portal/login', {
+      headers: { 'x-psique': '1' },
+      data: { email, password },
+    })
+  assert.equal((await login(password)).status(), 200)
   await portal.goto(url + '/portal/perfil')
   await field(portal, 'CPF').waitFor()
   assert.equal(await field(portal, 'CPF').inputValue(), '123.456.789-09')
@@ -2363,7 +2402,7 @@ test('Ficha do paciente no consultório e no portal, foto, validação e ediçã
   await button(page, 'Família e trabalho').click()
   assert.equal(await field(page, 'Profissão').inputValue(), 'Pesquisa')
   await button(portal, 'Meu vínculo').click()
-  await portal.locator('.recordPanel').getByText('Profissional de teste').waitFor()
+  await portal.locator('.recordPanel').getByText('Profissional de teste', { exact: true }).waitFor()
   await button(portal, 'Conta e senha').click()
   const next = randomBytes(18).toString('hex')
   await field(portal, 'Senha atual').fill(password)
@@ -2374,6 +2413,8 @@ test('Ficha do paciente no consultório e no portal, foto, validação e ediçã
   await portal.reload()
   await button(portal, 'Emergência').click()
   assert.equal(await field(portal, 'Telefone secundário').inputValue(), '(11) 98888-6666')
+  assert.equal((await login(password)).status(), 401)
+  assert.equal((await login(next)).status(), 200)
   assert.deepEqual(errors, [])
 })
 
@@ -2694,7 +2735,7 @@ test('Mensagens externas com transporte injetado • convite, ativação e recup
   await portal.getByRole('button', { name: 'Ativar minha conta' }).click()
   await portal.getByText('Entrar no portal').waitFor()
   await portal.goto(url + '/portal/recuperar')
-  await portal.getByLabel('Consultório').selectOption(owner.psychologist_id)
+  assert.equal(await portal.getByLabel('Consultório', { exact: true }).count(), 0)
   await portal.getByLabel('E-mail de acesso').fill(email)
   await portal.getByRole('button', { name: 'Solicitar link' }).click()
   await portal.getByText(/confira seu e-mail para redefinir/).waitFor()
@@ -2702,7 +2743,7 @@ test('Mensagens externas com transporte injetado • convite, ativação e recup
   await open('/portal/redefinir')
   await portal.goto(url + '/portal/financeiro')
   await portal.waitForURL(url + '/portal/entrar?destino=financeiro')
-  await portal.getByLabel('Consultório').selectOption(owner.psychologist_id)
+  assert.equal(await portal.getByLabel('Consultório', { exact: true }).count(), 0)
   await portal.getByLabel('E-mail de acesso').fill(email)
   await portal.getByLabel('Senha', { exact: true }).fill(password)
   await portal.getByRole('button', { name: 'Entrar', exact: true }).click()
@@ -2730,6 +2771,7 @@ test('Exportação de JSON pelo titular, profissional e portal na restrição', 
  VALUES($1,$2,'João Exemplo','joao@example.test','weekly',$3,15000),($1,$4,'Outra Pessoa','outra@example.test','single',$3,17000)`,
     [org, clinic.id, hash, pro.id],
   )
+  await importPortalAccount(app, org, 'joao@example.test', password)
   const url = await app.listen({ host: '127.0.0.1', port: 0 })
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH })
   t.after(() => browser.close())
@@ -2779,7 +2821,7 @@ test('Exportação de JSON pelo titular, profissional e portal na restrição', 
     await check(label, scope, scope === 'office' ? 2 : 1)
   }
   await page.goto(url + '/portal/entrar')
-  await page.getByLabel('Consultório').selectOption(org)
+  assert.equal(await page.getByLabel('Consultório', { exact: true }).count(), 0)
   await page.getByLabel('E-mail de acesso').fill('joao@example.test')
   await page.getByLabel('Senha', { exact: true }).fill(password)
   await button('Entrar').click()

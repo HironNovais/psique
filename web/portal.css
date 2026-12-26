@@ -78,12 +78,6 @@
   color: var(--muted);
   margin: 0;
 }
-.officeSwitch {
-  display: grid;
-  gap: 16px;
-  padding: 20px 24px;
-  overflow-wrap: anywhere;
-}
 .portalToggle {
   color: var(--dark);
 }
@@ -513,4 +507,199 @@
 }
 .profileDownload {
   margin-top: 16px;
+}
+
+/* As sessões e as cobranças conservam a identidade do atendimento na visão pessoal. */
+.portal .sessionProvider {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: 13px;
+  margin: 4px 0;
+  min-width: 0;
+}
+.portal .sessionProvider span {
+  color: var(--muted);
+}
+.portal .sessionProvider small {
+  flex-basis: 100%;
+  color: #92400e;
+}
+.sessionHighlight .sessionProvider {
+  margin-bottom: 12px;
+}
+.portal .portalPayee {
+  color: var(--ink);
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.portal .sidebar nav .button {
+  font-size: 13px;
+  min-height: 44px;
+}
+.portal .sidebar .button svg {
+  flex-shrink: 0;
+}
+.officeProfile {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.portal .profileScope,
+.portal .networkEmpty {
+  padding: 20px;
+  line-height: 1.6;
+}
+.portal .profileScope .field,
+.portal .profileScope select {
+  width: 100%;
+  min-width: 0;
+}
+.portal .profileScope select {
+  max-width: 100%;
+}
+.portal .profileScope label {
+  display: block;
+  margin-bottom: 6px;
+}
+.portal .profileScope small {
+  margin-top: 8px;
+}
+.portal .networkLink {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+}
+.officeCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 16px;
+}
+.portal button.officeCard {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding: 20px;
+  gap: 16px;
+  text-align: left;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  min-height: 118px;
+  white-space: normal;
+}
+.portal button.officeCard:hover {
+  border-color: var(--primary);
+}
+.officeCard strong {
+  font-size: 16px;
+  font-weight: 700;
+}
+.portal .officeCard > svg,
+.portal .officeVisit svg {
+  color: var(--dark);
+}
+.portal .networkLogo {
+  height: 54px;
+  width: 54px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  object-fit: contain;
+  background: var(--canvas);
+  color: var(--dark);
+  flex-shrink: 0;
+}
+.portal img.networkLogo {
+  background: #fff;
+}
+.portal .officeVisit {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.portal .officeVisit svg {
+  flex: none;
+}
+.officeHistory,
+.networkHistory,
+.providerSessions {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.portal .providerCard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 18px;
+  padding: 20px;
+}
+.portal .providerCard .avatar {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+}
+.portal .providerCard h3 {
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.providerLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.portal .providerDetails {
+  grid-column: 1/-1;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.portal .providerSessions .row {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.portal .providerLinks .secondary {
+  font-size: 13px;
+  border: 1px solid var(--border);
+}
+@media (max-width: 860px) {
+  .portal .providerCard {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .providerLinks {
+    grid-column: 1/-1;
+  }
+}
+@media (max-width: 559px) {
+  .portal .providerCard {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 16px;
+    gap: 12px;
+  }
+  .portal button.officeCard {
+    padding: 16px;
+    gap: 12px;
+  }
+  .portal .networkLogo {
+    width: 42px;
+    height: 42px;
+  }
+  .officeCard strong {
+    font-size: 15px;
+  }
+  .portal .profileScope {
+    padding: 16px;
+  }
+  .portal .sessionInfo {
+    align-items: start;
+  }
+  .portal .sessionProvider {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

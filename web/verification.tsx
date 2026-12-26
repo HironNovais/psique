@@ -347,14 +347,20 @@ export function ProfessionalReviews() {
     </div>
   )
 }
-export function ReportProfile({ office }: { office?: string }) {
+export function ReportProfile({ office, portalOffice, professionalId }: {
+  office?: string
+  portalOffice?: string
+  professionalId?: string
+}) {
   const [open, setOpen] = useState(false),
     [done, complete] = useState(false),
     f = useForm(
       office ? 'professional-reports' : 'portal/professional-reports',
       () => complete(true),
       'POST',
-      office ? { psychologist_id: office } : {},
+      office ? { psychologist_id: office } : { professional_id: professionalId },
+      undefined,
+      portalOffice,
     )
   return (
     <div className="reportProfile">

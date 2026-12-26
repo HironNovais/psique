@@ -51,6 +51,7 @@ const draftInput = z
     ...options,
     duration: positive.refine((v) => durations.includes(v)),
     show_photo: z.boolean(),
+    show_clinic: z.boolean().default(false),
     payment: z.literal('private'),
     city_code: z.union([city, z.literal('')]),
     district,
@@ -130,7 +131,7 @@ const related = `LEFT JOIN directory_cities city ON city.code=d.city_code
 // A exceção sintética da agenda nunca autoriza divulgação.
 const confirmed = `v.state='decided' AND v.source_state='available' AND v.reason='matched'
  AND v.reviewed_by<>p.account_id AND v.reviewed_at IS NOT NULL`
-const visible = `FROM directory_profiles d
+export const visible = `FROM directory_profiles d
  JOIN organizations o ON o.id=d.organization_id
  JOIN professional_profiles p ON p.organization_id=d.organization_id AND p.account_id=d.professional_id
  JOIN memberships m ON m.organization_id=p.organization_id AND m.account_id=p.account_id
@@ -142,9 +143,34 @@ const visible = `FROM directory_profiles d
  AND p.activity='psychology' AND btrim(p.display_name)<>'' AND professional_can_admit(d.organization_id,d.professional_id)
  AND o.active AND NOT billing_restricted(o.billing_blocked,o.billing_grace_until,$1,trial_expired(o.id,$2))
  AND terms.areas IS NOT NULL AND edu.education IS NOT NULL`
+
+// Fragmentos SQL internos. O perfil consultado deve pertencer ao atendimento.
+const eligible = visible.replace(/\$[12]/g, (key) =>
+  key === '$1' ? 'visit_context.day' : 'visit_context.instant',
+)
+export function publicClinicSlug(org: string, day: string, now: string) {
+  return `(SELECT (SELECT c.slug FROM clinic_profiles c
+    JOIN office_preferences s ON s.organization_id=c.organization_id
+    WHERE c.organization_id=visit_context.org AND c.published AND btrim(s.title)<>''
+    AND EXISTS(SELECT 1 ${eligible} AND d.show_clinic AND d.organization_id=c.organization_id))
+   FROM (VALUES (${org},${day}::date,${now}::timestamptz)) visit_context(org,day,instant))`
+}
+export function publicProfessional(org: string, professional: string, day: string, now: string) {
+  return `(SELECT (SELECT json_build_object('slug',d.slug,'photo',
+    CASE WHEN a.photo IS NOT NULL AND d.photo_revision=a.profile_revision
+    THEN '/api/directory/profiles/'||d.slug||'/photo' END)
+    ${eligible} AND d.organization_id=visit_context.org AND d.professional_id=visit_context.professional)
+   FROM (VALUES (${org},${professional},${day}::date,${now}::timestamptz))
+    visit_context(org,professional,day,instant))`
+}
 const projection = `d.slug,d.revision,p.display_name AS name,p.crp,terms.areas,d.about,d.work,
  d.approaches,d.topics,d.languages,d.audiences,d.modes,d.duration,d.payment,
  city.code AS city_code,city.uf,city.name AS city,d.district,edu.education,
+ d.show_clinic,CASE WHEN d.show_clinic THEN (
+   SELECT json_build_object('slug',c.slug,'title',s.title) FROM clinic_profiles c
+   JOIN office_preferences s ON s.organization_id=c.organization_id
+   WHERE c.organization_id=d.organization_id AND c.published AND btrim(s.title)<>''
+ ) END AS clinic,
  (a.photo IS NOT NULL AND d.photo_revision=a.profile_revision) AS show_photo`
 function entry(r: QueryResultRow, draft?: DirectoryDraft): PublicEntry {
   const d = draft ?? r
@@ -169,6 +195,7 @@ function entry(r: QueryResultRow, draft?: DirectoryDraft): PublicEntry {
         ? { city_code: r.city_code, city: r.city, uf: r.uf, district: r.district ?? '' }
         : null,
     photo: !d.show_photo ? null : draft ? r.photo : '/api/directory/profiles/' + r.slug + '/photo',
+    ...(r.clinic ? { clinic: r.clinic } : {}),
   }
 }
 type Self = { org: string; id: string }
@@ -223,6 +250,7 @@ async function settings(tx: PoolClient, actor: Self, dates: [string, Date]) {
     city_code: r.city_code ?? '',
     district: r.district ?? '',
     show_photo: !!r.show_photo,
+    show_clinic: !!r.show_clinic,
   }
   const published =
     !!r.authorized &&
@@ -259,7 +287,7 @@ async function saveProfile(
   if (input.action === 'hide') {
     if (!data.authorized) return data
     await tx.query(
-      'UPDATE directory_profiles SET authorized=false,photo_revision=NULL,revision=revision+1 WHERE slug=$1',
+      'UPDATE directory_profiles SET authorized=false,photo_revision=NULL,show_clinic=false,revision=revision+1 WHERE slug=$1',
       [slug],
     )
   } else {
@@ -292,12 +320,12 @@ async function saveProfile(
     } = await tx.query(
       `INSERT INTO directory_profiles AS d
    (organization_id,professional_id,identity_revision,membership_revision,verification_version,revision,authorized,photo_revision,
-    about,work,approaches,topics,audiences,languages,modes,duration,payment,city_code,district)
-   VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17,''),NULLIF($18,''))
+    about,work,approaches,topics,audiences,languages,modes,duration,payment,city_code,district,show_clinic)
+   VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,NULLIF($17,''),NULLIF($18,''),$19)
    ON CONFLICT(organization_id,professional_id) DO UPDATE SET
     identity_revision=EXCLUDED.identity_revision,membership_revision=EXCLUDED.membership_revision,
     verification_version=EXCLUDED.verification_version,revision=d.revision+1,authorized=EXCLUDED.authorized,
-    photo_revision=EXCLUDED.photo_revision,about=EXCLUDED.about,work=EXCLUDED.work,approaches=EXCLUDED.approaches,
+    photo_revision=EXCLUDED.photo_revision,show_clinic=EXCLUDED.show_clinic,about=EXCLUDED.about,work=EXCLUDED.work,approaches=EXCLUDED.approaches,
     topics=EXCLUDED.topics,audiences=EXCLUDED.audiences,languages=EXCLUDED.languages,modes=EXCLUDED.modes,
     duration=EXCLUDED.duration,payment=EXCLUDED.payment,city_code=EXCLUDED.city_code,district=EXCLUDED.district RETURNING slug`,
       [
@@ -319,6 +347,7 @@ async function saveProfile(
         d.payment,
         d.city_code,
         d.district,
+        d.show_clinic,
       ],
     )
     slug = saved.slug
@@ -330,8 +359,8 @@ async function saveProfile(
       )
   }
   await tx.query(
-    `INSERT INTO directory_events(slug,revision,actor_id,action,photo_consent,policy_version)
-    SELECT slug,revision,professional_id,$2,authorized AND photo_revision IS NOT NULL,1 FROM directory_profiles WHERE slug=$1`,
+    `INSERT INTO directory_events(slug,revision,actor_id,action,photo_consent,policy_version,clinic_consent)
+    SELECT slug,revision,professional_id,$2,authorized AND photo_revision IS NOT NULL,1,authorized AND show_clinic FROM directory_profiles WHERE slug=$1`,
     [slug, input.action],
   )
   return (await settings(tx, actor, dates)).data

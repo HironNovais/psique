@@ -386,7 +386,7 @@ function Editor({
       if (action !== 'hide' || !changed) {
         setDraft(result.draft)
         setUf(result.preview.location?.uf ?? '')
-      } else setDraft((old) => ({ ...old, show_photo: false }))
+      } else setDraft((old) => ({ ...old, show_photo: false, show_clinic: false }))
       authorize(false)
       notify(
         action === 'hide'
@@ -543,6 +543,14 @@ function Editor({
             </label>
             {alert('show_photo')}
           </div>
+          <label className="dpChoice">
+            <input
+              type="checkbox"
+              checked={!!draft.show_clinic}
+              onChange={(e) => patch({ show_clinic: e.target.checked })}
+            />
+            Quero aparecer na equipe pública do consultório e mostrar o link dele no meu perfil
+          </label>
           <div data-dp="about">
             <Picker
               label="Sobre mim"

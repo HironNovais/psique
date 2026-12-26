@@ -4,7 +4,7 @@ import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { credentials } from '../contracts.ts'
 import { tokenHash, verifyPassword } from './auth.ts'
-import { viewer } from './portal-access.ts'
+import { officeViewer } from './portal-access.ts'
 import { chargeJoins, chargeState } from './charges.ts'
 import type { Mail } from './mail.ts'
 
@@ -33,10 +33,10 @@ const member = `SELECT o.id AS org,a.id,m.role,a.password_hash AS hash,o.calenda
  WHERE s.token_hash=$1 AND s.expires_at>clock_timestamp() AND s.version=a.session_version
  AND o.active AND a.active AND m.active AND m.role IN ('owner','professional')`
 
-async function identity(db: Pool | PoolClient, portal: boolean, hash: string, lock = false) {
+async function identity(db: Pool | PoolClient, portal: boolean, hash: string, viewer:string, lock = false) {
   const sql = portal
-    ? `SELECT v.psychologist_id AS org,v.id,'patient' AS role,p2.portal_password AS hash,v.calendar_zone AS zone
- FROM (${viewer} ${lock ? 'FOR SHARE OF p,s' : ''}) v JOIN patients p2 ON p2.psychologist_id=v.psychologist_id AND p2.id=v.id`
+    ? `SELECT v.psychologist_id AS org,v.id,'patient' AS role,coalesce(u.password_hash,p2.portal_password) AS hash,v.calendar_zone AS zone
+ FROM (${viewer} ${lock ? 'FOR SHARE OF p,s' : ''}) v JOIN patients p2 ON p2.psychologist_id=v.psychologist_id AND p2.id=v.id LEFT JOIN portal_accounts u ON u.id=p2.portal_account_id`
     : member + (lock ? ' FOR SHARE OF a,m,s,pr' : '')
   return (await db.query<Actor>(sql, [hash])).rows[0]
 }
@@ -49,9 +49,11 @@ function records(role: Actor['role'], simulation: boolean) {
   const charges = money
     ? `UNION ALL
  SELECT json_build_object('tipo','lancamento','paciente',x.n,'origem',c.source,'ambiente',ro.environment,
+ 'profissional',attending.display_name,
  'sessao',coalesce(ro.starts_at,ap.starts_at),'modalidade',mode_label_v1(coalesce(ro.mode,ap.mode)),'centavos',c.cents,
  'vencimento',c.due,'meio',payment_label_v1(c.method),'situacao',${chargeState})::text
  FROM patient_charges c ${chargeJoins}
+ JOIN professional_profiles attending ON attending.organization_id=ap.psychologist_id AND attending.account_id=ap.professional_id
  JOIN people x ON x.psychologist_id=c.psychologist_id AND x.id=c.patient_id
  WHERE c.source ${simulation ? "='simulation'" : "<>'simulation'"} ${individual ? "AND c.state<>'confirming'" : ''}`
     : ''
@@ -74,8 +76,11 @@ function records(role: Actor['role'], simulation: boolean) {
  )::text AS item FROM people x
  UNION ALL
  SELECT json_build_object('tipo','sessao','paciente',x.n,'inicio',ap.starts_at,'fim',ap.ends_at,
+ 'profissional',attending.display_name,
  'modalidade',mode_label_v1(ap.mode),'situacao',ap.status,'solicitacao',ap.request_status,'horario_solicitado',ap.requested_at)::text
- FROM people x JOIN appointments ap ON ap.psychologist_id=x.psychologist_id AND ap.patient_id=x.id AND ap.professional_id=x.professional_id
+ FROM people x JOIN appointments ap ON ap.psychologist_id=x.psychologist_id AND ap.patient_id=x.id
+ ${money ? '' : 'AND ap.professional_id=x.professional_id'}
+ JOIN professional_profiles attending ON attending.organization_id=ap.psychologist_id AND attending.account_id=ap.professional_id
  ${charges}`
 }
 
@@ -107,7 +112,7 @@ export function exportRoutes(
         let tx: PoolClient | undefined
         let reusable = false
         try {
-          const actor = await identity(db, portal, hash)
+          const actor = await identity(db, portal, hash, portal?officeViewer(req):"")
           if (
             !actor ||
             (body.scope === 'office' && actor.role !== 'owner') ||
@@ -130,7 +135,7 @@ export function exportRoutes(
               ).rowCount
             )
               return
-            const current = await identity(client, portal, hash, true)
+            const current = await identity(client, portal, hash, portal?officeViewer(req):"", true)
             if (
               current &&
               current.id === actor.id &&

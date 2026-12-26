@@ -136,7 +136,7 @@ function NewCharge({
               {!item && <option value="">Selecione outra consulta</option>}
               {available.map((c) => (
                 <option key={c.appointment_id} value={c.appointment_id}>
-                  {c.name} · {session(c.session)}
+                  {c.name} · {session(c.session)}{c.professional_name && ' · ' + c.professional_name}
                 </option>
               ))}
             </select>
@@ -145,7 +145,7 @@ function NewCharge({
             </button>}
             {item && (
               <small>
-                {item.name} · {session(item.session)}
+                {item.name} · {session(item.session)}{item.professional_name && ' · ' + item.professional_name}
               </small>
             )}
           </div>
@@ -247,8 +247,8 @@ function NewCharge({
             </>
           ) : (
             <small>
-              O link do extrato ficará na caixa local privada. O checkout de cartão é simulado e não
-              solicita dados.
+              O paciente com portal ativo receberá o link do extrato na caixa local privada.
+              A simulação de pagamento por cartão dispensa os dados do cartão.
             </small>
           )}
           <Feedback error={form.error} />
@@ -422,7 +422,9 @@ export function Charges({
       notify(
         result.paid
           ? 'Pagamento simulado confirmado.'
-          : 'Link do extrato registrado para entrega na caixa local privada.',
+          : result.queued
+            ? 'Link do extrato registrado para entrega na caixa local privada.'
+            : 'Cobrança simulada registrada. Confira a ativação do portal antes de enviar o link.',
       )
     }
     refresh()
@@ -560,6 +562,7 @@ export function Charges({
                 <tr key={c.id}>
                   <td>
                     <b>{c.name}</b>
+                    {c.professional_name && <small>{c.professional_name}</small>}
                   </td>
                   <td>
                     Sessão · {day(c.session)}
@@ -650,6 +653,8 @@ export function Charges({
                       <button className="secondary" onClick={() => show(c)}>
                         {unpaid(c) ? 'Dar baixa' : 'Histórico'}
                       </button>
+                    ) : unpaid(c) && !c.activated ? (
+                      <small>Aguardando ativação do portal</small>
                     ) : unpaid(c) || c.state === 'confirming' ? (
                       <button className="secondary" disabled={!!pending} onClick={() => act(c)}>
                         {pending === c.id
@@ -723,7 +728,13 @@ function Checkout({ id, close, paid }: { id: string; close: () => void; paid: ()
             <h2>
               {receiptLabels[data.method]} · {money(data.cents)}
             </h2>
-            <p>Sessão de {session(data.session)}</p>
+            {data.office_name && (
+              <p>
+                {data.office_name}
+                {data.professional && data.professional !== data.office_name && ' · ' + data.professional}
+              </p>
+            )}
+            <p>Sessão de {session(data.session)} {data.zone && '(' + data.zone + ')'}</p>
             <p>Vencimento em {day(data.due)}</p>
           </div>
           <div className="notice">
@@ -798,8 +809,14 @@ export function Statement({
                   <tr key={c.id}>
                     <td>
                       <b>Sessão · {day(c.session)}</b>
+                      {c.office_name && (
+                        <small className="portalPayee">
+                          {c.office_name}
+                          {c.professional && c.professional !== c.office_name && ' · ' + c.professional}
+                        </small>
+                      )}
                       <small>
-                        {c.session.slice(11)} · {modeLabels[c.mode]} · {receiptLabels[c.method]}
+                        {c.session.slice(11)}{c.zone && ' (' + c.zone + ')'} · {modeLabels[c.mode]} · {receiptLabels[c.method]}
                         {c.settlement_method && c.settlement_method !== c.method
                           ? ' · Liquidado via ' + receiptLabels[c.settlement_method]
                           : ''}

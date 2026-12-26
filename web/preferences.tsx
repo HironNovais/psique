@@ -11,6 +11,8 @@ import {
   Mail,
 } from 'lucide-react'
 import type { Appearance, OfficeSettings } from '../contracts.ts'
+import type { ClinicSettings } from '../directory-contract.ts'
+import { ClinicEditor } from './clinic-settings.tsx'
 import { api, Brand, Feedback, Load, message, useData, localMail } from './common.tsx'
 
 const colors = { lilac: 'Lilás', ocean: 'Oceano', forest: 'Floresta' }
@@ -55,10 +57,18 @@ function Editor({
   const [error, fail] = useState('')
   const notify = useToast()
   const [imageError, rejectImage] = useState('')
+  const clinic = useData<ClinicSettings>('settings/clinic')
+  const [ownName, copyName] = useState(false)
+  const [ownPhoto, copyPhoto] = useState(false)
+  const personal = clinic.data?.personal
   const file = useRef<HTMLInputElement>(null)
-  const appearance = { title: title.trim(), palette, logo }
+  const appearance = {
+    title: ownName && personal?.name ? personal.name : title.trim(),
+    palette,
+    logo: ownPhoto && personal?.photo ? personal.photo : logo,
+  }
   const nameIssue =
-    title.trim() && !/^[\p{L}\p{M}\p{N} &'’.,()\-]+$/u.test(title.trim())
+    appearance.title && !/^[\p{L}\p{M}\p{N} &'’.,()\-]+$/u.test(appearance.title)
       ? 'Use letras, números e pontuação simples.'
       : ''
   const timeIssue =
@@ -66,6 +76,7 @@ function Editor({
       ? 'Informe de 1 a 10080 minutos ou deixe em branco.'
       : ''
   function remove() {
+    copyPhoto(false)
     if (file.current) file.current.value = ''
     setUpload(null)
     rejectImage('')
@@ -111,8 +122,11 @@ function Editor({
       const result = await api<OfficeSettings>(
         'settings',
         {
-          title,
-          logo: upload,
+          title: appearance.title,
+          logo: ownPhoto ? undefined : upload,
+          owner_brand: personal && (ownPhoto || ownName)
+            ? { name: ownName, photo: ownPhoto, revision: personal.revision }
+            : undefined,
           palette,
           portal_brand: portal,
           reminders,
@@ -122,6 +136,8 @@ function Editor({
         'PUT',
       )
       saved(result)
+      copyName(false)
+      copyPhoto(false)
       setUpload(undefined)
       name(result.title)
       preview(result.logo)
@@ -133,6 +149,7 @@ function Editor({
     }
   }
   return (
+    <>
     <form
       className="practiceForm"
       onSubmit={(e) => {
@@ -151,17 +168,39 @@ function Editor({
             Nome de exibição
             <input
               maxLength={60}
-              value={title}
+              value={ownName && personal?.name ? personal.name : title}
+              disabled={ownName}
               placeholder="Psique"
               onChange={(e) => name(e.target.value)}
               aria-invalid={!!nameIssue}
             />
           </label>
           <Feedback error={nameIssue} />
+          {personal && (
+            <div className="clinicCopy">
+              <label className="preference">
+                <input type="checkbox" checked={ownName} disabled={!personal.name}
+                  onChange={e => copyName(e.target.checked)} />
+                Usar meu nome profissional como nome do consultório
+              </label>
+              <label className="preference">
+                <input type="checkbox" checked={ownPhoto} disabled={!personal.photo}
+                  onChange={e => { copyPhoto(e.target.checked); rejectImage('') }} />
+                Usar minha foto profissional como imagem do consultório
+              </label>
+              <p>
+                Ao salvar, os dados selecionados passam a fazer parte da marca pública. Mudanças
+                posteriores em <a href="/painel/perfil">Meu perfil</a> não alteram esta cópia.
+              </p>
+              {!personal.photo && <p>Para usar sua foto, adicione uma imagem em Meu perfil.</p>}
+              {!personal.name && <p>Confira se o nome público tem até 60 caracteres e usa pontuação simples.</p>}
+            </div>
+          )}
           <label>
             Logotipo
             <input
               type="file"
+              disabled={ownPhoto}
               ref={file}
               accept="image/png,image/jpeg,image/webp"
               onChange={(e) => void select(e.target.files?.[0])}
@@ -172,7 +211,7 @@ function Editor({
             próprias para divulgação pública.
           </p>
           <Feedback error={imageError} />
-          {logo && (
+          {appearance.logo && (
             <button type="button" className="secondary" onClick={remove}>
               Remover logotipo
             </button>
@@ -200,6 +239,7 @@ function Editor({
             type="button"
             onClick={() => {
               remove()
+              copyName(false)
               name('')
               choose('lilac')
               share(true)
@@ -279,15 +319,26 @@ function Editor({
         </section>
       </div>
     </form>
+    {clinic.data ? (
+      <ClinicEditor
+        profile={clinic.data}
+        brand={current}
+        onSave={clinic.setData}
+        pendingBrand={!!busy || ownPhoto || ownName || upload !== undefined || title.trim() !== current.title || current.palette !== palette}
+      />
+    ) : <Load error={clinic.error} />}
+    </>
   )
 }
 
 export function PatientReminders({
+  officeId,
   enabled,
   minutes,
   allowed,
   update,
 }: {
+  officeId: string
   enabled: boolean
   minutes: number
   allowed: boolean
@@ -307,6 +358,7 @@ export function PatientReminders({
         'portal/reminders',
         { reminders: value },
         'PUT',
+        officeId,
       )
       update(result.reminders)
       edit(undefined)

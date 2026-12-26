@@ -15,8 +15,9 @@ export type DirectoryDraft = {
   city_code: string
   district: string
   show_photo: boolean
+  show_clinic?: boolean
 }
-export type PublicEntry = Omit<DirectoryDraft, 'city_code' | 'district' | 'show_photo'> & {
+export type PublicEntry = Omit<DirectoryDraft, 'city_code' | 'district' | 'show_photo' | 'show_clinic'> & {
   slug: string
   revision: number
   name: string
@@ -24,6 +25,35 @@ export type PublicEntry = Omit<DirectoryDraft, 'city_code' | 'district' | 'show_
   photo: string | null
   areas: Option[]
   location: Place | null
+  clinic?: { slug: string; title: string }
+}
+export const clinicAbout = {
+  psychology: 'Atendimento psicológico para diferentes momentos da vida, em um espaço de acolhimento e escuta.',
+  development: 'Acompanhamento para quem quer se conhecer melhor e desenvolver novas formas de lidar com o dia a dia.',
+  support: 'Cuidado em saúde mental com atenção às relações, às mudanças e aos desafios de cada pessoa.',
+  individual: 'Atendimento psicológico individual, respeitando a história, os objetivos e o tempo de cada pessoa.',
+}
+export type ClinicSettings = {
+  slug: string | null
+  revision: number
+  settings_revision: number
+  about: keyof typeof clinicAbout | ''
+  cover: string | null
+  published: boolean
+  team_count: number
+  personal: { name: string | null; photo: string | null; revision: number }
+}
+export type PublicClinicPage = {
+  slug: string
+  title: string
+  logo: string | null
+  palette: 'lilac' | 'ocean' | 'forest'
+  about: keyof typeof clinicAbout
+  cover: string | null
+  team: Pick<PublicEntry, 'slug' | 'name' | 'areas' | 'crp' | 'location' | 'modes' | 'photo'>[]
+  page: number
+  pages: number
+  total: number
 }
 export type DirectorySettings = {
   revision: number

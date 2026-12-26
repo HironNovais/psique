@@ -834,8 +834,29 @@ test('B • autorização vinculada ao contato e à fatura, fila antiga bloquead
  SELECT 'patient_charge',psychologist_id,patient_id,id,true,1 FROM patient_charges RETURNING id`)
   ).rows[0]
   await f.db.query("UPDATE patients SET email='outro@example.test' WHERE id=$1", [input.patient_id])
-  assert.equal((await f.portal())[0].shared, false)
+  // A sessão anterior deixa de valer no mesmo instante. O novo contato precisa
+  // aceitar um convite e ainda depende de autorização específica para a fatura.
+  assert.equal((await f.call('portal/me')).statusCode, 401)
   assert.equal((await f.via(item.id)).statusCode, 404)
+  const email = 'outro@example.test'
+  const invite = await f.call('patients/' + input.patient_id + '/invite', { expected_email: email })
+  assert.equal(invite.statusCode, 202, invite.body)
+  const { readdir, readFile } = await import('node:fs/promises')
+  const letters = await Promise.all(
+    (await readdir(f.outbox)).map(async file => JSON.parse(await readFile(f.outbox + '/' + file, 'utf8'))),
+  )
+  const letter = letters.find(entry => entry.type === 'patient_invite' && entry.email === email)
+  assert.ok(letter)
+  const password = randomUUID()
+  const activated = await f.call('portal/activate', {
+    token: letter.path.split('#')[1], password, confirmation: password,
+  })
+  assert.equal(activated.statusCode, 200, activated.body)
+  const login = await f.call('portal/login', { email, password })
+  assert.equal(login.statusCode, 200, login.body)
+  const fresh = login.cookies.find(cookie => cookie.name === 'psique_patient')!.value
+  assert.equal((await f.portal(fresh))[0].shared, false)
+  assert.equal((await f.via(item.id, fresh)).statusCode, 404)
   assert.equal((await f.action(item.id, 'resend')).statusCode, 404)
   const confirm = (revision: number, user = 'a') =>
     f.call(
@@ -855,10 +876,11 @@ test('B • autorização vinculada ao contato e à fatura, fila antiga bloquead
     (await f.db.query('SELECT state FROM mail_outbox WHERE id=$1', [job.id])).rows[0].state,
     'discarded',
   )
-  assert.equal((await f.via(item.id)).statusCode, 302)
+  assert.equal((await f.via(item.id)).statusCode, 404)
+  assert.equal((await f.via(item.id, fresh)).statusCode, 302)
   await f.db.query("UPDATE patients SET name='Outro' WHERE id=$1", [input.patient_id])
   await initialize(f.db)
-  assert.equal((await f.via(item.id)).statusCode, 404)
+  assert.equal((await f.via(item.id, fresh)).statusCode, 404)
   assert.equal((await f.items())[0].sent, 1)
   assert.deepEqual(f.settings.posts, ['webhooks', 'customers', 'payments'])
 })

@@ -532,8 +532,10 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   }
   assert.equal((await invite(x, b.staff)).statusCode, 409)
   assert.equal((await invite(x, root)).statusCode, 403)
-  assert.equal((await x.schedule()).statusCode, 409)
-  assert.deepEqual((await call('appointments/patients', a.staff)).json(), [])
+  const firstBooking = await x.schedule()
+  assert.equal(firstBooking.statusCode, 201, firstBooking.body)
+  x.appointment = firstBooking.json().id
+  assert.equal((await call('appointments/patients', a.staff)).json().length, 2)
   await db.query('UPDATE clinics SET billing_blocked=true WHERE psychologist_id=$1', [a.id])
   const first = await getLink(x)
   const validity = await db.query(
@@ -563,10 +565,13 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   )
   assert.equal((await consume(token, x.creds.password)).statusCode, 400)
   assert.equal((await invite(x)).statusCode, 409)
-  for (const u of [y, z])
-    assert.equal((await consume(await getLink(u), u.creds.password)).statusCode, 200)
+  assert.equal((await consume(await getLink(y), y.creds.password)).statusCode, 200)
+  const secondInvite = await getLink(z)
+  assert.equal((await consume(secondInvite, z.creds.password)).statusCode, 400)
+  z.creds.password = x.creds.password
+  assert.equal((await consume(secondInvite, z.creds.password)).statusCode, 200)
   await db.query('UPDATE clinics SET billing_blocked=false WHERE psychologist_id=$1', [a.id])
-  for (const u of [x, y, z]) {
+  for (const u of [y, z]) {
     const booking = await u.schedule()
     assert.equal(booking.statusCode, 201, booking.body)
     u.appointment = booking.json().id
@@ -582,8 +587,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   const sx = await signIn(x.creds),
     sy = await signIn(y.creds),
     sz = await signIn(z.creds)
-  // O mesmo endereço de e-mail possui acessos independentes. O cadastro da
-  // organização identifica a escolha, inclusive quando o responsável é outro.
+  // Clientes antigos com escolha explícita ficam restritos à ficha solicitada.
   await db.query("UPDATE organizations SET name='Consultório Ipê' WHERE id=$1", [b.id])
   const summaryA = (await call('portal/summary', sx)).json()
   const summaryB = (await call('portal/summary', sz)).json()
@@ -592,7 +596,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   assert.equal(summaryB.professional, 'Profissional 2')
   assert.equal(summaryA.email, summaryB.email)
   assert.equal(
-    (await call('portal/login', '', { ...x.creds, psychologist_id: b.id })).statusCode,
+    (await call('portal/login', '', { ...x.creds, psychologist_id: b.id, password: password() })).statusCode,
     401,
   )
   const me = (s: string) => call('portal/me', s)
@@ -667,7 +671,7 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   assert.equal(changed.request_status, 'rescheduled')
   assert.equal(changed.time, '11:00')
   const recover = (email = x.creds.email) =>
-    call('portal/password/request', '', { email, psychologist_id: a.id })
+    call('portal/password/request', '', { email })
   assert.deepEqual((await recover('missing@example.test')).json(), (await recover()).json())
   const reset = await receipt('patient_reset')
   const pass = password()
@@ -675,14 +679,14 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   assert.equal((await consume(reset, pass, 'password/reset')).statusCode, 400)
   assert.equal((await me(sx)).statusCode, 401)
   const fresh = await signIn({ ...x.creds, password: pass })
-  assert.equal((await me(sz)).statusCode, 200)
+  assert.equal((await me(sz)).statusCode, 401)
   await recover()
   const pending = await receipt('patient_reset')
   await db.query('UPDATE clinics SET billing_blocked=false WHERE psychologist_id=$1', [a.id])
   const waiting = await enroll(a, 3, '14:00')
   const outstanding = await getLink(waiting)
-  assert.equal((await waiting.schedule()).statusCode, 409)
-  assert.equal((await call('appointments/patients', a.staff)).json().length, 2)
+  assert.equal((await waiting.schedule()).statusCode, 201)
+  assert.equal((await call('appointments/patients', a.staff)).json().length, 3)
   const suspend = (active: boolean) =>
     call('admin/psychologists/' + a.id, root, { active }, 'PATCH')
   await suspend(false)
@@ -695,16 +699,18 @@ test('Portal isolado, convites concorrentes, recuperação e decisão clínica',
   assert.equal((await call('patients/' + waiting.id, newStaff)).json().access, 'revoked')
   assert.equal((await me(sy)).statusCode, 401)
   assert.equal((await consume(outstanding, pass)).statusCode, 400)
-  assert.equal((await consume(pending, pass, 'password/reset')).statusCode, 400)
-  assert.equal((await me(sz)).statusCode, 200)
+  // A suspensão de uma clínica não revoga a recuperação da conta pessoal.
+  assert.equal((await consume(pending, pass, 'password/reset')).statusCode, 200)
+  const freshB = await signIn({...z.creds,password:pass})
+  assert.equal((await me(freshB)).statusCode, 200)
   assert.equal(
     (await call('patients/' + z.id, b.staff, { ...z.data, email: 'another@example.test', profile_revision: (await call('patients/' + z.id, b.staff)).json().profile_revision }, 'PUT'))
       .statusCode,
     200,
   )
-  assert.equal((await me(sz)).statusCode, 401)
-  assert.deepEqual((await call('appointments/patients', b.staff)).json(), [])
-  assert.match((await z.schedule()).body, /aceitar o convite/)
+  assert.equal((await me(freshB)).statusCode, 401)
+  assert.equal((await call('appointments/patients', b.staff)).json().length, 1)
+  assert.equal((await z.schedule()).statusCode, 409, 'A reserva original ainda ocupa o horário')
   assert.equal(
     (await call('portal/login', '', { ...z.creds, email: 'another@example.test' })).statusCode,
     401,

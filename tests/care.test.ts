@@ -10,6 +10,126 @@ import { initialize } from '../server/db.ts'
 import { reveal } from '../server/google.ts'
 
 const secret = () => randomBytes(18).toString('hex')
+
+test('Equipe adicional atende uma única ficha sem portal, com horários e cobranças por profissional', async t => {
+  let now = new Date('2032-03-01T11:00Z')
+  const reminders: string[][] = []
+  const { db, app, mail } = await fixture(t, false, () => now, null, null, undefined, {
+    minutes: 120,
+    delivery: () => ({
+      idempotent: true,
+      publish: async (_id, letter) => {
+        reminders.push([letter.type, letter.professional ?? '', letter.email])
+      },
+    }),
+  })
+  const owner = await seedOffice(db, 'staff@example.test', '11/1000', 'Titular')
+  const org = owner.psychologist_id
+  const foreign = await seedOffice(db, 'other@example.test', '11/2000')
+  const pro = await seedMember(db, org, 'professional', 'colleague@example.test', secret())
+  const manager = await seedMember(db, org, 'manager', 'manager@example.test', secret())
+  const a = secret(), b = secret(), p = secret(), m = secret()
+  for (const [account, token] of [[owner, a], [foreign, b], [pro, p], [manager, m]] as const)
+    await seedSession(db, token, account.id)
+  async function call(
+    path: string,
+    actor: string,
+    code: number,
+    payload?: object,
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' = payload ? 'POST' : 'GET',
+  ) {
+    const result = await app.inject({
+      url: '/api/' + path, method, payload, headers: { 'x-psique': '1' }, cookies: { psique: actor },
+    })
+    assert.equal(result.statusCode, code, path + ' ' + result.body)
+    return result.json()
+  }
+  const self = '?professional_id=self'
+  const schedule = { days: [1], starts_at: '08:00', ends_at: '16:00', duration: '50' }
+  await call('availability', a, 200, { ...schedule, fee: '100' }, 'PUT')
+  const policy = await call('availability?professional_id=' + pro.id, a, 200, { ...schedule, fee: '200' }, 'PUT')
+  const patient = await call('patients', a, 201, {
+    name: 'Paciente compartilhado', email: 'shared@example.test', frequency: 'weekly', fee: '120',
+  })
+  const route = 'care/patients/' + patient.id + '/team'
+  const grant = { professional_id: pro.id, active: true, revision: 0 }
+  const revoke = { ...grant, active: false, revision: 1 }
+  const booking = { patient_id: patient.id, date: '2032-03-01', time: '09:00', mode: 'in_person' }
+  const slots = { date: booking.date, expected_zone: 'America/Sao_Paulo', rules_version: policy.rules_version, duration: 50 }
+  assert.deepEqual(await call('patients' + self, p, 200), [])
+  await call('appointments' + self, p, 400, booking)
+  await call('appointments/slots' + self, p, 400, { ...slots, patient_id: patient.id })
+  await call(route, b, 404)
+  await call(route, b, 404, grant, 'PUT')
+  for (const actor of [p, m]) {
+    await call(route, actor, 403)
+    await call(route, actor, 403, grant, 'PUT')
+  }
+  await call(route, a, 404, { ...grant, professional_id: foreign.id }, 'PUT')
+  await call(route, a, 404, { ...grant, professional_id: manager.id }, 'PUT')
+  await call(route, a, 409, { ...revoke, professional_id: owner.id }, 'PUT')
+  const initial = (await call(route, a, 200)).team
+  assert.equal(initial[0].primary, true)
+  assert.equal(initial[1].assigned, false)
+  const team = (await call(route, a, 200, grant, 'PUT')).team
+  assert.equal(team[1].assigned, true)
+  assert.equal(team[1].revision, 1)
+  await call(route, a, 409, grant, 'PUT')
+  const shared = await call('patients' + self, p, 200)
+  assert.equal(shared[0].id, patient.id)
+  assert.equal(shared[0].additional_care, true)
+  assert.equal('fee_cents' in shared[0], false)
+  assert.equal((await call('patients?professional_id=' + pro.id, a, 200))[0].fee_cents, 20000)
+  await call('patients/' + patient.id + self, p, 404)
+  const first = await call('appointments', a, 201, booking)
+  const plain = await call('appointments/slots' + self, p, 200, slots)
+  const forPatient = await call('appointments/slots' + self, p, 200, { ...slots, patient_id: patient.id })
+  const overlaps = (s: { time: string }) => s.time > '08:10' && s.time < '09:50'
+  assert.equal(plain.some(overlaps), true)
+  assert.equal(forPatient.some(overlaps), false)
+  assert.ok(forPatient.length > 0)
+  await call('appointments' + self, p, 409, booking)
+  await assert.rejects(db.query(
+    `INSERT INTO appointments(psychologist_id,professional_id,patient_id,starts_at,ends_at,mode)
+     VALUES ($1,$2,$3,'2032-03-01T12:20Z','2032-03-01T13:10Z','in_person')`,
+    [org, pro.id, patient.id],
+  ), { code: '23P01', constraint: 'appointment_patient_no_overlap' })
+  const second = await call('appointments' + self, p, 201, { ...booking, time: '10:00' })
+  assert.equal((await call('appointments' + self, p, 200)).items[0].id, second.id)
+  assert.equal((await call('appointments', a, 200)).items[0].id, first.id)
+  await call(route, a, 409, revoke, 'PUT')
+  assert.equal(await mail.reminders(), 0)
+  assert.equal(await mail.run(), false)
+  await call('charges', p, 403)
+  const choices = (await call('charges', a, 200)).choices
+  assert.deepEqual(choices.map((c: {professional_name: string, fee_cents: number}) =>
+    [c.professional_name, c.fee_cents]), [['Equipe de teste', 20000], ['Titular', 12000]])
+  await call('charges/manual', a, 201, {
+    appointment_id: second.id, patient_id: patient.id, revision: 1, method: 'pix',
+    amount: '200', state: 'open', due: '2032-03-02',
+  })
+  const charge = (await call('charges', a, 200)).items[0]
+  assert.equal(charge.professional_name, 'Equipe de teste')
+  assert.equal(charge.cents, 20000)
+  assert.equal(charge.activated, false)
+  assert.equal(reminders.length, 0)
+  await db.query("UPDATE patients SET portal_password='fixture' WHERE id=$1", [patient.id])
+  assert.equal(await mail.reminders(), 1)
+  assert.equal(await mail.run(), true)
+  assert.deepEqual(reminders, [['session_reminder', 'Equipe de teste', 'shared@example.test']])
+  now = new Date('2032-03-01T15:00Z')
+  const pending = await call(route, a, 409, revoke, 'PUT')
+  assert.match(pending.message, /horários passados/)
+  await call('appointments/' + second.id + self, p, 200, { status: 'completed', revision: 1 }, 'PATCH')
+  await call(route, a, 200, revoke, 'PUT')
+  assert.deepEqual(await call('patients' + self, p, 200), [])
+  await call('appointments' + self, p, 400, { ...booking, time: '14:00' })
+  await call('appointments/' + second.id + self, p, 404, { status: 'completed', revision: 2 }, 'PATCH')
+  await call(route, a, 409, grant, 'PUT')
+  assert.equal((await call('charges', a, 200)).items[0].id, charge.id)
+  assert.equal((await db.query('SELECT id FROM patients WHERE psychologist_id=$1', [org])).rowCount, 1)
+})
+
 test('Atendimento por profissional, coordenação, convite, portal, cobrança e Google pessoal sob revogação', async (t) => {
   let now = new Date('2032-03-01T11:00Z')
   const { config, control } = fakeCalendar()
@@ -118,8 +238,8 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   await status(call('appointments' + target, a, book(x.id)), 400)
   await status(call('appointments' + self, p, book(x.id)), 400)
   await status(call('appointments', a, book(y.id)), 400)
-  await status(call('appointments' + target, s, book(y.id)), 409)
-  assert.deepEqual(await status(call('appointments/patients' + target, s), 200), [])
+  const second = await status(call('appointments' + target, s, book(y.id)), 201)
+  assert.equal((await status(call('appointments/patients' + target, s), 200)).length, 2)
   await status(call('patients/' + y.id + '/invite', a, { expected_email: assigned.email }), 409)
   await status(call('patients/' + y.id + '/invite' + target, a, { expected_email: assigned.email }), 202)
   const letter = JSON.parse(await readFile(join(outbox, (await readdir(outbox))[0]), 'utf8'))
@@ -144,10 +264,7 @@ test('Atendimento por profissional, coordenação, convite, portal, cobrança e 
   await connect(a, 'first')
   await connect(p, 'first', 409)
   await status(call('google/start' + target, a, {}), 403)
-  const [first, second] = await Promise.all([
-    status(call('appointments', a, book(x.id)), 201),
-    status(call('appointments' + target, s, book(y.id)), 201),
-  ])
+  const first = await status(call('appointments', a, book(x.id)), 201)
   assert.deepEqual((await db.query('SELECT appointment_id FROM calendar_events')).rows, [
     { appointment_id: first.id },
   ])

@@ -24,6 +24,9 @@ const versions = [
   {version:13,path:"./migrations/0013_clinical_records.sql",sha256:"0142ac133b8e13b2f335fa03d910842feb1acfb5634df3035fb8f43c7219e4fb"},
   {version:14,path:"./migrations/0014_clinical_integrity.sql",sha256:"fbaef26f195e67caa2f85a591c9f1d352307b7e9c93b235ce119328cac48d032"},
   {version:15,path:"./migrations/0015_directory.sql",sha256:"acbfc42d70d07fc2494840d3af8a2b0b7e0123960b9efd8d781b0dc006a7fb11"},
+  {version:16,path:"./migrations/0016_care_team.sql",sha256:"6becd792d6012d2c96c8adb372c797a025f7ba253c12c55b500e2c1599960a83"},
+  {version:17,path:"./migrations/0017_patient_identity.sql",sha256:"0834c82aee13ae6ec71d7fbc7ec23e092a91deab66061155c3caa9d2c713b396"},
+  {version:18,path:"./migrations/0018_clinic_profile.sql",sha256:"fb71a59c0b4af3e77ce2fa03c460dee9f45e726e6783ebd70f47deaeb994a9f5"},
 ] as const;
 
 const tables = (
@@ -31,7 +34,7 @@ const tables = (
   "clinical_occupations clinical_anamneses clinical_goal_versions clinical_evolutions clinical_addenda clinical_requests clinical_audit appointments availability billing_policies calendar_events checkout_events export_audit " +
   "google_connections google_identities google_oauth lead_events leads mail_identity mail_outbox " +
   "manual_receipts memberships office_preferences organization_trials organizations patient_charge_events " +
-  "patient_charges patient_preferences patient_sessions patients platform_acceptances platform_audit " +
+  "patient_professionals portal_accounts portal_session_access clinic_profiles clinic_profile_events patient_charges patient_preferences patient_sessions patients platform_acceptances platform_audit " +
   "platform_checkouts platform_conversions platform_customer_owners platform_events platform_initial_invoices " +
   "platform_invoices platform_notices platform_orders platform_payer_key platform_payers platform_prices " +
   "platform_rate_exceptions platform_rate_log platform_rate_runs platform_rates platform_renewals platform_schedules platform_stops " +
@@ -45,7 +48,7 @@ const views =
     " ",
   );
 const functions = (
-  "directory_history_guard clinical_guard_appointment clinical_guard_occurrence clinical_docs_valid clinical_immutable clinical_guard_evolution clinical_guard_addendum assert_scoped_record guard_platform_refund payment_code payment_label_v1 advance_lead_revision valid_crp validate_professional_classification legacy_plan_guard specialty_history_guard legacy_specialty_guard registration_labels registration_keys cpf_valid valid_civil_date registration_value_valid registration_public registration_export_v1 registration_mapped registration_guard availability_windows_valid availability_rules_valid frequency_label_v1 mode_label_v1 registration_merge assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
+  "assign_primary_care require_patient_care detach_portal_account directory_history_guard clinical_guard_appointment clinical_guard_occurrence clinical_docs_valid clinical_immutable clinical_guard_evolution clinical_guard_addendum assert_scoped_record guard_platform_refund payment_code payment_label_v1 advance_lead_revision valid_crp validate_professional_classification legacy_plan_guard specialty_history_guard legacy_specialty_guard registration_labels registration_keys cpf_valid valid_civil_date registration_value_valid registration_public registration_export_v1 registration_mapped registration_guard availability_windows_valid availability_rules_valid frequency_label_v1 mode_label_v1 registration_merge assign_practitioner billing_restricted contract_cents crp_key current_conversion detach_professional " +
   "eligible_anchor enqueue_owner_notice guard_membership has_plan_access invalidate_identity invalidate_membership " +
   "invalidate_organization invoice_shared late_cycles monthly_anchor next_anchor pin_platform_customer_owner " +
   "preserve_platform_history preserve_platform_payer preserve_professional_review prevent_registry_alias price_offers " +
@@ -53,6 +56,10 @@ const functions = (
   "slot_issue stop_changed_invoice track_patient_contact track_patient_profile trial_expired trial_status unique_local"
 ).split(" ");
 const guards = [
+  ["patients","assign_primary_care","assign_primary_care"],
+  ["appointments","require_patient_care","require_patient_care"],
+  ["patients","detach_portal_account","detach_portal_account"],
+  ["clinic_profile_events","clinic_publication_guard","directory_history_guard"],
   ["appointments","clinical_appointment_guard","clinical_guard_appointment"],
   ["clinical_evolutions","clinical_occurrence_guard","clinical_guard_occurrence"],
   ["clinical_anamneses","clinical_anamneses_no_truncate","clinical_immutable"],
@@ -219,6 +226,11 @@ async function assertManifest(tx: PoolClient, schema: string) {
   };
   const scheduling=await tx.query<{ correct: boolean }>(schedulingProbe);
   if (!scheduling.rows[0]?.correct) throw error();
+  const patientSchedule=await tx.query<{correct:boolean}>({
+    ...schedulingProbe,
+    text:schedulingProbe.text.replace("appointment_no_overlap","appointment_patient_no_overlap").replace("attname='professional_id'","attname='patient_id'"),
+  });
+  if (!patientSchedule.rows[0]?.correct) throw error();
 }
 async function readSnapshot<T>(
   db: Pool,

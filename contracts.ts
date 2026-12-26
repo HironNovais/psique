@@ -129,6 +129,7 @@ export const patient = z.strictObject({
   ),
 })
 export type Patient = Pick<z.output<typeof patient>, 'name' | 'email' | 'frequency'> & {
+  additional_care?: boolean
   id: string
   has_mobile?: boolean
   access: 'inactive' | 'invited' | 'active' | 'expired' | 'revoked'
@@ -289,7 +290,7 @@ export type LeadFilter = (typeof leadFilters)[number]
 export type AgendaPage = CalendarData & Page<Appointment>
 export type PatientChoice = Pick<Patient, 'id' | 'name' | 'email'>
 
-export const portalLogin = credentials.extend({ psychologist_id: lead.shape.psychologist_id })
+export const portalLogin = credentials.extend({ psychologist_id: lead.shape.psychologist_id.optional() })
 export const portalRecovery = portalLogin.omit({ password: true })
 export const linkCheck = resetPassword.pick({ token: true })
 export const confirmLink = resetPassword
@@ -303,7 +304,15 @@ export const sessionRequest = slot.pick({ date: true, time: true, expected_zone:
   note: z.string().trim().max(300, 'Use até 300 caracteres.').optional(),
 })
 export const declineRequest = z.strictObject({ revision, status: z.literal('declined') })
-export type PortalSession = Omit<
+type PortalOrigin = {
+  office_id?: string
+  office_name?: string
+  professional?: string
+  professional_id?: string
+  professional_active?: boolean
+  zone?: string
+}
+export type PortalSession = PortalOrigin & Omit<
   Appointment,
   'patient' | 'patient_id' | 'this_week' | 'request_note' | 'conference'
 > & {
@@ -329,14 +338,22 @@ export type PortalData = {
 }
 export const portalSessionFilters = ['upcoming','completed','cancelled','previous'] as const
 export type PortalSessionFilter = typeof portalSessionFilters[number]
+export type PortalOffice = Omit<PortalData,'items'|'charges'|'simulation'> & {
+  office_id: string
+  office_name: string
+  clinic_slug: string|null
+  professional_id: string
+  professionals: {professional_id:string;name:string;crp:string|null;last_date:string;completed:number;slug:string|null;photo:string|null}[]
+}
 export type PortalSummary = Omit<PortalData,'items'|'charges'> & {
   office_name: string
+  offices: PortalOffice[]
   next: PortalSession|null
   activity: PortalSession[]
   counts: Record<PortalSessionFilter,number>
   finance: {outstanding:number; cents:number; late:number; reviewing:boolean; total:number; asaas:boolean}
 }
-export type LinkDetails = Pick<PortalData, 'email' | 'professional'> & { psychologist_id: string }
+export type LinkDetails = Pick<PortalData, 'email' | 'professional'> & { psychologist_id: string; office_name:string; has_account:boolean }
 
 export type Connection = {
   stored: boolean
@@ -558,7 +575,8 @@ export const manualCharge = chargeOrder.extend({
   state: z.enum(['open', 'paid']),
 })
 export type ChargeMethod = z.infer<typeof chargeOrder>['method']
-export type Charge = {
+export type Charge = PortalOrigin & {
+  professional_name?: string
   refunded_cents?: number | null
   refund_pending?: boolean | null
   shared?: boolean
@@ -616,6 +634,7 @@ export type ChargeList = Page<ClinicCharge> & {
   choices: ChargeChoice[]
 }
 export type ChargeChoice = {
+  professional_name?: string
   id: string
   appointment_id: string
   patient_id: string

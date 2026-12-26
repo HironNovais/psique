@@ -1,0 +1,255 @@
+.clinicSite {
+  width: min(100% - 48px, 1100px);
+  margin: 0 auto 56px;
+}
+.clinicSite > nav,
+.clinicEditorTitle,
+.clinicActions,
+.clinicPaging {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.clinicSite > nav,
+.clinicEditorTitle {
+  justify-content: space-between;
+}
+.clinicSite > nav {
+  min-height: 80px;
+  padding-block: 8px;
+}
+.clinicSite > nav a,
+.clinicPerson a,
+.clinicProfileLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 6px;
+  color: var(--dark);
+}
+.clinicSite > nav a:first-child {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+.clinicView {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  min-width: 0;
+}
+.clinicHero,
+.clinicPerson,
+.clinicStatus {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: white;
+  box-shadow: var(--shadow);
+}
+.clinicStatus {
+  padding: 24px;
+  color: var(--muted);
+}
+.clinicHero {
+  overflow: hidden;
+  align-self: start;
+}
+.clinicCover {
+  display: block;
+  width: 100%;
+  max-height: 300px;
+  aspect-ratio: 3.6;
+  object-fit: cover;
+  background: var(--canvas);
+}
+.clinicIntro {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: clamp(18px, 3vw, 36px);
+}
+.clinicIntro .clinicLogo {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 88px;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  color: var(--action);
+}
+.clinicIntro :is(h1, h2) {
+  font-size: clamp(21px, 3vw, 30px);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1.25;
+  color: var(--dark);
+}
+.clinicIntro p {
+  font-size: 14px;
+  max-width: 64ch;
+  margin-top: 8px;
+  line-height: 1.65;
+}
+.clinicTeam > h2 {
+  font-size: 20px;
+  letter-spacing: -0.03em;
+}
+.clinicTeam > p {
+  margin-top: 4px;
+  font-size: 13px;
+}
+.clinicPeople {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+.clinicPerson {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 20px;
+}
+.clinicPerson > div:first-child,
+.clinicModes > p {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.clinicPerson > div:first-child > :is(img, span) {
+  border-radius: 50%;
+  background: var(--soft);
+  object-fit: cover;
+  width: 56px;
+  height: 56px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  font-size: 17px;
+  color: var(--dark);
+  font-weight: 700;
+}
+.clinicPerson h3 {
+  font-size: 16px;
+}
+.clinicPerson p {
+  font-size: 13px;
+}
+.clinicModes {
+  display: grid;
+  gap: 6px;
+}
+.clinicModes svg {
+  flex: none;
+}
+.clinicPerson a {
+  width: 100%;
+  justify-content: space-between;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.clinicPaging {
+  justify-content: center;
+  padding-top: 18px;
+}
+.clinicCopy {
+  border-block: 1px solid var(--line);
+  padding: 6px 0 14px;
+}
+.clinicCopy p,
+.clinicEditor .clinicIntro small {
+  margin-top: 8px;
+}
+.clinicEditor {
+  margin-top: 22px;
+}
+.clinicEditorTitle span {
+  color: var(--dark);
+  font-weight: 600;
+}
+.clinicEditorFields {
+  display: grid;
+  grid-template-columns: 1fr minmax(270px, 1fr);
+  gap: 24px;
+}
+.clinicEditor .practiceFields {
+  gap: 12px;
+}
+.clinicEditor .practiceFields legend {
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+.clinicEditor .practiceFields .preference input[type='radio'] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+.clinicEditor .clinicIntro {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 20px;
+}
+.clinicEditor .clinicIntro .clinicLogo {
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+}
+.clinicEditor .clinicIntro h3 {
+  font-size: 18px;
+  color: var(--dark);
+}
+.clinicEditor .clinicIntro p {
+  font-size: 13px;
+}
+@media (max-width: 840px) {
+  .clinicEditorFields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .clinicEditor .practiceFields {
+    display: grid;
+  }
+}
+@media (max-width: 560px) {
+  .clinicSite {
+    width: calc(100% - 32px);
+  }
+  .clinicSite > nav {
+    gap: 4px;
+    font-size: 12px;
+  }
+  .clinicSite > nav a:first-child {
+    font-size: 16px;
+  }
+  .clinicIntro {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+  }
+  .clinicIntro .clinicLogo {
+    width: 62px;
+    height: 62px;
+    border-radius: 14px;
+  }
+  .clinicCover {
+    aspect-ratio: 2.6;
+  }
+  .clinicCover + .clinicIntro .clinicLogo {
+    margin-top: -40px;
+    background: white;
+  }
+  .clinicPerson {
+    padding: 16px;
+  }
+  .clinicActions > :is(button, a) {
+    width: 100%;
+    justify-content: center;
+  }
+}

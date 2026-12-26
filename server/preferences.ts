@@ -1,22 +1,20 @@
 import type { FastifyInstance } from 'fastify'
 import type { Pool } from 'pg'
-import sharp from 'sharp'
+import { image, raster } from './raster.ts'
+import { clinicProfileRoutes, ownerIdentity, officeTitle } from './clinic-profile.ts'
+export { raster } from './raster.ts'
 import { z } from 'zod'
 import { palettes, type OfficeSettings } from '../contracts.ts'
 import { ownerWrite } from './owner-access.ts'
 import { type Owner } from './portal-access.ts'
 
-const image = z.strictObject({
-  type: z.enum(['image/png', 'image/jpeg', 'image/webp']),
-  content: z.string().min(12).max(699052).base64(),
-})
 const form = z.strictObject({
-  title: z
-    .string()
-    .trim()
-    .normalize()
-    .max(60)
-    .regex(/^[\p{L}\p{M}\p{N} &'’.,()\-]*$/u),
+  title: officeTitle,
+  owner_brand: z.strictObject({
+    name: z.boolean(),
+    photo: z.boolean(),
+    revision: z.int().positive(),
+  }).optional(),
   palette: z.enum(palettes),
   portal_brand: z.boolean(),
   reminders: z.boolean(),
@@ -27,55 +25,6 @@ const form = z.strictObject({
 const options = { bodyLimit: 710000, config: { rateLimit: { max: 24, timeWindow: '1 minute' } } }
 const invalid = {
   message: 'Logotipo inválido. Use PNG, JPEG ou WebP estático de até 512 KiB e 2048 × 2048 px.',
-}
-
-// Só o resultado da decodificação e recodificação pode sair do servidor.
-// Não repassar caminhos, metadados, perfis, animações ou a imagem de origem.
-export async function raster(input: z.infer<typeof image>) {
-  const bytes = Buffer.from(input.content, 'base64')
-  if (bytes.length > 524288 || bytes.toString('base64') !== input.content) return
-  const sig = bytes.subarray(0, 12).toString('hex')
-  const format =
-    sig.startsWith('89504e470d0a1a0a') &&
-    bytes.subarray(-12).toString('hex') === '0000000049454e44ae426082'
-      ? 'png'
-      : sig.startsWith('ffd8ff') && bytes.subarray(-2).toString('hex') === 'ffd9'
-        ? 'jpeg'
-        : sig.startsWith('52494646') &&
-            sig.endsWith('57454250') &&
-            bytes.readUInt32LE(4) + 8 === bytes.length
-          ? 'webp'
-          : null
-  if (!format || input.type !== 'image/' + format) return
-  if (format === 'png') {
-    for (let at = 8; at < bytes.length;) {
-      if (at + 12 > bytes.length) return
-      const type = bytes.toString('latin1', at + 4, at + 8)
-      at += bytes.readUInt32BE(at) + 12
-      if (at > bytes.length || type === 'acTL' || (type === 'IEND' && at !== bytes.length)) return
-    }
-  }
-  try {
-    const file = sharp(bytes, { failOn: 'warning', limitInputPixels: 2048 * 2048 })
-    const meta = await file.metadata()
-    if (
-      meta.format !== format ||
-      (meta.pages ?? 1) !== 1 ||
-      !meta.width ||
-      !meta.height ||
-      meta.width > 2048 ||
-      meta.height > 2048
-    )
-      return
-    const logo = await file
-      .rotate()
-      .resize(256, 256, { fit: 'inside', withoutEnlargement: true })
-      .webp({ quality: 90 })
-      .toBuffer()
-    if (logo.length <= 262144) return logo
-  } catch {
-    return
-  }
 }
 
 const projection = "title,palette,replace(encode(logo,'base64'),E'\\n','') AS logo"
@@ -97,6 +46,7 @@ export function preferenceRoutes(
   syntheticAdmission = false,
 ) {
   const settings = projection + ',portal_brand,reminders,minutes,revision'
+  clinicProfileRoutes(app, db, owner, today, clock)
   app.get(
     '/api/professionals/:id/appearance',
     { config: { rateLimit: { max: 80, timeWindow: '1 minute' } } },
@@ -149,19 +99,35 @@ export function preferenceRoutes(
     if (!org) return
     z.strictObject({}).parse(req.query)
     const input = form.parse(req.body)
+    if (input.owner_brand?.photo && input.logo !== undefined) return reply.code(400).send(invalid)
     const logo = input.logo && (await raster(input.logo))
     if (input.logo && !logo) return reply.code(400).send(invalid)
     const updated = await ownerWrite(
       db,
       org,
       req,
-      async (tx) => {
+      async (tx, actor) => {
         const {
           rows: [existing],
         } = await tx.query('SELECT revision FROM office_preferences WHERE organization_id=$1', [
           org,
         ])
         if ((existing?.revision ?? 0) !== input.revision) return
+        let title = input.title
+        let brand = logo
+        const copy = input.owner_brand
+        if (copy) {
+          const source = await ownerIdentity(tx, org, actor.id)
+          if (copy.revision !== source.revision) return
+          if (copy.name) {
+            if (!source.name) return
+            title = source.name
+          }
+          if (copy.photo) {
+            if (!source.photo) return
+            brand = Buffer.from(source.photo, 'base64')
+          }
+        }
         const {
           rows: [entry],
         } = await tx.query(
@@ -171,13 +137,13 @@ export function preferenceRoutes(
      reminders=$6,minutes=$7,revision=office_preferences.revision+1 RETURNING ${settings}`,
           [
             org,
-            input.title,
+            title,
             input.palette,
             input.portal_brand,
-            logo ?? null,
+            brand ?? null,
             input.reminders,
             input.minutes,
-            input.logo !== undefined,
+            input.logo !== undefined || !!copy?.photo,
           ],
         )
         return entry

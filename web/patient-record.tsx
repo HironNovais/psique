@@ -12,7 +12,7 @@ import {
   Users,
 } from 'lucide-react'
 import { educationLabels, maritalLabels } from '../server/patient-options.ts'
-import type { Contact, Patient, PatientRecord, PortalSummary } from '../contracts.ts'
+import type { Contact, Patient, PatientRecord, PortalOffice } from '../contracts.ts'
 import { Feedback, Load, Modal, useData, useForm } from './common.tsx'
 import { useToast } from './toast.tsx'
 import { formatCpf, maskDocument } from './document-mask.ts'
@@ -27,7 +27,7 @@ type DialogProps = {
   close: () => void
 }
 type PortalProps = {
-  data: PortalSummary
+  data: PortalOffice
   update: (name: string) => void
 }
 const sections = [
@@ -84,7 +84,7 @@ export function PatientDialog(props: DialogProps) {
 }
 
 export function PortalRecord(props: PortalProps) {
-  const detail = useData<PatientRecord>('portal/profile')
+  const detail = useData<PatientRecord>('portal/profile', 0, false, props.data.office_id)
   const notify = useToast()
   if (!detail.data) return <Load error={detail.error} />
   return (
@@ -108,7 +108,7 @@ type EditorProps = {
     close: () => void
     saved: () => void
   }
-  portal?: PortalSummary
+  portal?: PortalOffice
   updated?: (record: PatientRecord) => void
   wait?: (busy: boolean) => void
 }
@@ -152,6 +152,8 @@ export function RecordEditor({ record, clinic, team, portal, updated, wait }: Ed
       photo,
       source_contact: contact && { id: contact.id, revision: contact.revision },
     },
+    undefined,
+    portal?.office_id,
   )
   const { field, errors, pending } = form
   useLayoutEffect(() => wait?.(pending || reading), [wait, pending, reading])
@@ -468,15 +470,15 @@ export function RecordEditor({ record, clinic, team, portal, updated, wait }: Ed
               <small>Frequência · {frequencyLabels[portal.frequency]}</small>
             </div>
           </div>
-          <p>Este vínculo foi definido pelo consultório ao enviar o convite.</p>
+          <p>{portal.office_name} definiu o responsável por esta ficha. Veja os demais atendimentos em <a href="/portal/profissionais">Meus profissionais</a>.</p>
         </div>
       )}
-      {portal && section === 4 && <Account email={portal.email} />}
+      {portal && section === 4 && <PatientAccount email={portal.email} />}
     </div>
   )
 }
 
-function Account({ email }: { email: string }) {
+export function PatientAccount({ email }: { email: string }) {
   const notify = useToast()
   const [revision, reset] = useState(0)
   const form = useForm(
@@ -492,7 +494,7 @@ function Account({ email }: { email: string }) {
       <h3>Segurança da conta</h3>
       <div>
         <strong>{email}</strong>
-        <small>Para alterar o e-mail de acesso, solicite um novo convite ao consultório.</small>
+        <small>Sua senha dá acesso a todos os consultórios que você aceitou nesta conta.</small>
       </div>
       {form.field('current', 'Senha atual', { type: 'password', autoComplete: 'current-password' })}
       <div className="pair">

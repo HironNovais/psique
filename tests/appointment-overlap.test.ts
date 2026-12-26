@@ -82,7 +82,7 @@ test('Migração recusa agenda legada sobreposta sem cancelar ou alterar dados',
   const {db}=await fixture(t)
   const a=await seedOffice(db,'legacy-overlap@example.test','10/103')
   const {rows:[{id:patient}]}=await db.query("INSERT INTO patients(psychologist_id,name,email,frequency) VALUES($1,'Teste','legacy@example.test','weekly') RETURNING id",[a.psychologist_id])
-  await db.query('ALTER TABLE appointments DROP CONSTRAINT appointment_no_overlap')
+  await db.query('ALTER TABLE appointments DROP CONSTRAINT appointment_no_overlap, DROP CONSTRAINT appointment_patient_no_overlap')
   await db.query("INSERT INTO appointments(psychologist_id,patient_id,starts_at,ends_at,mode) VALUES($1,$2,'2032-03-01T09:00Z','2032-03-01T10:00Z','online'),($1,$2,'2032-03-01T09:30Z','2032-03-01T10:30Z','online')",[a.psychologist_id,patient])
   const before=(await db.query('SELECT to_jsonb(a) AS row FROM appointments a ORDER BY id')).rows
   const migration=await readFile(new URL('../server/migrations/0011_appointment_overlap.sql',import.meta.url),'utf8')

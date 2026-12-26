@@ -53,6 +53,7 @@ async function request(
   path: string,
   body?: object,
   method = body ? 'POST' : 'GET',
+  officeId?: string,
 ): Promise<Response> {
   if (/^(patients|appointments|availability|summary)(\/|$)/.test(path)) path += scopeSuffix
   if (/^google(\/|$)/.test(path)) path += '?professional_id=self'
@@ -63,6 +64,7 @@ async function request(
     headers: {
       ...(body ? { 'Content-Type': 'application/json', 'X-Psique': '1' } : {}),
       ...(context ? { 'X-Psique-Context': context } : {}),
+      ...(area === 'portal' && officeId ? { 'X-Psique-Office': officeId } : {}),
     },
     body: JSON.stringify(body),
   })
@@ -105,20 +107,21 @@ async function request(
   }
   return response
 }
-export async function api<T>(path: string, body?: object, method?: string): Promise<T> {
-  return (await request(path, body, method)).json()
+export async function api<T>(path: string, body?: object, method?: string, officeId?: string): Promise<T> {
+  return (await request(path, body, method, officeId)).json()
 }
 export async function downloadExport(
   scope: 'office' | 'practice' | 'patient' | 'self',
   password: string,
   patient_id?: string,
+  officeId?: string,
 ) {
   const response = await request(scope === 'self' ? 'portal/export' : 'export', {
     scope,
     password,
     patient_id,
     confirm: 'export-v1',
-  })
+  }, 'POST', officeId)
   const name = 'psique-' + scope + '-v1.json'
   if (response.headers.get('content-disposition') !== 'attachment; filename="' + name + '"')
     throw new Error()
@@ -136,7 +139,7 @@ export async function downloadExport(
 export function message(error: unknown) {
   return error instanceof RequestError ? error.message : 'Falha na conexão. Tente novamente.'
 }
-export function useData<T>(path: string | null, revision = 0, autoRefresh = false) {
+export function useData<T>(path: string | null, revision = 0, autoRefresh = false, officeId?: string) {
   const [data, setData] = useState<T>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -149,7 +152,7 @@ export function useData<T>(path: string | null, revision = 0, autoRefresh = fals
       if (pending || !path) return
       pending = true
       try {
-        const result = await api<T>(path)
+        const result = await api<T>(path, undefined, 'GET', officeId)
         if (live) {
           setData(result)
           setError('')
@@ -172,7 +175,7 @@ export function useData<T>(path: string | null, revision = 0, autoRefresh = fals
       clearInterval(timer)
       window.removeEventListener('focus', reload)
     }
-  }, [path, revision, autoRefresh])
+  }, [path, revision, autoRefresh, officeId])
   return { data, setData, error }
 }
 
@@ -182,6 +185,7 @@ export function useForm<T>(
   method = 'POST',
   extra: object = {},
   errorMessage?: (error: RequestError) => string,
+  officeId?: string,
 ) {
   const [errors, setErrors] = useState<Errors>({})
   const [error, setError] = useState('')
@@ -205,7 +209,7 @@ export function useForm<T>(
     setErrors({})
     setError('')
     try {
-      success(await api<T>(path, { ...data, ...extra }, method), data)
+      success(await api<T>(path, { ...data, ...extra }, method, officeId), data)
     } catch (e) {
       setError(e instanceof RequestError && errorMessage ? errorMessage(e) : message(e))
       if (e instanceof RequestError) {

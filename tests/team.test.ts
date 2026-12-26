@@ -121,6 +121,8 @@ test('Função ativa governa Meu Perfil e habilitação; dados profissionais his
   assert.equal(admission.statusCode, 201, admission.body)
   const patient = admission.json()
   await db.query('UPDATE patients SET portal_password=$1 WHERE id=$2', [await hashPassword(password), patient.id])
+  const imported = await app.inject({method:'POST',url:'/api/portal/import',payload:{email:patient.email,password,old_password:password,psychologist_id:office.psychologist_id},headers:{'x-psique':'1'}})
+  assert.equal(imported.statusCode,200,imported.body)
   const portal = await app.inject({ method:'POST',url:'/api/portal/login',payload:{ email: patient.email,password,psychologist_id:office.psychologist_id },headers:{'x-psique':'1'} })
   assert.equal(portal.statusCode,200,portal.body)
   const portalToken = portal.cookies[0].value

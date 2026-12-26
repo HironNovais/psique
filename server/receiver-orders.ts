@@ -567,7 +567,8 @@ export function receivingRoutes(app: FastifyInstance, ctx: Context, owner: Owner
     const { id } = param.parse(req.params)
     z.strictObject({}).parse(req.query)
     const token = portalToken(req)
-    const who = (await db.query(viewer, [token])).rows[0]
+    const invoiceViewer=viewer+' AND EXISTS(SELECT 1 FROM patient_charges c WHERE c.id=$2 AND c.psychologist_id=p.psychologist_id AND c.patient_id=p.id)'
+    const who = (await db.query(invoiceViewer, [token,id])).rows[0]
     const probe =
       who && (await readInvoiceWithoutLocks(db, b, who.psychologist_id, id, clock, zone, who.id))
     const url =
@@ -576,7 +577,7 @@ export function receivingRoutes(app: FastifyInstance, ctx: Context, owner: Owner
         if (!(await holdActiveOffice(tx, who.psychologist_id))) return
         const row = await readOrder(tx, who.psychologist_id, id, b, clock, zone)
         if (!row) return
-        const person = (await tx.query(viewer + ' FOR SHARE OF p,s', [token])).rows[0]
+        const person = (await tx.query(invoiceViewer + ' FOR SHARE OF p,s', [token,id])).rows[0]
         if (!person || person.id !== who.id || person.psychologist_id !== who.psychologist_id)
           return
         return (await applyInvoiceProbe(tx, who.psychologist_id, row, probe))?.url

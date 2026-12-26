@@ -467,6 +467,7 @@ function ClinicalRecordPage() {
   if (!uuid.test(patientId)||(appointmentId&&!uuid.test(appointmentId))||profile.activity!=='psychology'||!['owner','professional'].includes(profile.membership_role??'')) return <main className="center"><div className="card login"><p role="alert">Prontuário indisponível.</p><a href="/painel">Voltar ao painel</a></div></main>
   return <ClinicalRecord patientId={patientId} appointmentId={appointmentId} onBack={()=>location.assign(back+(profile.membership_role==='professional'?'?professional_id=self':''))}/>
 }
+const PublicClinic = lazy(() => import('./clinic-profile.tsx'))
 const Discovery = lazy(() => import('./discovery.tsx'))
 const pages: Record<string, React.ReactNode> = {
   '/psicologos': <Discovery />,
@@ -481,6 +482,8 @@ const pages: Record<string, React.ReactNode> = {
   '/portal/ativar': <PortalLink />,
   '/portal/redefinir': <PortalLink reset />,
   '/portal': <Portal />,
+  '/portal/consultorios': <Portal />,
+  '/portal/profissionais': <Portal />,
   '/portal/perfil': <Portal />,
   '/portal/sessoes': <Portal />,
   '/portal/financeiro': <Portal />,
@@ -502,5 +505,5 @@ const pages: Record<string, React.ReactNode> = {
   '/painel/disponibilidade': <Panel />,
 }
 createRoot(document.getElementById('root')!).render(
-  <ToastProvider><Suspense fallback={<main className="public" role="status"><p>Carregando…</p></main>}>{location.pathname.startsWith('/psicologos/') ? <Discovery /> : pages[location.pathname]}</Suspense></ToastProvider>,
+  <ToastProvider><Suspense fallback={<main className="public" role="status"><p>Carregando…</p></main>}>{location.pathname.startsWith('/consultorios/') ? <PublicClinic /> : location.pathname.startsWith('/psicologos/') ? <Discovery /> : pages[location.pathname]}</Suspense></ToastProvider>,
 )

@@ -15,7 +15,7 @@ export const connected = `g.refresh_cipher IS NOT NULL AND (g.expires_at IS NULL
 export const callJoin = `LEFT JOIN calendar_events e ON e.psychologist_id=ap.psychologist_id AND e.professional_id=ap.professional_id AND e.appointment_id=ap.id AND ${currentEvent}`
 // A mesma definição de sala efetiva vale para a reserva e a leitura. No painel
 // $1 é a organização autenticada. No portal $1 é o token e o escopo vem de viewer.
-type RoomScope = '$1' | '(SELECT psychologist_id FROM viewer)'
+type RoomScope = '$1' | 'ap.psychologist_id'
 const occupiedRoom = 'COALESCE(other.manual_meet_url,ce.meet_url)'
 function activeRooms(org: RoomScope) {
   return `FROM appointments other
@@ -56,7 +56,7 @@ function callsFor(org: RoomScope) {
   return { url, access }
 }
 export const { url: callUrl, access: callAccess } = callsFor('$1')
-export const portalCalls = callsFor('(SELECT psychologist_id FROM viewer)')
+export const portalCalls = callsFor('ap.psychologist_id')
 
 export async function enqueue(
   db: PoolClient,

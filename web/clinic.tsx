@@ -3,6 +3,7 @@ import type { PatientListFilter } from '../contracts.ts'
 import { frequencyLabels } from '../server/patient-options.ts'
 import { useState } from 'react'
 import { ExportButton } from './export.tsx'
+import { CareTeam } from './care-team.tsx'
 import {
   CalendarCheck,
   ClipboardList,
@@ -235,6 +236,7 @@ export function Patients({
   remove: (person: Patient) => void
 }) {
   const [deleting, setDeleting] = useState<Patient>()
+  const [team, editTeam] = useState<Patient>()
 
   const [sending, setSending] = useState('')
   const [failure, setFailure] = useState('')
@@ -251,6 +253,7 @@ export function Patients({
     }
   }
   const inviteButton = (person: Patient) =>
+    !person.additional_care &&
     !limited &&
     !readOnly &&
     person.access !== 'active' && (
@@ -263,6 +266,7 @@ export function Patients({
       </button>
     )
   const whatsapp = (person: Patient, label = false) =>
+    !person.additional_care &&
     !coordinator &&
     !readOnly &&
     person.has_mobile && (
@@ -353,6 +357,11 @@ export function Patients({
                       <div>
                         <strong>{person.name}</strong>
                         <small>{person.email}</small>
+                        {person.additional_care && <small>Atendimento compartilhado</small>}
+                        {!limited && (
+                          <button className="teamLink" aria-label={'Equipe de atendimento de ' + person.name}
+                            onClick={() => editTeam(person)}><Users />Equipe de atendimento</button>
+                        )}
                         {whatsapp(person, true)}
                         {inviteButton(person)}
                       </div>
@@ -388,9 +397,9 @@ export function Patients({
                     <td>
                       <div className="actions">
                         {whatsapp(person)}
-                        <ExportButton person={person} limited={limited} />
+                        {(!limited || !person.additional_care) && <ExportButton person={person} limited={limited} />}
                         {clinicalRecord && <a className="button secondary" href={'/painel/prontuario?paciente='+encodeURIComponent(person.id)} title="Prontuário psicológico" aria-label={'Abrir prontuário de '+person.name}><ClipboardList/></a>}
-                        {!readOnly && (
+                        {!readOnly && !person.additional_care && (
                           <button
                             className="secondary"
                             title="Editar"
@@ -400,7 +409,7 @@ export function Patients({
                             <Pencil />
                           </button>
                         )}
-                        {!limited && !readOnly && (
+                        {!limited && !readOnly && !person.additional_care && (
                           <button
                             className="error"
                             title="Excluir"
@@ -420,6 +429,7 @@ export function Patients({
         )}
       </section>
       <ListPager size={rows.length} total={total} matching={matching} more={more} pending={pending} error={error} next={next} refresh={refresh}/>
+      {team && <CareTeam person={team} close={() => editTeam(undefined)} refresh={refresh} />}
       {deleting && (
         <DeletePatient person={deleting} close={() => setDeleting(undefined)} remove={remove} />
       )}

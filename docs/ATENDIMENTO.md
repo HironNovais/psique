@@ -2,7 +2,7 @@
 
 ## Entrada e convite
 
-O formulário público capta o contato do interessado com e-mail e telefone/WhatsApp normalizados; atualizar o contato inequívoco no próprio consultório, sem sobrescrever paciente. Conflitos entre identidades exigem revisão. Autocadastro do profissional é um fluxo separado. O psicólogo cria, consulta, altera ou exclui pacientes no próprio painel. Envia ou reenvia o convite por e-mail a partir do cadastro. O paciente abre o link, define a senha e passa a acessar o portal pelo login.
+O formulário público capta o contato do interessado com e-mail e telefone/WhatsApp normalizados; atualizar o contato inequívoco no próprio consultório, sem sobrescrever paciente. Conflitos entre identidades exigem revisão. Autocadastro do profissional é um fluxo separado. O psicólogo cria, consulta, altera ou exclui pacientes no próprio painel. Envia ou reenvia o convite por e-mail a partir do cadastro. O paciente abre o link e cria ou confirma a senha da [conta pessoal](CONTA_PACIENTE.md). Cada consultório só aparece nessa conta após o aceite. O titular pode [incluir outros profissionais na ficha](EQUIPE_PACIENTE.md). Agendamentos e cobranças independem do aceite. Os avisos digitais de consulta e cobrança exigem ativação.
 
 O token de ativação expira e só pode ser usado uma vez. Se o convite não chegar ou perder a validade, o psicólogo pode reenviá-lo. A validade aprovada é 24 horas por padrão. O reenvio substitui o link anterior.
 
